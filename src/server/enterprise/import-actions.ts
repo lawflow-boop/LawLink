@@ -2,24 +2,14 @@
 
 import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
-import { requireSession } from "@/lib/auth/session";
-import { isManager } from "@/lib/permissions";
 import {
   applyEnterpriseImport,
   previewEnterpriseImport,
 } from "@/server/enterprise/importer";
+import { requireEnterpriseSession } from "@/server/enterprise/access";
 
 async function requireEnterpriseImporter() {
-  const session = await requireSession("enterprise.import");
-  if (
-    session.user.role !== "CUSTOM" &&
-    !isManager(session.user)
-  ) {
-    throw new ActionError(
-      "仅合伙人、获业务管理权人员或具企业导入权限的角色可导入企业档案",
-    );
-  }
-  return session;
+  return requireEnterpriseSession("enterprise.import");
 }
 
 export async function previewEnterpriseImportAction(formData: FormData) {

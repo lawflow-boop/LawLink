@@ -63,5 +63,10 @@ describe("审计动作标签", () => {
     expect(auditTargetLabel("EnterpriseImportBatch")).toBe(
       "企业导入批次",
     );
+    expect(auditActionLabel("ENTERPRISE_PHONE_REVEAL")).toBe(
+      "企业 · 电话 · 查看明文",
+    );
+    expect(auditTargetLabel("EnterprisePhone")).toBe("企业电话");
+    expect(auditTargetLabel("EnterpriseArchive")).toBe("企业档案");
   });
 });
