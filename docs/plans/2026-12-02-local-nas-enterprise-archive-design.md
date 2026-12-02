@@ -1,0 +1,424 @@
+# LawLink 绿联 NAS 本地部署与企业档案库设计
+
+> 状态：已与用户确认
+>
+> 基线：LawLink v2.0.1 / `4736aa100515bb15f47443cdb6b0ae65745e5fff`
+>
+> 关联设计：`docs/plans/2026-12-02-client-crm-mobile-pool-design.md`
+
+## 1. 目标
+
+本设计解决两件事：
+
+1. 将 LawLink 的业务数据库、案件材料、录音、客户档案和证据文件迁入律所本地绿联 NAS。
+2. 建立可批量导入、快速检索并与客户/销售机会联动的本地企业档案库。
+
+腾讯云服务器继续保留，但只承担加密访问入口，不保存业务数据。
+
+## 2. 已确认的部署决策
+
+- NAS：绿联 DH4300 Plus。
+- CPU：RK3588C，ARM64，8 核。
+- 内存：8GB。
+- 系统：UGOS Pro 1.21.1.0016。
+- Docker：官方支持 Docker Container 与 Compose Project。
+- 存储：单块 8TB WD 硬盘，当前为 Basic 存储池，实际可用约 7.28TB。
+- 当前已用空间约 74.63GB。
+- 腾讯云空间约 70GB。
+- 腾讯云仅作为 HTTPS/WireGuard 加密中转，不存案件数据库、录音、证据或附件。
+- LawLink 应用、PostgreSQL、附件、导入文件和录音全部放在 NAS。
+- 用户明确决定当前阶段不建设备份；本项目不包含异地备份、RAID 或第二份数据副本。
+
+## 3. 非目标
+
+当前范围不包含：
+
+- RAID、第二块硬盘、异地备份、云备份或外部备份盘。
+- 在腾讯云保存数据库、附件、录音、企业档案或导入文件。
+- 原生 App 或微信小程序。
+- 自动爬取爱企查网页。
+- 企业档案的公网共享或对外销售。
+- 实体关系图谱、股权穿透、司法风险自动分析。
+- 将爱企查数据与元典批量同步。
+
+## 4. 网络拓扑
+
+```text
+员工手机/电脑
+    │
+    │ https://lawlink.hlhlawyer.cn
+    ▼
+腾讯云固定公网入口
+├── TCP 80 → HTTP-01 证书验证 → NAS
+└── TCP 443 → 原样转发的 TLS 流量 → NAS
+             │
+             │ WireGuard
+             ▼
+绿联 NAS
+├── Caddy/Nginx HTTPS：NAS 端终止 TLS
+├── LawLink：127.0.0.1:3000
+├── PostgreSQL：Docker 内部网络
+├── 案件附件与录音目录
+└── 企业档案导入目录
+```
+
+关键约束：
+
+- NAS 主动向腾讯云建立 WireGuard 连接，不向公网开放 NAS 管理端口。
+- 腾讯云 443 使用 TCP stream 透传，不终止 LawLink 的 TLS。
+- HTTPS 证书由 NAS 持有，腾讯云不能读取 HTTP 正文。
+- PostgreSQL 仅在 Docker 内部网络可达，不发布宿主机端口。
+- LawLink 应用端口只绑定 NAS 回环地址。
+- 办公室内部可通过 ENS/局域网 DNS 直接把域名解析到 NAS，减少绕行腾讯云。
+
+## 5. NAS 组件
+
+使用 UGOS Docker Project 部署：
+
+- LawLink 应用镜像。
+- PostgreSQL 16。
+- Caddy 或等价反向代理。
+- WireGuard 客户端。
+
+ARM64 构建策略：
+
+- NAS 上不直接承担完整生产构建，避免 8GB 内存下构建失败。
+- 使用 GitHub Actions、现有腾讯云构建机或本地 x86 机器通过 Docker Buildx 生成 `linux/arm64` 镜像。
+- 镜像必须固定版本标签或 digest，不使用 `latest`。
+- NAS 只拉取并运行已测试镜像。
+
+## 6. NAS 目录结构
+
+```text
+/volume1/docker/lawlink/
+├── compose.yaml
+├── env/
+│   └── lawlink.env
+├── postgres/
+├── storage/
+│   ├── case-files/
+│   ├── recordings/
+│   ├── evidence/
+│   ├── documents/
+│   └── archive/
+├── imports/
+│   └── enterprise-aiqicha/
+├── snapshots/
+└── logs/
+```
+
+所有重要目录使用 NAS 绝对路径 bind mount，不使用无法直接看到的匿名 Docker volume。
+
+## 7. 文件与数据库
+
+### 7.1 PostgreSQL
+
+- PostgreSQL 16 Alpine ARM64 镜像。
+- 数据和日志目录绑定到 `/volume1/docker/lawlink/postgres/`。
+- 只允许 LawLink 容器访问。
+- 数据库连接密码随机生成，保存在受限制的 `.env`。
+
+### 7.2 附件与录音
+
+- 所有业务文件通过 LawLink StorageProvider 写入 NAS。
+- 新附件继续使用 AES-256-GCM 文件加密。
+- 录音作为大型附件单独存放，并按案件/客户作用域组织。
+- 数据库只保存相对路径、大小、哈希和加密参数。
+
+### 7.3 快照
+
+在单盘条件下启用 Btrfs 快照：
+
+- 每日快照。
+- 保留 30 天。
+- 快照仅用于误删或错误修改的短期恢复。
+- 设计文档明确说明：快照与主数据在同一块硬盘，不防硬盘损坏。
+
+## 8. 安全边界
+
+- 腾讯云只运行 WireGuard、TCP stream 转发和最小化运维组件。
+- 腾讯云日志不得记录请求 body。
+- 腾讯云不挂载 NAS 文件目录。
+- NAS 管理界面只允许局域网或管理员 WireGuard 地址访问。
+- SSH 只允许管理员固定来源地址。
+- `.env` 权限限制为应用运行用户和管理员。
+- 外部 AI、元典和 OCR 调用继续遵守 LawLink 现有外部调用台账；敏感案件应由制度决定是否调用。
+- 用户已接受“无备份”风险；系统界面和部署文档必须明确显示单盘风险，不能表述为高可用或已备份。
+
+## 9. 企业档案库定位
+
+企业档案库独立于正式客户：
+
+- `EnterpriseArchive`：企业工商主体主档。
+- `Client`：正式客户。
+- `SalesLead`：一次销售机会。
+
+关系：
+
+```text
+EnterpriseArchive 1 ── N SalesLead
+EnterpriseArchive 1 ── N Client
+Client 1 ── N SalesLead
+```
+
+企业档案可以长期存在，即使尚未成为客户。
+
+## 10. 爱企查导出结构
+
+样本文件：
+
+- 工作表：`公司查询导出数据`。
+- 第 1–2 行为合并标题。
+- 第 3 行为表头。
+- 27 列。
+- 样本共 9,119 条企业。
+- 企业名称与统一社会信用代码在样本中均唯一。
+- USCC 全部为 18 位且格式有效。
+
+后续导出使用同一结构。
+
+## 11. 字段映射
+
+| 爱企查字段 | 企业档案字段 |
+|---|---|
+| 企业名称 | `name` / `normalizedName` |
+| 经营状态 | `registrationStatus` |
+| 法定代表人 | `legalRepresentative` |
+| 注册资本 | 原始文本 + 金额 + 币种 + 单位 |
+| 实缴资本 | 原始文本 + 金额 + 币种 + 单位 |
+| 成立日期 | `establishedAt` |
+| 核准日期 | `approvedAt` |
+| 营业期限 | `businessTermRaw` |
+| 所属省份 | `province` |
+| 所属城市 | `city` |
+| 所属区县 | `district` |
+| 电话 | 主电话 |
+| 更多电话 | 多条企业电话 |
+| 邮箱 | 主邮箱 |
+| 更多邮箱 | 多条企业邮箱 |
+| 统一社会信用代码 | 唯一主键 |
+| 纳税人识别号 | `EnterpriseIdentifier(TAXPAYER_ID)` |
+| 工商注册号 | `EnterpriseIdentifier(REGISTRATION_NUMBER)` |
+| 组织机构代码 | `EnterpriseIdentifier(ORGANIZATION_CODE)` |
+| 参保人数 | `insuredCount` |
+| 企业类型 | `enterpriseType` |
+| 所属行业 | `industry` |
+| 曾用名 | `EnterpriseFormerName` 多条记录 |
+| 注册地址 | `registeredAddress` |
+| 最新年报地址 | `annualReportAddress` |
+| 网址 | `website` |
+| 经营范围 | `businessScope` |
+
+## 12. 数据清洗规则
+
+- `-`、`--`、`---`、`暂无`、`无`、单独 `/` 视为空。
+- 日期统一解析为 `YYYY-MM-DD`。
+- 注册资本、实缴资本支持 `万(元)`、`万(美元)` 等格式。
+- 电话和邮箱按英文逗号、中文逗号、分号、顿号、竖线拆分。
+- 电话标准化去除空格、横线、括号和国家码。
+- 邮箱统一小写。
+- 企业名称统一全角半角，保留原始名称。
+- 曾用名按分隔符拆成多条。
+- 同一企业内重复电话、邮箱、曾用名去重。
+- 全部原始字段在导入日志中保留校验结果，不因解析失败丢弃整家企业。
+
+## 13. 唯一性与更新
+
+- 有统一社会信用代码：以 `USCC` 为唯一键新增或更新。
+- 同一文件重复导入：依据文件 SHA-256 和行数据哈希保持幂等。
+- 信用代码相同但名称变化：更新企业当前名称，将旧名称写入曾用名历史。
+- 信用代码不同但名称相同：保留为不同企业，必须由管理员在预览中标记冲突。
+- 税率号、注册号、组织机构代码建立独立精确索引。
+
+## 14. 企业档案数据模型
+
+### EnterpriseArchive
+
+- 企业基本信息与工商字段。
+- `normalizedName`、`legalRepresentative` 模糊检索。
+- `unifiedSocialCreditCode` 唯一。
+- `sourceType = AIQICHA_ENTERPRISE_EXPORT`。
+- `sourceBatchId`、`sourceFileSha256`、`sourceRowNumber`。
+- `firstImportedAt`、`lastImportedAt`、`updatedAt`。
+- 软删除字段和管理员备注。
+
+### EnterprisePhone
+
+- `encryptedValue`
+- `blindIndex`
+- `last4`
+- `kind`：主电话/其他。
+- `sourceIndex`。
+- `verifiedAt`。
+
+电话完整号码加密保存；盲索引只用于精确检索。
+
+### EnterpriseEmail
+
+- 加密值和盲索引。
+- 规范化邮箱用于同一企业去重。
+- 主邮箱/其他邮箱类型。
+
+### EnterpriseFormerName
+
+- 原名称、规范化名称。
+- 来源批次。
+- 曾用名历史。
+
+### EnterpriseIdentifier
+
+- 类型。
+- 原始值。
+- 规范化值。
+- 唯一索引。
+
+### EnterpriseImportBatch
+
+- 文件名、SHA-256、操作人。
+- 总行数、新增、更新、跳过、失败。
+- 开始与完成时间。
+- 错误摘要。
+- 原始文件相对路径。
+
+## 15. 搜索设计
+
+### 精确检索
+
+- USCC。
+- 纳税人识别号。
+- 工商注册号。
+- 组织机构代码。
+- 电话盲索引。
+- 邮箱盲索引。
+
+### 模糊检索
+
+- 企业当前名称。
+- 曾用名。
+- 法定代表人。
+
+PostgreSQL 启用 `pg_trgm`，建立 GIN 索引：
+
+- `EnterpriseArchive.normalizedName`
+- `EnterpriseArchive.legalRepresentative`
+- `EnterpriseFormerName.normalizedName`
+
+### 排序
+
+1. USCC 完全匹配。
+2. 其他编号完全匹配。
+3. 电话/邮箱完全匹配。
+4. 当前名称完全匹配。
+5. 曾用名完全匹配。
+6. 名称前缀匹配。
+7. 名称相似度。
+8. 法人姓名匹配。
+
+搜索词至少两个字符；纯电话、USCC 和编号输入按精确条件处理。
+
+## 16. 权限
+
+新增权限：
+
+- `enterprise.read`
+- `enterprise.write`
+- `enterprise.import`
+- `enterprise.export`
+- `enterprise.sensitive.reveal`
+
+客户顾问：
+
+- 可搜索企业。
+- 可查看脱敏后的经营信息。
+- 可建立销售机会。
+- 完整电话、邮箱和法人联系方式按需查看并审计。
+- 不可批量导出。
+
+合伙人/管理员：
+
+- 可查看完整档案。
+- 可管理导入。
+- 可关联已有客户。
+- 可批量导出由系统管理员或单独授权。
+
+## 17. 界面
+
+### `/enterprise`
+
+- 搜索框。
+- 精确/模糊结果。
+- 地区、行业、状态筛选。
+- 手机卡片和桌面表格。
+- “关联客户”和“建立销售机会”。
+
+### `/enterprise/[id]`
+
+- 企业名称与登记状态。
+- 核心工商信息。
+- 多电话、多邮箱。
+- 曾用名和备用编号。
+- 注册地址、年报地址、网址。
+- 经营范围。
+- 关联客户和销售机会。
+
+### `/admin/enterprise-import`
+
+- 上传爱企查 xlsx。
+- 固定模板校验。
+- 预检结果。
+- 错误与冲突报告。
+- 确认写入。
+- 历史导入批次。
+
+## 18. 与现有客户/销售的整合
+
+创建客户时：
+
+- 从企业档案带入名称、USCC、法人、地址和行业。
+- USCC 继续进入现有加密/盲索引客户身份逻辑。
+- 不覆写已有客户证件信息，必须由用户确认。
+
+建立销售机会时：
+
+- 自动关联 `enterpriseArchiveId`。
+- 复用企业脱敏联系方式。
+- 企业尚未建档时，仍使用原客户流程。
+
+## 19. 迁移与切换
+
+1. 从腾讯云备份当前数据库、附件和 `.env`。
+2. 在 NAS 建立运行目录和受限权限。
+3. 部署 PostgreSQL，恢复数据。
+4. 部署 LawLink ARM64 镜像。
+5. 本地 HTTPS 直连验证。
+6. 建立 WireGuard。
+7. 腾讯云配置 80/443 TCP stream。
+8. 切换 DNS 或反向代理。
+9. 验证外网、内网、手机 PWA、文件上传下载。
+10. 保留腾讯云旧容器 7–14 天作为回退，不在切换当天删除。
+
+## 20. 测试与验收
+
+- Docker Project 在 DH4300 Plus 启动。
+- 应用和 PostgreSQL 均为 ARM64。
+- PostgreSQL 不向宿主机网络暴露。
+- 手机通过腾讯云域名访问。
+- NAS 本地网络直连速度正常。
+- 附件、录音和证据上传下载正常。
+- 重启 NAS 后容器自动恢复。
+- 企业导入 9,119 行样本成功。
+- 重复导入不增加重复企业。
+- USCC、名称、法人、电话检索正确。
+- 客户顾问无法批量导出或查看完整电话。
+- 企业档案、客户、销售机会关联正确。
+
+## 21. 已知风险
+
+- 当前只有单块 8TB 硬盘且不做备份；任何硬盘故障都会造成全部数据丢失。
+- 8GB RAM 不适合在 NAS 上执行大型构建或本地 AI 模型。
+- 腾讯云与 NAS 办公网络中断时，远程访问不可用。
+- 国内宽带上行速度会限制外网附件上传/下载。
+- ARM64 镜像需要独立构建和验证。
+- 爱企查数据只能按授权范围内部使用，不得对外再分发。
+
+**Design status:** Confirmed.
