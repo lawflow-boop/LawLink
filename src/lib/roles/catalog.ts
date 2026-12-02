@@ -156,11 +156,26 @@ export const SOLE_PRACTICE_GRANTS: RoleGrant[] = [
 
 /** 复制提供明确列出的普通业务权限，不复制任何隐式系统管理权。 */
 export function copyBuiltinGrants(role: string): RoleGrant[] {
+  if (role === "CLIENT_ADVISOR") {
+    return CLIENT_ADVISOR_ENTERPRISE_GRANTS.map((grant) => ({ ...grant }));
+  }
   if (role === ADMINISTRATIVE_ROLE_ID) return ADMINISTRATIVE_GRANTS.map(grant => ({ ...grant }));
   const keys: PermissionKey[] = role === "FINANCE"
     ? ["finance.read", "finance.write", "finance.confirm", "finance.correct", "finance.settle", "invoices.process"]
     : ["matters.read", "intakes.create", "matters.write", "clients.read", "clients.write", "documents.read", "documents.write", "documents.download", "schedule.read", "schedule.write", "archive.read", "archive.submit", "seals.request"];
-  return keys.map(permissionKey => ({ permissionKey, scope: (role === "FINANCE" ? "ALL" : permissionKey === "matters.read" && role === "PRINCIPAL_LAWYER" ? "ALL" : "OWN") as RoleScope }));
+  const grants = keys.map(permissionKey => ({
+    permissionKey,
+    scope: (role === "FINANCE" ? "ALL" : permissionKey === "matters.read" && role === "PRINCIPAL_LAWYER" ? "ALL" : "OWN") as RoleScope,
+  }));
+  const enterpriseGrants =
+    role === "PRINCIPAL_LAWYER" ? PRINCIPAL_ENTERPRISE_GRANTS : [];
+  const byKey = new Map<PermissionKey, RoleGrant>();
+  for (const grant of [...grants, ...enterpriseGrants]) {
+    if (!byKey.has(grant.permissionKey)) {
+      byKey.set(grant.permissionKey, { ...grant });
+    }
+  }
+  return [...byKey.values()];
 }
 
 export const normalizeRoleName = (name: string) => name.normalize("NFKC").trim().toLocaleLowerCase("zh-CN");

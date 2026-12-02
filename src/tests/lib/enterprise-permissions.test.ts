@@ -4,6 +4,7 @@ import {
   CLIENT_ADVISOR_ENTERPRISE_GRANTS,
   PERMISSIONS,
   PRINCIPAL_ENTERPRISE_GRANTS,
+  copyBuiltinGrants,
   enterpriseScopeFor,
   type RoleGrant,
 } from "@/lib/roles/catalog";
@@ -97,5 +98,23 @@ describe("企业档案权限", () => {
     for (const key of enterpriseKeys) {
       expect(enterpriseScopeFor(manager, key)).toBeUndefined();
     }
+  });
+
+  it("复制合伙人模板会合入企业权限且不重复 key", () => {
+    const grants = copyBuiltinGrants("PRINCIPAL_LAWYER");
+    const keys = grants.map((grant) => grant.permissionKey);
+
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const key of enterpriseKeys) {
+      expect(grants.filter((grant) => grant.permissionKey === key)).toHaveLength(
+        1,
+      );
+    }
+  });
+
+  it("未来客户顾问复制模板仅返回其企业权限", () => {
+    expect(copyBuiltinGrants("CLIENT_ADVISOR")).toEqual(
+      CLIENT_ADVISOR_ENTERPRISE_GRANTS,
+    );
   });
 });

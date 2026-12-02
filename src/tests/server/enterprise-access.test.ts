@@ -1,17 +1,33 @@
 // @vitest-environment node
+import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
+import type { RoleGrant } from "@/lib/roles/catalog";
 import {
+  enterprisePhoneRevealLockQuery,
   requireEnterpriseSession,
   revealEnterprisePhone,
+  type EnterpriseOwnRevealDecision,
+  type EnterprisePhoneRevealAuditParams,
+  type EnterprisePhoneRevealDatabase,
   type EnterprisePhoneRevealDeps,
-  type EnterprisePhoneRecord,
 } from "@/server/enterprise/access";
-import type { RoleGrant } from "@/lib/roles/catalog";
 
 const PII_PHONE = "13800000000";
 const CIPHERTEXT = "v1.encrypted-phone-ciphertext";
 const PHONE_ID = "phone-1";
 const ENTERPRISE_ID = "enterprise-1";
+const SALES_LEAD_ID = "lead-1";
+const DENIED_MESSAGE = "当前角色无权查看该企业联系方式";
+
+type EnterprisePhoneRow = {
+  enterpriseId: string;
+  encryptedValue: string;
+  deletedAt: Date | null;
+};
+
+type OwnInput = Parameters<
+  NonNullable<EnterprisePhoneRevealDeps["canRevealOwn"]>
+>[0];
 
 function session(
   role: string,
@@ -31,38 +47,99 @@ function session(
   };
 }
 
-function phoneRow(options: { deletedAt?: Date | null } = {}) {
+function phoneRow(options: { deletedAt?: Date | null } = {}): EnterprisePhoneRow {
   return {
     enterpriseId: ENTERPRISE_ID,
     encryptedValue: CIPHERTEXT,
-    enterprise: { deletedAt: options.deletedAt ?? null },
+    deletedAt: options.deletedAt ?? null,
   };
 }
 
 function createRevealDeps(input: {
   session?: ReturnType<typeof session>;
-  row?: ReturnType<typeof phoneRow> | null;
+  rows?: EnterprisePhoneRow[];
   canRevealOwn?: EnterprisePhoneRevealDeps["canRevealOwn"];
+  auditFailure?: boolean;
 } = {}) {
-  const reader = vi.fn(async () => input.session ?? session("PRINCIPAL_LAWYER"));
-  const findUnique = vi.fn(
-    async (): Promise<EnterprisePhoneRecord | null> =>
-      Object.hasOwn(input, "row") ? input.row ?? null : phoneRow(),
+  const events: string[] = [];
+  const ownInputs: OwnInput[] = [];
+  const tx = {
+    $queryRaw: vi.fn(async () => {
+      events.push("query");
+      return Object.hasOwn(input, "rows") ? input.rows : [phoneRow()];
+    }),
+  } as unknown as Prisma.TransactionClient;
+  const transaction = vi.fn(
+    async (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => {
+      events.push("tx:start");
+      try {
+        const result = await callback(tx);
+        events.push("tx:commit");
+        return result;
+      } catch (error) {
+        events.push("tx:rollback");
+        throw error;
+      }
+    },
   );
-  const decrypt = vi.fn(() => PII_PHONE);
-  const auditStrict = vi.fn(async () => {});
+  const db = {
+    $transaction: transaction,
+  } as unknown as EnterprisePhoneRevealDatabase;
+  const reader = vi.fn(
+    async () => input.session ?? session("PRINCIPAL_LAWYER"),
+  );
+  const decrypt = vi.fn(() => {
+    events.push("decrypt");
+    return PII_PHONE;
+  });
+  const auditTx = vi.fn(
+    async (
+      tx: Prisma.TransactionClient,
+      params: EnterprisePhoneRevealAuditParams,
+    ) => {
+      void tx;
+      void params;
+      events.push("audit");
+      if (input.auditFailure) throw new Error("审计写入失败");
+    },
+  );
+  const canRevealOwn = input.canRevealOwn
+    ? vi.fn(async (ownInput: OwnInput) => {
+        events.push("own");
+        ownInputs.push(ownInput);
+        return input.canRevealOwn!(ownInput);
+      })
+    : undefined;
   const deps: EnterprisePhoneRevealDeps = {
     requireEnterpriseSession: reader,
-    db: {
-      enterprisePhone: {
-        findUnique,
-      },
-    },
+    db,
     decrypt,
-    auditStrict,
-    canRevealOwn: input.canRevealOwn,
+    auditTx,
+    canRevealOwn,
   };
-  return { auditStrict, decrypt, deps, findUnique, reader };
+  return {
+    auditTx,
+    canRevealOwn,
+    decrypt,
+    deps,
+    events,
+    ownInputs,
+    queryRaw: tx.$queryRaw as ReturnType<typeof vi.fn>,
+    reader,
+    transaction,
+    tx,
+  };
+}
+
+function renderSql(query: Prisma.Sql) {
+  const sql = query as unknown as {
+    strings: readonly string[];
+    values: readonly unknown[];
+  };
+  return {
+    text: sql.strings.join("?").replace(/\s+/g, " ").trim(),
+    values: sql.values,
+  };
 }
 
 describe("企业档案服务端授权", () => {
@@ -125,140 +202,219 @@ describe("企业档案服务端授权", () => {
   });
 });
 
-describe("企业电话揭明文", () => {
-  it("OWN 未提供本人授权谓词时默认拒绝，且不查询电话", async () => {
-    const { auditStrict, decrypt, deps, findUnique } = createRevealDeps({
+describe("企业电话揭明文事务契约", () => {
+  it("锁定 SQL 使用参数化 phoneId，仅取三列并同时 FOR SHARE 电话和企业行", () => {
+    const rendered = renderSql(enterprisePhoneRevealLockQuery(PHONE_ID));
+
+    expect(rendered.values).toEqual([PHONE_ID]);
+    expect(rendered.text).not.toContain(PHONE_ID);
+    expect(rendered.text).toContain(
+      'SELECT p."enterpriseId", p."encryptedValue", e."deletedAt"',
+    );
+    expect(rendered.text).toContain(
+      'JOIN "EnterpriseArchive" e ON e."id" = p."enterpriseId"',
+    );
+    expect(rendered.text).toContain("FOR SHARE OF p, e");
+  });
+
+  it("OWN 未提供本人授权谓词时 fail-closed，且不查询电话", async () => {
+    const setup = createRevealDeps({
       session: session("CLIENT_ADVISOR"),
     });
 
-    await expect(revealEnterprisePhone(PHONE_ID, deps)).rejects.toThrow(
-      "无权",
+    await expect(revealEnterprisePhone(PHONE_ID, setup.deps)).rejects.toThrow(
+      DENIED_MESSAGE,
     );
-    expect(findUnique).not.toHaveBeenCalled();
-    expect(decrypt).not.toHaveBeenCalled();
-    expect(auditStrict).not.toHaveBeenCalled();
+    expect(setup.transaction).toHaveBeenCalledOnce();
+    expect(setup.queryRaw).not.toHaveBeenCalled();
+    expect(setup.decrypt).not.toHaveBeenCalled();
+    expect(setup.auditTx).not.toHaveBeenCalled();
   });
 
-  it("OWN 谓词证明归属后只查询、解密并审计一条电话", async () => {
-    const canRevealOwn = vi.fn(async () => true);
-    const { auditStrict, decrypt, deps, findUnique } = createRevealDeps({
+  it("OWN 成功时授权、解密和 auditTx 全部在同一事务内完成", async () => {
+    const decision: EnterpriseOwnRevealDecision = {
+      allowed: true,
+      salesLeadId: SALES_LEAD_ID,
+    };
+    const canRevealOwn = vi.fn(async () => decision);
+    const setup = createRevealDeps({
       session: session("CLIENT_ADVISOR"),
       canRevealOwn,
     });
 
-    await expect(revealEnterprisePhone(PHONE_ID, deps)).resolves.toBe(
+    await expect(revealEnterprisePhone(PHONE_ID, setup.deps)).resolves.toBe(
       PII_PHONE,
     );
 
-    expect(findUnique).toHaveBeenCalledOnce();
-    expect(findUnique).toHaveBeenCalledWith({
-      where: { id: PHONE_ID },
-      select: {
-        enterpriseId: true,
-        encryptedValue: true,
-        enterprise: { select: { deletedAt: true } },
-      },
-    });
-    expect(canRevealOwn).toHaveBeenCalledWith({
+    expect(setup.events).toEqual([
+      "tx:start",
+      "query",
+      "own",
+      "decrypt",
+      "audit",
+      "tx:commit",
+    ]);
+    expect(setup.queryRaw).toHaveBeenCalledOnce();
+    expect(canRevealOwn).toHaveBeenCalledOnce();
+    expect(setup.ownInputs[0]).toMatchObject({
       userId: "user-1",
       enterpriseId: ENTERPRISE_ID,
-      deps,
+      tx: setup.tx,
+      deps: setup.deps,
     });
-    expect(decrypt).toHaveBeenCalledOnce();
-    expect(decrypt).toHaveBeenCalledWith("PHONE", CIPHERTEXT);
-    expect(auditStrict).toHaveBeenCalledOnce();
-    expect(auditStrict).toHaveBeenCalledWith({
+    expect(setup.decrypt).toHaveBeenCalledWith("PHONE", CIPHERTEXT);
+    expect(setup.auditTx).toHaveBeenCalledWith(setup.tx, {
+      userId: "user-1",
+      action: "ENTERPRISE_PHONE_REVEAL",
+      targetType: "EnterprisePhone",
+      targetId: PHONE_ID,
+      detail: {
+        enterpriseId: ENTERPRISE_ID,
+        salesLeadId: SALES_LEAD_ID,
+      },
+    });
+
+    const auditPayload = JSON.stringify(
+      (setup.auditTx.mock.calls as unknown as Array<[unknown, unknown]>)[0]?.[1],
+    );
+    expect(auditPayload).not.toContain(PII_PHONE);
+    expect(auditPayload).not.toContain(CIPHERTEXT);
+  });
+
+  it("OWN 返回 allowed=true 但没有非空 salesLeadId 时拒绝", async () => {
+    const setup = createRevealDeps({
+      session: session("CLIENT_ADVISOR"),
+      canRevealOwn: vi.fn(async () => ({
+        allowed: true as const,
+        salesLeadId: "   ",
+      })),
+    });
+
+    await expect(revealEnterprisePhone(PHONE_ID, setup.deps)).rejects.toThrow(
+      DENIED_MESSAGE,
+    );
+    expect(setup.decrypt).not.toHaveBeenCalled();
+    expect(setup.auditTx).not.toHaveBeenCalled();
+  });
+
+  it("OWN 的电话不存在、企业软删、谓词拒绝使用完全相同的错误", async () => {
+    const collectError = async (setup: ReturnType<typeof createRevealDeps>) => {
+      const error = await revealEnterprisePhone(PHONE_ID, setup.deps).catch(
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(Error);
+      return (error as Error).message;
+    };
+
+    const missing = createRevealDeps({
+      session: session("CLIENT_ADVISOR"),
+      rows: [],
+      canRevealOwn: vi.fn(async () => ({
+        allowed: true as const,
+        salesLeadId: SALES_LEAD_ID,
+      })),
+    });
+    const deleted = createRevealDeps({
+      session: session("CLIENT_ADVISOR"),
+      rows: [
+        phoneRow({
+          deletedAt: new Date("2026-12-03T00:00:00.000Z"),
+        }),
+      ],
+      canRevealOwn: vi.fn(async () => ({
+        allowed: true as const,
+        salesLeadId: SALES_LEAD_ID,
+      })),
+    });
+    const rejected = createRevealDeps({
+      session: session("CLIENT_ADVISOR"),
+      canRevealOwn: vi.fn(async () => ({ allowed: false as const })),
+    });
+
+    expect(
+      await Promise.all([
+        collectError(missing),
+        collectError(deleted),
+        collectError(rejected),
+      ]),
+    ).toEqual([DENIED_MESSAGE, DENIED_MESSAGE, DENIED_MESSAGE]);
+  });
+
+  it("ALL 成功时 detail 只含 enterpriseId，且不调用 OWN 谓词", async () => {
+    const canRevealOwn = vi.fn(async () => ({
+      allowed: false as const,
+    }));
+    const setup = createRevealDeps({
+      session: session("PRINCIPAL_LAWYER"),
+      canRevealOwn,
+    });
+
+    await expect(revealEnterprisePhone(PHONE_ID, setup.deps)).resolves.toBe(
+      PII_PHONE,
+    );
+
+    expect(setup.events).toEqual([
+      "tx:start",
+      "query",
+      "decrypt",
+      "audit",
+      "tx:commit",
+    ]);
+    expect(canRevealOwn).not.toHaveBeenCalled();
+    expect(setup.auditTx).toHaveBeenCalledWith(setup.tx, {
       userId: "user-1",
       action: "ENTERPRISE_PHONE_REVEAL",
       targetType: "EnterprisePhone",
       targetId: PHONE_ID,
       detail: { enterpriseId: ENTERPRISE_ID },
     });
-
-    const auditPayload = JSON.stringify(
-      (auditStrict.mock.calls as unknown as Array<[unknown]>)[0]?.[0],
-    );
-    expect(auditPayload).not.toContain(PII_PHONE);
-    expect(auditPayload).not.toContain(CIPHERTEXT);
   });
 
-  it("OWN 谓词拒绝时不解密、不审计", async () => {
-    const canRevealOwn = vi.fn(async () => false);
-    const { auditStrict, decrypt, deps, findUnique } = createRevealDeps({
-      session: session("CLIENT_ADVISOR"),
-      canRevealOwn,
-    });
+  it("auditTx 失败时事务回滚且不返回明文", async () => {
+    const setup = createRevealDeps({ auditFailure: true });
 
-    await expect(revealEnterprisePhone(PHONE_ID, deps)).rejects.toThrow(
-      "无权",
-    );
-    expect(findUnique).toHaveBeenCalledOnce();
-    expect(decrypt).not.toHaveBeenCalled();
-    expect(auditStrict).not.toHaveBeenCalled();
-  });
-
-  it("ALL 可直接揭明文，不依赖 OWN 谓词", async () => {
-    const canRevealOwn = vi.fn(async () => false);
-    const { auditStrict, decrypt, deps } = createRevealDeps({
-      session: session("PRINCIPAL_LAWYER"),
-      canRevealOwn,
-    });
-
-    await expect(revealEnterprisePhone(PHONE_ID, deps)).resolves.toBe(
-      PII_PHONE,
-    );
-    expect(canRevealOwn).not.toHaveBeenCalled();
-    expect(decrypt).toHaveBeenCalledOnce();
-    expect(auditStrict).toHaveBeenCalledOnce();
-  });
-
-  it("审计严格失败时不返回明文", async () => {
-    const { auditStrict, decrypt, deps } = createRevealDeps();
-    auditStrict.mockRejectedValueOnce(new Error("审计写入失败"));
-
-    const failure = await revealEnterprisePhone(PHONE_ID, deps).catch(
+    const failure = await revealEnterprisePhone(PHONE_ID, setup.deps).catch(
       (error: unknown) => error,
     );
 
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toBe("审计写入失败");
+    expect(setup.events).toEqual([
+      "tx:start",
+      "query",
+      "decrypt",
+      "audit",
+      "tx:rollback",
+    ]);
+    expect(setup.decrypt).toHaveBeenCalledOnce();
     expect((failure as Error).message).not.toContain(PII_PHONE);
     expect((failure as Error).message).not.toContain(CIPHERTEXT);
-    expect(decrypt).toHaveBeenCalledOnce();
+    const auditPayload = JSON.stringify(
+      (setup.auditTx.mock.calls as unknown as Array<[unknown, unknown]>)[0]?.[1],
+    );
+    expect(auditPayload).not.toContain(PII_PHONE);
+    expect(auditPayload).not.toContain(CIPHERTEXT);
   });
 
-  it("企业软删除时不读取明文、不写审计", async () => {
-    const { auditStrict, decrypt, deps } = createRevealDeps({
-      row: phoneRow({ deletedAt: new Date("2026-12-03T00:00:00.000Z") }),
+  it("ALL 对电话不存在和软删除保留具体错误", async () => {
+    const missing = createRevealDeps({ rows: [] });
+    const deleted = createRevealDeps({
+      rows: [
+        phoneRow({
+          deletedAt: new Date("2026-12-03T00:00:00.000Z"),
+        }),
+      ],
     });
 
-    const failure = await revealEnterprisePhone(PHONE_ID, deps).catch(
-      (error: unknown) => error,
+    await expect(revealEnterprisePhone(PHONE_ID, missing.deps)).rejects.toThrow(
+      "企业联系方式不存在",
     );
-
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toContain("已删除");
-    expect((failure as Error).message).not.toContain(PII_PHONE);
-    expect((failure as Error).message).not.toContain(CIPHERTEXT);
-    expect(decrypt).not.toHaveBeenCalled();
-    expect(auditStrict).not.toHaveBeenCalled();
-  });
-
-  it("电话不存在时使用不含 PII 的错误", async () => {
-    const { auditStrict, decrypt, deps, findUnique } = createRevealDeps({
-      row: null,
-    });
-
-    const failure = await revealEnterprisePhone(PHONE_ID, deps).catch(
-      (error: unknown) => error,
+    await expect(revealEnterprisePhone(PHONE_ID, deleted.deps)).rejects.toThrow(
+      "企业档案已删除，不能查看联系方式",
     );
-
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toContain("不存在");
-    expect((failure as Error).message).not.toContain(PII_PHONE);
-    expect((failure as Error).message).not.toContain(CIPHERTEXT);
-    expect(findUnique).toHaveBeenCalledOnce();
-    expect(decrypt).not.toHaveBeenCalled();
-    expect(auditStrict).not.toHaveBeenCalled();
+    expect(missing.decrypt).not.toHaveBeenCalled();
+    expect(deleted.decrypt).not.toHaveBeenCalled();
+    expect(missing.auditTx).not.toHaveBeenCalled();
+    expect(deleted.auditTx).not.toHaveBeenCalled();
   });
 });
