@@ -1,11 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import {
-  chmod,
-  mkdir,
-  mkdtemp,
-  rm,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -23,6 +17,12 @@ import {
   AIQICHA_COLUMN_COUNT,
   AIQICHA_HEADER_ROW,
 } from "@/server/enterprise/import-schema";
+import {
+  WorkspaceCleanupError,
+  type WorkspaceHandle,
+  WorkspaceSetupError,
+  createAiqichaWorkspace,
+} from "@/server/enterprise/import-workspace";
 
 const XLSX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -94,6 +94,7 @@ export interface AiqichaWorkbookSecurityOptions {
   fileName?: string;
   mimeType?: string;
   tempDirectory?: string;
+  staleWorkspaceMs?: number;
   limits?: Partial<AiqichaImportLimits>;
 }
 
@@ -106,7 +107,8 @@ export type AiqichaImportErrorCode =
   | "INVALID_XLSX"
   | "INVALID_HEADER"
   | "INVALID_BATCH_SIZE"
-  | "WORKBOOK_LIMIT_EXCEEDED";
+  | "WORKBOOK_LIMIT_EXCEEDED"
+  | "WORKBOOK_CLEANUP_FAILED";
 
 export class AiqichaImportError extends Error {
   readonly code: AiqichaImportErrorCode;
@@ -176,6 +178,20 @@ function invalidXmlError(): AiqichaImportError {
   return new AiqichaImportError(
     "INVALID_XML",
     "OOXML 元数据不是安全且严格有效的 XML",
+  );
+}
+
+function cleanupFailedError(): AiqichaImportError {
+  return new AiqichaImportError(
+    "WORKBOOK_CLEANUP_FAILED",
+    "安全工作目录清理失败，请稍后重试",
+  );
+}
+
+function workspaceSetupError(): AiqichaImportError {
+  return new AiqichaImportError(
+    "INVALID_FILE_TYPE",
+    "安全工作目录根路径无效",
   );
 }
 
@@ -341,78 +357,6 @@ function inputReadable(input: AiqichaWorkbookInput): NodeJS.ReadableStream {
   if (Buffer.isBuffer(input)) return Readable.from([input]);
   if (input instanceof Uint8Array) return Readable.from([Buffer.from(input)]);
   return input;
-}
-
-class WorkspaceHandle {
-  private closed = false;
-
-  constructor(
-    readonly workspacePath: string,
-    private readonly root: string,
-  ) {}
-
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-
-    const resolved = path.resolve(this.workspacePath);
-    if (
-      path.dirname(resolved) !== this.root ||
-      !path.basename(resolved).startsWith("lawlink-aiqicha-")
-    ) {
-      return;
-    }
-    try {
-      await rm(resolved, {
-        recursive: true,
-        force: true,
-        maxRetries: 3,
-        retryDelay: 50,
-      });
-    } catch {
-      // Cleanup is best-effort and must not leak filesystem paths.
-    }
-  }
-}
-
-interface WorkspaceContext {
-  handle: WorkspaceHandle;
-  workspacePath: string;
-  inputPath: string;
-  extractedPath: string;
-}
-
-async function createWorkspace(
-  tempDirectory: string | undefined,
-): Promise<WorkspaceContext> {
-  const root = path.resolve(tempDirectory ?? tmpdir());
-  try {
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    const workspacePath = await mkdtemp(path.join(root, "lawlink-aiqicha-"));
-    const handle = new WorkspaceHandle(workspacePath, root);
-    try {
-      const extractedPath = path.join(workspacePath, "extracted");
-      await mkdir(extractedPath, { mode: 0o700 });
-      return {
-        handle,
-        workspacePath,
-        inputPath: path.join(workspacePath, "input.xlsx"),
-        extractedPath,
-      };
-    } catch {
-      await handle.close();
-      throw new AiqichaImportError(
-        "INVALID_FILE_TYPE",
-        "无法创建安全工作目录",
-      );
-    }
-  } catch (error) {
-    if (error instanceof AiqichaImportError) throw error;
-    throw new AiqichaImportError(
-      "INVALID_FILE_TYPE",
-      "无法创建安全工作目录",
-    );
-  }
 }
 
 function validateEntryPath(fileName: string): void {
@@ -807,6 +751,19 @@ async function writeSafeWorkbook(
   return safeWorkbookPath;
 }
 
+async function closeWorkspaceChecked(
+  handle: WorkspaceHandle,
+): Promise<void> {
+  try {
+    await handle.close();
+  } catch (error) {
+    if (error instanceof WorkspaceCleanupError) {
+      throw cleanupFailedError();
+    }
+    throw cleanupFailedError();
+  }
+}
+
 export async function openAiqichaWorkbook(
   input: AiqichaWorkbookInput,
   options: AiqichaWorkbookSecurityOptions = {},
@@ -829,7 +786,20 @@ export async function openAiqichaWorkbook(
   }
   if (typeof input !== "string") assertXlsxExtension(fileName);
 
-  const workspace = await createWorkspace(options.tempDirectory);
+  let workspace: Awaited<ReturnType<typeof createAiqichaWorkspace>>;
+  try {
+    workspace = await createAiqichaWorkspace(options.tempDirectory, {
+      staleMs: options.staleWorkspaceMs,
+    });
+  } catch (error) {
+    if (error instanceof WorkspaceCleanupError) {
+      throw cleanupFailedError();
+    }
+    if (error instanceof WorkspaceSetupError) {
+      throw workspaceSetupError();
+    }
+    throw workspaceSetupError();
+  }
   try {
     const source = inputReadable(input);
     try {
@@ -867,10 +837,14 @@ export async function openAiqichaWorkbook(
       entryCount: extracted.entryCount,
       totalUncompressedBytes: extracted.totalUncompressedBytes,
       limits,
-      close: () => workspace.handle.close(),
+      close: () => closeWorkspaceChecked(workspace.handle),
     };
   } catch (error) {
-    await workspace.handle.close();
+    try {
+      await closeWorkspaceChecked(workspace.handle);
+    } catch {
+      throw cleanupFailedError();
+    }
     if (error instanceof AiqichaImportError) throw error;
     throw new AiqichaImportError(
       "INVALID_FILE_TYPE",

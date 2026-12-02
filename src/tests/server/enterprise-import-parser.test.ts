@@ -4,7 +4,9 @@ import {
   mkdtemp,
   readdir,
   rm,
+  symlink,
   stat,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1471,7 +1473,7 @@ describe("parseAiqichaWorkbook", () => {
 
   it.skipIf(
     process.platform !== "linux" || process.getuid?.() === 0,
-  )("cleanup 失败为 best-effort，不向 API 泄漏路径或覆盖原错误", async () => {
+  )("cleanup 失败抛出安全错误，不向 API 泄漏路径", async () => {
     const root = await mkdtemp(
       path.join(tmpdir(), "lawlink-aiqicha-cleanup-fail-"),
     );
@@ -1493,9 +1495,271 @@ describe("parseAiqichaWorkbook", () => {
 
     await chmod(root, 0o500);
     try {
-      await expect(session.close()).resolves.toBeUndefined();
+      await expect(session.close()).rejects.toMatchObject({
+        code: "WORKBOOK_CLEANUP_FAILED",
+      });
     } finally {
       await chmod(root, 0o700);
     }
+  });
+
+  it("并发 close 共享同一清理 Promise，成功后目录消失", async () => {
+    const workspaceModule = await import(
+      "@/server/enterprise/import-workspace"
+    );
+    const WorkspaceHandle = (
+      workspaceModule as typeof workspaceModule & {
+        WorkspaceHandle?: new (
+          workspacePath: string,
+          rootPath: string,
+          dependencies?: {
+            rm?: typeof rm;
+          },
+        ) => { close(): Promise<void> };
+      }
+    ).WorkspaceHandle;
+    expect(WorkspaceHandle).toBeTypeOf("function");
+    if (!WorkspaceHandle) return;
+
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-concurrent-close-"),
+    );
+    tempDirectories.push(root);
+    const workspacePath = path.join(root, "lawlink-aiqicha-concurrent");
+    await import("node:fs/promises").then(({ mkdir }) =>
+      mkdir(workspacePath, { recursive: true }),
+    );
+    let rmCalls = 0;
+    const handle = new WorkspaceHandle(workspacePath, root, {
+      rm: async (...args) => {
+        rmCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return rm(...args);
+      },
+    });
+
+    await Promise.all([handle.close(), handle.close(), handle.close()]);
+
+    expect(rmCalls).toBe(1);
+    await expect(stat(workspacePath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it.each(["EBUSY", "EPERM"] as const)(
+    "%s 清理失败保留目录、发出安全事件并允许重试",
+    async (fsCode) => {
+      const workspaceModule = await import(
+        "@/server/enterprise/import-workspace"
+      );
+      const { WorkspaceHandle, WorkspaceCleanupError } =
+        workspaceModule as typeof workspaceModule & {
+          WorkspaceHandle: new (
+            workspacePath: string,
+            rootPath: string,
+            dependencies?: {
+              rm?: typeof rm;
+              emitEvent?: (event: Record<string, unknown>) => void;
+            },
+          ) => { close(): Promise<void> };
+          WorkspaceCleanupError: new (...args: never[]) => Error & {
+            code?: string;
+            fsCode?: string;
+          };
+        };
+      const root = await mkdtemp(
+        path.join(tmpdir(), "lawlink-aiqicha-cleanup-retry-"),
+      );
+      tempDirectories.push(root);
+      const workspacePath = path.join(root, "lawlink-aiqicha-retry");
+      await import("node:fs/promises").then(({ mkdir }) =>
+        mkdir(workspacePath, { recursive: true }),
+      );
+      let fail = true;
+      const events: Array<Record<string, unknown>> = [];
+      const handle = new WorkspaceHandle(workspacePath, root, {
+        rm: async (...args) => {
+          if (fail) {
+            throw Object.assign(
+              new Error(`private path ${workspacePath}`),
+              { code: fsCode },
+            );
+          }
+          return rm(...args);
+        },
+        emitEvent: (event) => events.push(event),
+      });
+
+      let caught: unknown;
+      try {
+        await handle.close();
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(WorkspaceCleanupError);
+      expect(caught).toMatchObject({
+        code: "WORKBOOK_CLEANUP_FAILED",
+        fsCode,
+      });
+      expect(String(caught)).not.toContain(workspacePath);
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: "cleanup_failed",
+          fsCode,
+        }),
+      ]);
+      expect(JSON.stringify(events)).not.toContain(workspacePath);
+      await expect(stat(workspacePath)).resolves.toBeDefined();
+
+      fail = false;
+      await handle.close();
+      await expect(stat(workspacePath)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    },
+  );
+
+  it("stale janitor 只删除超过阈值的 lawlink 前缀目录", async () => {
+    const workspaceModule = await import(
+      "@/server/enterprise/import-workspace"
+    );
+    const runStaleWorkspaceJanitor = (
+      workspaceModule as typeof workspaceModule & {
+        runStaleWorkspaceJanitor?: (
+          rootPath: string,
+          options: { staleMs: number; now?: number },
+        ) => Promise<{ deletedCount: number; failureCount: number }>;
+      }
+    ).runStaleWorkspaceJanitor;
+    expect(runStaleWorkspaceJanitor).toBeTypeOf("function");
+    if (!runStaleWorkspaceJanitor) return;
+
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-janitor-"),
+    );
+    tempDirectories.push(root);
+    const stale = path.join(root, "lawlink-aiqicha-stale");
+    const fresh = path.join(root, "lawlink-aiqicha-fresh");
+    const unrelated = path.join(root, "do-not-delete");
+    const fsPromises = await import("node:fs/promises");
+    await fsPromises.mkdir(stale);
+    await fsPromises.mkdir(fresh);
+    await fsPromises.mkdir(unrelated);
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(stale, old, old);
+
+    const result = await runStaleWorkspaceJanitor(root, {
+      staleMs: 24 * 60 * 60 * 1000,
+    });
+
+    expect(result).toEqual({ deletedCount: 1, failureCount: 0 });
+    await expect(stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(fresh)).resolves.toBeDefined();
+    await expect(stat(unrelated)).resolves.toBeDefined();
+  });
+
+  it("下一次 workspace 创建会自动运行 stale janitor", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-auto-janitor-"),
+    );
+    tempDirectories.push(root);
+    const stale = path.join(root, "lawlink-aiqicha-stale-auto");
+    const fsPromises = await import("node:fs/promises");
+    await fsPromises.mkdir(stale);
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(stale, old, old);
+    const security = await import("@/server/enterprise/import-security");
+    const openAiqichaWorkbook = (
+      security as typeof security & {
+        openAiqichaWorkbook?: (
+          input: Buffer,
+          options: {
+            tempDirectory: string;
+            staleWorkspaceMs: number;
+          },
+        ) => Promise<{ close(): Promise<void> }>;
+      }
+    ).openAiqichaWorkbook;
+    if (!openAiqichaWorkbook) return;
+
+    const session = await openAiqichaWorkbook(
+      await workbookBuffer({ rows: [validRow()] }),
+      {
+        tempDirectory: root,
+        staleWorkspaceMs: 24 * 60 * 60 * 1000,
+      },
+    );
+    await expect(stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+    await session.close();
+  });
+
+  it("拒绝 symlink temp root", async () => {
+    const base = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-symlink-root-"),
+    );
+    tempDirectories.push(base);
+    const realRoot = path.join(base, "real-root");
+    const linkedRoot = path.join(base, "linked-root");
+    const fsPromises = await import("node:fs/promises");
+    await fsPromises.mkdir(realRoot);
+    await symlink(
+      realRoot,
+      linkedRoot,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    await expect(
+      parseAiqichaWorkbook(await workbookBuffer({ rows: [validRow()] }), {
+        tempDirectory: linkedRoot,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_FILE_TYPE" });
+    await expect(readdir(realRoot)).resolves.toEqual([]);
+  });
+
+  it.skipIf(
+    process.platform !== "linux" || process.getuid?.() === 0,
+  )("Linux stale janitor 权限失败只返回计数并发安全事件", async () => {
+    const workspaceModule = await import(
+      "@/server/enterprise/import-workspace"
+    );
+    const runStaleWorkspaceJanitor = (
+      workspaceModule as typeof workspaceModule & {
+        runStaleWorkspaceJanitor?: (
+          rootPath: string,
+          options: {
+            staleMs: number;
+            emitEvent?: (event: Record<string, unknown>) => void;
+          },
+        ) => Promise<{ deletedCount: number; failureCount: number }>;
+      }
+    ).runStaleWorkspaceJanitor;
+    if (!runStaleWorkspaceJanitor) return;
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-janitor-perm-"),
+    );
+    tempDirectories.push(root);
+    const stale = path.join(root, "lawlink-aiqicha-stale-perm");
+    await (await import("node:fs/promises")).mkdir(stale);
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(stale, old, old);
+    const events: Array<Record<string, unknown>> = [];
+
+    await chmod(root, 0o500);
+    try {
+      const result = await runStaleWorkspaceJanitor(root, {
+        staleMs: 24 * 60 * 60 * 1000,
+        emitEvent: (event) => events.push(event),
+      });
+      expect(result).toEqual({ deletedCount: 0, failureCount: 1 });
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: "janitor",
+          failureCount: 1,
+        }),
+      ]);
+    } finally {
+      await chmod(root, 0o700);
+    }
+    await expect(stat(stale)).resolves.toBeDefined();
   });
 });
