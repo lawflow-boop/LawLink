@@ -1,0 +1,213 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import {
+  cleanEnterpriseText,
+  normalizeEnterpriseName,
+  normalizeEnterprisePhone,
+  parseCapital,
+  parseEnterpriseDate,
+  splitEnterpriseMultiValue,
+} from "@/lib/enterprise/normalize";
+
+describe("cleanEnterpriseText", () => {
+  it.each(["-", "--", "---", "暂无", "无", "/", "  ／  "])(
+    "把占位符 %s 转为 null",
+    (value) => {
+      expect(cleanEnterpriseText(value)).toBeNull();
+    },
+  );
+
+  it("把空值和纯空白转为 null", () => {
+    expect(cleanEnterpriseText(null)).toBeNull();
+    expect(cleanEnterpriseText(undefined)).toBeNull();
+    expect(cleanEnterpriseText(" \t\n ")).toBeNull();
+  });
+
+  it("统一全半角并去除首尾空白，同时保留正文内部空格", () => {
+    expect(cleanEnterpriseText("  ＡＢＣ　１２３  ")).toBe("ABC 123");
+  });
+});
+
+describe("normalizeEnterpriseName", () => {
+  it("统一全角字符并去除全部空白", () => {
+    expect(normalizeEnterpriseName("  上海　示例 有限公司 ")).toBe(
+      "上海示例有限公司",
+    );
+  });
+
+  it("保留中文、字母、数字和企业名称常见合法标点", () => {
+    expect(normalizeEnterpriseName("中国（上海）ＡＢＣ－１２３有限公司")).toBe(
+      "中国(上海)ABC-123有限公司",
+    );
+  });
+
+  it("去除零宽空白并将空名称或占位符转为 null", () => {
+    expect(normalizeEnterpriseName("上海\u200B示例有限公司")).toBe(
+      "上海示例有限公司",
+    );
+    expect(normalizeEnterpriseName("   ")).toBeNull();
+    expect(normalizeEnterpriseName("暂无")).toBeNull();
+  });
+});
+
+describe("normalizeEnterprisePhone", () => {
+  it("规范 +86 区号并移除空格、括号和横线", () => {
+    expect(normalizeEnterprisePhone("+86 (010) 1234-5678")).toBe(
+      "+861012345678",
+    );
+  });
+
+  it("把 0086 国家码统一为 +86，并移除国内长途前缀 0", () => {
+    expect(normalizeEnterprisePhone("００８６（０２１）１２３４－５６７８")).toBe(
+      "+862112345678",
+    );
+  });
+
+  it("国内手机号保留可检索数字字符串", () => {
+    expect(normalizeEnterprisePhone("138 0000 0000")).toBe("13800000000");
+  });
+
+  it("保留其他国际区号", () => {
+    expect(normalizeEnterprisePhone("+1 (415) 555-2671")).toBe("+14155552671");
+  });
+
+  it("对占位符、字母、过短和缺失国家码的输入返回 null", () => {
+    expect(normalizeEnterprisePhone("暂无")).toBeNull();
+    expect(normalizeEnterprisePhone("+86")).toBeNull();
+    expect(normalizeEnterprisePhone("电话13800000000")).toBeNull();
+    expect(normalizeEnterprisePhone("123")).toBeNull();
+  });
+});
+
+describe("splitEnterpriseMultiValue", () => {
+  it("按英文/中文逗号、分号、顿号、竖线和换行拆分", () => {
+    expect(
+      splitEnterpriseMultiValue("A,B，C;D；E、F|G｜H\r\nI\nJ"),
+    ).toEqual(["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]);
+  });
+
+  it("忽略空段和占位符，并按首次出现顺序稳定去重", () => {
+    expect(
+      splitEnterpriseMultiValue(" 甲,,暂无；乙、甲|---| 乙 |无|/|丙 "),
+    ).toEqual(["甲", "乙", "丙"]);
+  });
+
+  it("全半角规范化后的重复值也会去重", () => {
+    expect(splitEnterpriseMultiValue("ＡＢＣ，ABC，abc")).toEqual([
+      "ABC",
+      "abc",
+    ]);
+  });
+
+  it("空值返回空数组", () => {
+    expect(splitEnterpriseMultiValue(null)).toEqual([]);
+    expect(splitEnterpriseMultiValue(" ,；、|\n ")).toEqual([]);
+  });
+});
+
+describe("parseEnterpriseDate", () => {
+  it("严格解析 YYYY-MM-DD 并返回 UTC 日期", () => {
+    expect(parseEnterpriseDate("2024-02-29")?.toISOString()).toBe(
+      "2024-02-29T00:00:00.000Z",
+    );
+    expect(parseEnterpriseDate("２０２６－１２－０２")?.toISOString()).toBe(
+      "2026-12-02T00:00:00.000Z",
+    );
+  });
+
+  it.each([
+    "2026-13-50",
+    "2023-02-29",
+    "2026-2-03",
+    "2026/02/03",
+    "2026-02-03T00:00:00Z",
+    "0000-01-01",
+    "暂无",
+    "",
+  ])("拒绝非严格或无效日期 %s", (value) => {
+    expect(parseEnterpriseDate(value)).toBeNull();
+  });
+
+  it("空值返回 null", () => {
+    expect(parseEnterpriseDate(null)).toBeNull();
+  });
+});
+
+describe("parseCapital", () => {
+  it("解析万(元)资本并保留原始文本", () => {
+    expect(parseCapital("1000万(元)")).toEqual({
+      raw: "1000万(元)",
+      amount: "1000",
+      unit: "万",
+      currency: "CNY",
+    });
+  });
+
+  it("解析万(美元)资本", () => {
+    expect(parseCapital("500万(美元)")).toEqual({
+      raw: "500万(美元)",
+      amount: "500",
+      unit: "万",
+      currency: "USD",
+    });
+  });
+
+  it("解析普通元和无单位金额，默认币种为人民币、单位为元", () => {
+    expect(parseCapital("2500000.50元")).toEqual({
+      raw: "2500000.50元",
+      amount: "2500000.50",
+      unit: "元",
+      currency: "CNY",
+    });
+    expect(parseCapital("2500000")).toEqual({
+      raw: "2500000",
+      amount: "2500000",
+      unit: "元",
+      currency: "CNY",
+    });
+  });
+
+  it("移除千位逗号且不以浮点数破坏精度", () => {
+    expect(parseCapital(" 1,234,567.8900万元 ")).toEqual({
+      raw: " 1,234,567.8900万元 ",
+      amount: "1234567.8900",
+      unit: "万",
+      currency: "CNY",
+    });
+  });
+
+  it("将非人民币/美元币种标为 OTHER", () => {
+    expect(parseCapital("500万(欧元)")).toEqual({
+      raw: "500万(欧元)",
+      amount: "500",
+      unit: "万",
+      currency: "OTHER",
+    });
+  });
+
+  it("接受零资本", () => {
+    expect(parseCapital("0元")).toEqual({
+      raw: "0元",
+      amount: "0",
+      unit: "元",
+      currency: "CNY",
+    });
+  });
+
+  it.each([
+    "暂无",
+    "-100万元",
+    "−100万元",
+    "面议",
+    "100亿(元)",
+    "1,23万元",
+    "万元",
+    "",
+  ])("对占位符、负数或非法资本 %s 返回 null", (value) => {
+    expect(parseCapital(value)).toBeNull();
+  });
+
+  it("空值返回 null", () => {
+    expect(parseCapital(null)).toBeNull();
+  });
+});
