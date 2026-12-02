@@ -24,7 +24,16 @@ export type EnterpriseAccessDeps = {
   requireSession?: EnterpriseSessionSource;
 };
 
-export type EnterprisePhoneRow = {
+export type EnterprisePhoneIdentityRow = {
+  enterpriseId: string;
+};
+
+export type EnterpriseArchiveLockRow = {
+  id: string;
+  deletedAt: Date | null;
+};
+
+export type EnterprisePhoneLockRow = {
   enterpriseId: string;
   encryptedValue: string;
   deletedAt: Date | null;
@@ -89,20 +98,47 @@ export async function requireEnterpriseSession(
 }
 
 /**
- * 锁定单条企业电话及其企业档案。
+ * 初查只读取 phone 的 enterpriseId，不在此阶段加锁。
  *
- * 只读取揭明文所需的三列。FOR SHARE OF p, e 阻止并发软删除在
- * 权限判断、解密和审计之间提交；phoneId 始终通过 Prisma 参数绑定。
+ * 后续锁顺序固定为 EnterpriseArchive -> EnterprisePhone，与联系方式写入一致。
+ * phoneId 始终通过 Prisma 参数绑定。
  */
-export function enterprisePhoneRevealLockQuery(
+export function enterprisePhoneInitialLookupQuery(
   phoneId: string,
+): Prisma.Sql {
+  return Prisma.sql`
+    SELECT "enterpriseId"
+    FROM "EnterprisePhone"
+    WHERE "id" = ${phoneId}
+  `;
+}
+
+export function enterpriseArchiveRevealLockQuery(
+  enterpriseId: string,
+): Prisma.Sql {
+  return Prisma.sql`
+    SELECT "id", "deletedAt"
+    FROM "EnterpriseArchive"
+    WHERE "id" = ${enterpriseId}
+    FOR SHARE
+  `;
+}
+
+/**
+ * 企业行已先锁；这里通过对 p 再取 FOR SHARE 重读电话，并核对归属。
+ * join 只用于读取已锁定企业的 deletedAt，不再请求企业行锁。
+ */
+export function enterprisePhoneRevealValueLockQuery(
+  phoneId: string,
+  enterpriseId: string,
 ): Prisma.Sql {
   return Prisma.sql`
     SELECT p."enterpriseId", p."encryptedValue", e."deletedAt"
     FROM "EnterprisePhone" p
     JOIN "EnterpriseArchive" e ON e."id" = p."enterpriseId"
     WHERE p."id" = ${phoneId}
-    FOR SHARE OF p, e
+      AND p."enterpriseId" = ${enterpriseId}
+    FOR SHARE OF p
   `;
 }
 
@@ -113,6 +149,8 @@ export function enterprisePhoneRevealLockQuery(
  * 同一事务客户端中验证：销售机会关联的 enterpriseId 正确、ownerId=userId、
  * 机会仍由本人持有且未退回公海，并返回该 salesLeadId。
  *
+ * 固定锁定顺序为 EnterpriseArchive FOR SHARE -> EnterprisePhone FOR SHARE，
+ * 与 contact-storage 的 EnterpriseArchive FOR UPDATE -> phone write 一致。
  * 权限范围、OWN 谓词、单条解密和 auditTx 必须共享同一 tx。审计失败会抛错，
  * 整笔事务回滚；明文只在事务提交成功后由函数返回。
  */
@@ -140,17 +178,42 @@ export async function revealEnterprisePhone(
       throw new ActionError(ENTERPRISE_REVEAL_DENIED);
     }
 
-    const rows = await tx.$queryRaw<EnterprisePhoneRow[]>(
-      enterprisePhoneRevealLockQuery(phoneId),
+    const initialRows = await tx.$queryRaw<EnterprisePhoneIdentityRow[]>(
+      enterprisePhoneInitialLookupQuery(phoneId),
     );
-    const phone = rows[0];
-    if (!phone) {
+    const initial = initialRows[0];
+    if (!initial) {
       if (scope === "OWN") {
         throw new ActionError(ENTERPRISE_REVEAL_DENIED);
       }
       throw new ActionError("企业联系方式不存在");
     }
-    if (phone.deletedAt !== null) {
+
+    const enterpriseRows = await tx.$queryRaw<EnterpriseArchiveLockRow[]>(
+      enterpriseArchiveRevealLockQuery(initial.enterpriseId),
+    );
+    const enterprise = enterpriseRows[0];
+    if (!enterprise) {
+      if (scope === "OWN") {
+        throw new ActionError(ENTERPRISE_REVEAL_DENIED);
+      }
+      throw new ActionError("企业档案不存在");
+    }
+
+    const phoneRows = await tx.$queryRaw<EnterprisePhoneLockRow[]>(
+      enterprisePhoneRevealValueLockQuery(
+        phoneId,
+        initial.enterpriseId,
+      ),
+    );
+    const phone = phoneRows[0];
+    if (!phone || phone.enterpriseId !== initial.enterpriseId) {
+      if (scope === "OWN") {
+        throw new ActionError(ENTERPRISE_REVEAL_DENIED);
+      }
+      throw new ActionError("企业联系方式不存在");
+    }
+    if (enterprise.deletedAt !== null || phone.deletedAt !== null) {
       if (scope === "OWN") {
         throw new ActionError(ENTERPRISE_REVEAL_DENIED);
       }

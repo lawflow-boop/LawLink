@@ -3,7 +3,9 @@ import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import type { RoleGrant } from "@/lib/roles/catalog";
 import {
-  enterprisePhoneRevealLockQuery,
+  enterpriseArchiveRevealLockQuery,
+  enterprisePhoneInitialLookupQuery,
+  enterprisePhoneRevealValueLockQuery,
   requireEnterpriseSession,
   revealEnterprisePhone,
   type EnterpriseOwnRevealDecision,
@@ -57,16 +59,41 @@ function phoneRow(options: { deletedAt?: Date | null } = {}): EnterprisePhoneRow
 
 function createRevealDeps(input: {
   session?: ReturnType<typeof session>;
-  rows?: EnterprisePhoneRow[];
+  missing?: "phone-initial" | "enterprise" | "phone-lock";
+  deletedAt?: Date | null;
   canRevealOwn?: EnterprisePhoneRevealDeps["canRevealOwn"];
   auditFailure?: boolean;
 } = {}) {
   const events: string[] = [];
   const ownInputs: OwnInput[] = [];
+  let queryIndex = 0;
   const tx = {
     $queryRaw: vi.fn(async () => {
-      events.push("query");
-      return Object.hasOwn(input, "rows") ? input.rows : [phoneRow()];
+      const index = queryIndex++;
+      if (index === 0) {
+        events.push("query:phone-id");
+        return input.missing === "phone-initial"
+          ? []
+          : [{ enterpriseId: ENTERPRISE_ID }];
+      }
+      if (index === 1) {
+        events.push("query:enterprise-lock");
+        return input.missing === "enterprise"
+          ? []
+          : [
+              {
+                id: ENTERPRISE_ID,
+                deletedAt: input.deletedAt ?? null,
+              },
+            ];
+      }
+      if (index === 2) {
+        events.push("query:phone-lock");
+        return input.missing === "phone-lock"
+          ? []
+          : [phoneRow({ deletedAt: input.deletedAt })];
+      }
+      throw new Error("意外查询次数");
     }),
   } as unknown as Prisma.TransactionClient;
   const transaction = vi.fn(
@@ -128,6 +155,9 @@ function createRevealDeps(input: {
     reader,
     transaction,
     tx,
+    get queryCount() {
+      return queryIndex;
+    },
   };
 }
 
@@ -203,18 +233,48 @@ describe("企业档案服务端授权", () => {
 });
 
 describe("企业电话揭明文事务契约", () => {
-  it("锁定 SQL 使用参数化 phoneId，仅取三列并同时 FOR SHARE 电话和企业行", () => {
-    const rendered = renderSql(enterprisePhoneRevealLockQuery(PHONE_ID));
+  it("初查只按参数化 phoneId 读取 enterpriseId", () => {
+    const initial = renderSql(enterprisePhoneInitialLookupQuery(PHONE_ID));
 
-    expect(rendered.values).toEqual([PHONE_ID]);
-    expect(rendered.text).not.toContain(PHONE_ID);
-    expect(rendered.text).toContain(
+    expect(initial.values).toEqual([PHONE_ID]);
+    expect(initial.text).not.toContain(PHONE_ID);
+    expect(initial.text).toContain(
+      'SELECT "enterpriseId" FROM "EnterprisePhone"',
+    );
+    expect(initial.text).not.toContain("FOR SHARE");
+    expect(initial.text).not.toContain('"encryptedValue"');
+    expect(initial.text).not.toContain('"deletedAt"');
+  });
+
+  it("企业行先按参数化 enterpriseId FOR SHARE，仅取 id/deletedAt", () => {
+    const lock = renderSql(enterpriseArchiveRevealLockQuery(ENTERPRISE_ID));
+
+    expect(lock.values).toEqual([ENTERPRISE_ID]);
+    expect(lock.text).not.toContain(ENTERPRISE_ID);
+    expect(lock.text).toContain(
+      'SELECT "id", "deletedAt" FROM "EnterpriseArchive"',
+    );
+    expect(lock.text).toContain("FOR SHARE");
+    expect(lock.text).not.toContain('"name"');
+  });
+
+  it("电话行随后按 phoneId/enterpriseId FOR SHARE，只取三列并重读归属", () => {
+    const lock = renderSql(
+      enterprisePhoneRevealValueLockQuery(PHONE_ID, ENTERPRISE_ID),
+    );
+
+    expect(lock.values).toEqual([PHONE_ID, ENTERPRISE_ID]);
+    expect(lock.text).not.toContain(PHONE_ID);
+    expect(lock.text).not.toContain(ENTERPRISE_ID);
+    expect(lock.text).toContain(
       'SELECT p."enterpriseId", p."encryptedValue", e."deletedAt"',
     );
-    expect(rendered.text).toContain(
-      'JOIN "EnterpriseArchive" e ON e."id" = p."enterpriseId"',
+    expect(lock.text).toContain(
+      'WHERE p."id" = ? AND p."enterpriseId" = ?',
     );
-    expect(rendered.text).toContain("FOR SHARE OF p, e");
+    expect(lock.text).toContain("FOR SHARE OF p");
+    expect(lock.text).not.toContain("FOR SHARE OF p, e");
+    expect(lock.text).not.toContain('"name"');
   });
 
   it("OWN 未提供本人授权谓词时 fail-closed，且不查询电话", async () => {
@@ -248,13 +308,16 @@ describe("企业电话揭明文事务契约", () => {
 
     expect(setup.events).toEqual([
       "tx:start",
-      "query",
+      "query:phone-id",
+      "query:enterprise-lock",
+      "query:phone-lock",
       "own",
       "decrypt",
       "audit",
       "tx:commit",
     ]);
-    expect(setup.queryRaw).toHaveBeenCalledOnce();
+    expect(setup.queryRaw).toHaveBeenCalledTimes(3);
+    expect(setup.queryCount).toBe(3);
     expect(canRevealOwn).toHaveBeenCalledOnce();
     expect(setup.ownInputs[0]).toMatchObject({
       userId: "user-1",
@@ -308,7 +371,7 @@ describe("企业电话揭明文事务契约", () => {
 
     const missing = createRevealDeps({
       session: session("CLIENT_ADVISOR"),
-      rows: [],
+      missing: "phone-initial",
       canRevealOwn: vi.fn(async () => ({
         allowed: true as const,
         salesLeadId: SALES_LEAD_ID,
@@ -316,11 +379,7 @@ describe("企业电话揭明文事务契约", () => {
     });
     const deleted = createRevealDeps({
       session: session("CLIENT_ADVISOR"),
-      rows: [
-        phoneRow({
-          deletedAt: new Date("2026-12-03T00:00:00.000Z"),
-        }),
-      ],
+      deletedAt: new Date("2026-12-03T00:00:00.000Z"),
       canRevealOwn: vi.fn(async () => ({
         allowed: true as const,
         salesLeadId: SALES_LEAD_ID,
@@ -355,7 +414,9 @@ describe("企业电话揭明文事务契约", () => {
 
     expect(setup.events).toEqual([
       "tx:start",
-      "query",
+      "query:phone-id",
+      "query:enterprise-lock",
+      "query:phone-lock",
       "decrypt",
       "audit",
       "tx:commit",
@@ -381,7 +442,9 @@ describe("企业电话揭明文事务契约", () => {
     expect((failure as Error).message).toBe("审计写入失败");
     expect(setup.events).toEqual([
       "tx:start",
-      "query",
+      "query:phone-id",
+      "query:enterprise-lock",
+      "query:phone-lock",
       "decrypt",
       "audit",
       "tx:rollback",
@@ -396,25 +459,29 @@ describe("企业电话揭明文事务契约", () => {
     expect(auditPayload).not.toContain(CIPHERTEXT);
   });
 
-  it("ALL 对电话不存在和软删除保留具体错误", async () => {
-    const missing = createRevealDeps({ rows: [] });
+  it("ALL 对电话/企业不存在及企业软删保留具体错误", async () => {
+    const missing = createRevealDeps({ missing: "phone-initial" });
+    const missingEnterprise = createRevealDeps({
+      missing: "enterprise",
+    });
     const deleted = createRevealDeps({
-      rows: [
-        phoneRow({
-          deletedAt: new Date("2026-12-03T00:00:00.000Z"),
-        }),
-      ],
+      deletedAt: new Date("2026-12-03T00:00:00.000Z"),
     });
 
     await expect(revealEnterprisePhone(PHONE_ID, missing.deps)).rejects.toThrow(
       "企业联系方式不存在",
     );
+    await expect(
+      revealEnterprisePhone(PHONE_ID, missingEnterprise.deps),
+    ).rejects.toThrow("企业档案不存在");
     await expect(revealEnterprisePhone(PHONE_ID, deleted.deps)).rejects.toThrow(
       "企业档案已删除，不能查看联系方式",
     );
     expect(missing.decrypt).not.toHaveBeenCalled();
+    expect(missingEnterprise.decrypt).not.toHaveBeenCalled();
     expect(deleted.decrypt).not.toHaveBeenCalled();
     expect(missing.auditTx).not.toHaveBeenCalled();
+    expect(missingEnterprise.auditTx).not.toHaveBeenCalled();
     expect(deleted.auditTx).not.toHaveBeenCalled();
   });
 });

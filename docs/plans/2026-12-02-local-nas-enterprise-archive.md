@@ -1537,6 +1537,8 @@ git commit -m "feat: search enterprise archives across identifiers"
 - Modify: `src/lib/roles/catalog.ts`
 - Create: `src/server/enterprise/access.ts`
 - Create: `src/tests/lib/enterprise-permissions.test.ts`
+- Create: `src/tests/server/enterprise-access.test.ts`
+- Create: `src/tests/integration/enterprise-access.postgres.test.ts`
 
 **Step 1: Write failing permission test**
 
@@ -1595,8 +1597,15 @@ PRINCIPAL_ENTERPRISE_GRANTS:
 `revealEnterprisePhone(phoneId)`:
 
 - Requires `enterprise.sensitive.reveal`.
+- Uses one Prisma interactive transaction.
+- Fixed lock order is `EnterpriseArchive FOR SHARE -> EnterprisePhone FOR SHARE`,
+  matching contact writes that lock `EnterpriseArchive` before phone rows.
+- First reads only the phone `enterpriseId`; it then locks the enterprise, locks
+  and re-reads the phone, and rechecks existence, ownership and soft-delete state.
 - Decrypts the single contact.
-- Writes `ENTERPRISE_PHONE_REVEAL` audit with enterprise ID and user ID.
+- Writes `ENTERPRISE_PHONE_REVEAL` through `auditTx` in the same transaction.
+- OWN audit detail contains `enterpriseId` and `salesLeadId`; ALL detail contains
+  only `enterpriseId`. Neither includes plaintext or ciphertext.
 - Never returns all phone numbers in one call.
 
 **Step 4: Run tests and commit**
@@ -1606,6 +1615,19 @@ npm run test:run -- src/tests/lib/enterprise-permissions.test.ts
 git add src/lib/roles/catalog.ts src/server/enterprise/access.ts src/tests/lib/enterprise-permissions.test.ts
 git commit -m "feat: add enterprise archive permissions"
 ```
+
+**Task 10 verification boundary（2026-12-03）**
+
+- 新增 `enterprise-access.postgres.test.ts` 5 例：事务提交后审计存在、软删除拒绝、
+  soft-delete 并发阻塞、联系方式真实写入等待而非 `40P01` 死锁、审计抛错同事务回滚。
+- 5 例已在隔离 PostgreSQL 18.1 临时库实际通过；CI 目标 PostgreSQL 16 尚未执行，
+  不能据此宣称 PG16 已验证。
+- 未设置 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL` 时，集成测试按既有守卫 skipped；
+  这不是 PostgreSQL 通过。
+- `CLIENT_ADVISOR` 的真实 `UserRole`/`BUILTIN_ROLES` materialization 和
+  `SalesLead` OWN predicate 属后续 CRM 依赖；当前生产 OWN 默认 fail-closed。
+- Task 11 的 API-specific 401/403 wrapper 不在本任务内。
+- 本任务不修改 Schema、migration 或企业搜索代码。
 
 ## Task 11: Add enterprise read and detail server APIs
 

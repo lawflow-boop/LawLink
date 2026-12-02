@@ -20,6 +20,7 @@ import {
   type EnterprisePhoneRevealDatabase,
   type EnterprisePhoneRevealDeps,
 } from "@/server/enterprise/access";
+import { upsertEnterprisePhones } from "@/server/enterprise/contact-storage";
 import { resolveEnterpriseSchemaPostgresConfig } from "@/tests/integration/enterprise-schema-postgres-config";
 
 const postgresConfig = resolveEnterpriseSchemaPostgresConfig(process.env);
@@ -266,6 +267,53 @@ describe.skipIf(postgresConfig.mode !== "run")(
         deletedAt: new Date("2026-12-03T01:00:00.000Z"),
       });
     }, 20_000);
+
+    it("揭明文锁顺序与联系写入一致，等待而非产生 40P01 死锁", async () => {
+      const fixture = await createPhoneFixture();
+      const locked = deferred();
+      const release = deferred();
+      const revealPromise = revealEnterprisePhone(fixture.phoneId, {
+        ...baseDeps("CLIENT_ADVISOR"),
+        canRevealOwn: async () => {
+          locked.resolve();
+          await release.promise;
+          return { allowed: true, salesLeadId: "lead-upsert-lock-test" };
+        },
+      });
+      await waitFor(locked.promise, "揭明文事务持有企业及电话锁");
+
+      let writerSettled = false;
+      const writerPromise = prisma
+        .$transaction(
+          async (tx) =>
+            upsertEnterprisePhones(
+              tx,
+              fixture.enterpriseId,
+              ["13900000000"],
+              {},
+            ),
+          { timeout: 20_000 },
+        )
+        .then((result) => {
+          writerSettled = true;
+          return result;
+        });
+
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(writerSettled).toBe(false);
+
+      release.resolve();
+      await expect(revealPromise).resolves.toBe(PII_PHONE);
+      await expect(writerPromise).resolves.toMatchObject({
+        created: 1,
+        primaryResult: "NO_PRIMARY",
+      });
+      expect(
+        await prisma.enterprisePhone.count({
+          where: { enterpriseId: fixture.enterpriseId },
+        }),
+      ).toBe(2);
+    }, 25_000);
 
     it("auditTx 抛错时同事务写入回滚且不返回明文", async () => {
       const fixture = await createPhoneFixture();
