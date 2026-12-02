@@ -1,4 +1,4 @@
-lawlink.hlhlawyer.cn {
+{$LAWLINK_DOMAIN} {
   reverse_proxy app:3000
   encode zstd gzip
   header {

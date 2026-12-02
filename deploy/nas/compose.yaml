@@ -1,52 +1,79 @@
 name: lawlink
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16.9-alpine
     container_name: lawlink-db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: "${POSTGRES_DB:?POSTGRES_DB is required}"
+      POSTGRES_USER: "${POSTGRES_USER:?POSTGRES_USER is required}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
     volumes:
       - /volume1/docker/lawlink/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER is required} -d ${POSTGRES_DB:?POSTGRES_DB is required}",
+        ]
       interval: 10s
       timeout: 5s
       retries: 10
+    logging: *default-logging
     networks:
-      - lawlink-internal
+      - backend
 
   app:
-    image: ${LAWLINK_IMAGE}
+    image: "${LAWLINK_IMAGE:?LAWLINK_IMAGE is required}"
     container_name: lawlink-app
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
-      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
-      NEXTAUTH_URL: ${NEXTAUTH_URL}
-      STORAGE_ENCRYPTION_KEY: ${STORAGE_ENCRYPTION_KEY}
+      DATABASE_URL: "postgresql://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}?schema=public"
+      NEXTAUTH_SECRET: "${NEXTAUTH_SECRET:?NEXTAUTH_SECRET is required}"
+      NEXTAUTH_URL: "https://${LAWLINK_DOMAIN:?LAWLINK_DOMAIN is required}"
+      STORAGE_ENCRYPTION_KEY: "${STORAGE_ENCRYPTION_KEY:?STORAGE_ENCRYPTION_KEY is required}"
       APP_STORAGE_DIR: /app/storage
-      DISABLE_CRON: ${DISABLE_CRON:-0}
+      DISABLE_CRON: "${DISABLE_CRON:?DISABLE_CRON is required}"
+      BACKUP_CRON_ENABLED: "false"
     volumes:
       - /volume1/docker/lawlink/storage:/app/storage
       - /volume1/docker/lawlink/imports:/app/imports
-      - /volume1/docker/lawlink/logs:/app/logs
-      - /volume1/docker/lawlink/backups:/app/backups
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging: *default-logging
     networks:
-      - lawlink-internal
+      - backend
+      - edge
 
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.10.0-alpine
     container_name: lawlink-caddy
     restart: unless-stopped
     depends_on:
-      - app
+      app:
+        condition: service_healthy
+    environment:
+      LAWLINK_DOMAIN: "${LAWLINK_DOMAIN:?LAWLINK_DOMAIN is required}"
     ports:
       - "9080:80"
       - "9443:443"
@@ -54,9 +81,12 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - /volume1/docker/lawlink/caddy-data:/data
       - /volume1/docker/lawlink/caddy-config:/config
+    logging: *default-logging
     networks:
-      - lawlink-internal
+      - edge
 
 networks:
-  lawlink-internal:
+  backend:
+    driver: bridge
+  edge:
     driver: bridge

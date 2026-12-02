@@ -1,22 +1,36 @@
 # LawLink NAS Docker 部署
 
-本目录面向绿联 DH4300 Plus（ARM64、8GB RAM）及 UGOS Pro Docker Compose Project。数据库、应用、附件和导入文件均保存在 NAS；腾讯云只作为 TCP TLS 透传入口，不运行 LawLink 或 PostgreSQL。
+本目录面向绿联 DH4300 Plus（ARM64、8GB RAM）及 UGOS Pro Docker Compose Project。应用、PostgreSQL、附件和导入文件均保存在 NAS；腾讯云只作为 TCP TLS 透传入口。
 
 ## 部署边界
 
 - 宿主机只发布 `9080:80` 和 `9443:443`，两者均属于 Caddy。
 - PostgreSQL 和 LawLink 应用不发布宿主机端口。
-- Caddy 通过 Compose 内部网络访问 `app:3000`。
-- 所有关键持久化目录都使用 `/volume1/docker/lawlink/...` 下的绝对路径 bind mount，不能改成命名卷或项目相对路径。
-- 当前是单机单盘部署，不构成高可用或完整备份方案。
+- `backend` 网络连接 app 与 db；`edge` 网络只连接 app 与 Caddy。Caddy 不能直接访问 db。
+- Caddy 通过内部 DNS 访问 `app:3000`。
+- 当前是单机单盘部署，不构成高可用或灾难恢复方案。
+- 当前阶段不启用自动备份，避免产生未加密的同机本地备份。
+
+## 网络与启动顺序
+
+| 服务 | 网络 | 对外端口 |
+| --- | --- | --- |
+| `db` | `backend` | 无 |
+| `app` | `backend`、`edge` | 无 |
+| `caddy` | `edge` | `9080:80`、`9443:443` |
+
+db 必须通过 `pg_isready` 健康检查后才启动 app。app 通过 `/api/health` 健康检查后，Caddy 才启动。
 
 ## 文件说明
 
 | 文件 | 用途 |
 | --- | --- |
-| `compose.yaml` | PostgreSQL、LawLink 和 Caddy 的 NAS 编排 |
+| `compose.yaml` | 运行时服务编排 |
+| `compose.init.yaml` | 一次性迁移与 seed 服务 |
 | `.env.example` | 环境变量模板，不包含真实密钥 |
 | `Caddyfile` | HTTPS、反向代理和基础安全响应头 |
+| `scripts/init.sh` | 静默校验、迁移、seed 并启动 |
+| `scripts/validate-nas-env.mjs` | 拒绝占位值、弱管理员密码和非法密钥 |
 | `README.md` | 部署与运维说明 |
 
 ## 持久化目录
@@ -28,70 +42,116 @@
 | `/volume1/docker/lawlink/postgres` | `/var/lib/postgresql/data` | PostgreSQL 数据 |
 | `/volume1/docker/lawlink/storage` | `/app/storage` | 案件附件及私有文件 |
 | `/volume1/docker/lawlink/imports` | `/app/imports` | 企业档案导入文件 |
-| `/volume1/docker/lawlink/logs` | `/app/logs` | 应用日志目录 |
-| `/volume1/docker/lawlink/backups` | `/app/backups` | 应用现有备份目录契约 |
 | `/volume1/docker/lawlink/caddy-data` | `/data` | Caddy 证书与运行数据 |
 | `/volume1/docker/lawlink/caddy-config` | `/config` | Caddy 配置状态 |
 
-应用镜像以 UID/GID `1001:1001` 运行，`postgres:16-alpine` 默认数据库用户通常为 `70:70`。在 UGOS Pro 中应结合实际容器用户授予最小可写权限；不要将整个 `/volume1/docker` 设为全局可写。
+应用镜像以 UID/GID `1001:1001` 运行，`postgres:16.9-alpine` 默认数据库用户通常为 `70:70`。应由 UGOS Pro 管理员按容器用户授予最小可写权限，不要将整个 `/volume1/docker` 设为全局可写。
 
-当前阶段不建设、验证或宣称自动备份与灾难恢复能力。`backups` 目录只是遵循应用现有目录契约，不能视为已完成的备份方案。
+不存在的 `/app/logs` 和 `/app/backups` 不再挂载。Docker 日志统一使用 `json-file` 驱动，单文件上限 `10m`，最多保留 `5` 个文件。
 
 ## 首次准备
 
-1. 在 UGOS Pro 中创建 `/volume1/docker/lawlink` 及其全部数据子目录。
-2. 复制环境模板：
+1. 在 UGOS Pro 中创建 `/volume1/docker/lawlink` 及其持久化子目录。
+2. 复制环境模板并限制权限：
 
    ```sh
    cp .env.example .env
    chmod 600 .env
    ```
 
-3. 将 `LAWLINK_IMAGE` 替换为已通过 NAS 验证的 ARM64 镜像摘要。不要使用可变的 `latest` 标签。
-4. 为 `POSTGRES_PASSWORD`、`NEXTAUTH_SECRET` 和 `STORAGE_ENCRYPTION_KEY` 分别生成不同的随机值。推荐使用只含十六进制字符的 32 字节随机值，避免数据库连接 URL 转义问题：
+3. 将 `LAWLINK_DOMAIN` 修改为正式域名。Caddy 与 `NEXTAUTH_URL` 都由这一个变量生成，不再分别维护。
+4. 将 `LAWLINK_IMAGE` 替换为已核验的 ARM64 镜像版本标签或 digest。禁止使用 `latest` 或保留 `REPLACE` 占位值。
+5. 数据库密码使用十六进制随机值：
 
    ```sh
    openssl rand -hex 32
    ```
 
-5. 保持 `NEXTAUTH_URL=https://lawlink.hlhlawyer.cn`，或在正式域名变更时同步修改 Caddyfile 与 DNS。
-6. 确认 `.env` 不进入 Git、不截图、不粘贴到工单或聊天记录。
+6. `NEXTAUTH_SECRET`、`STORAGE_ENCRYPTION_KEY` 和 `SEED_ADMIN_PASSWORD` 必须分别生成，不得复用：
 
-## 启动
+   ```sh
+   openssl rand -base64 32
+   ```
 
-在 UGOS Pro 的 Compose Project 中选择本目录的 `compose.yaml`，或通过 SSH 执行：
+   `STORAGE_ENCRYPTION_KEY` 必须是 `openssl rand -base64 32` 产生的 base64 值，不能用十六进制替代。丢失该密钥会导致已加密材料无法恢复。
+
+7. 设置真实 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_NAME` 和第 6 步生成的 `SEED_ADMIN_PASSWORD`。禁止使用 `admin@lawlink.local` 或 `ChangeMe!2026`。
+8. 确认 `.env` 不进入 Git、不截图、不粘贴到工单或聊天记录。
+
+基础镜像固定为本轮核验时的版本：
+
+- `postgres:16.9-alpine`
+- `caddy:2.10.0-alpine`
+
+升级或重新部署前必须重新核验对应 ARM64 标签和 digest；如条件允许，应将最终 digest 写回 Compose。
+
+## 全新部署与初始化
+
+首次启动必须执行数据库迁移和幂等 base seed，不能只执行 `docker compose up -d`。推荐使用：
 
 ```sh
-docker compose --env-file .env config
-docker compose --env-file .env pull
-docker compose --env-file .env up -d
-docker compose --env-file .env ps
+sh scripts/init.sh
 ```
 
-`docker compose config` 必须通过后再启动。应用镜像应在 CI 或其他构建主机上构建，不在 8GB NAS 上执行生产构建。
+脚本依次执行：
+
+1. 使用 `docker compose ... config --quiet` 静默校验配置，不输出展开后的环境变量。
+2. 运行一次性 `init` 服务，执行 `node /opt/lawlink/validate-nas-env.mjs`。
+3. 执行 `npx prisma migrate deploy`。
+4. 执行 `npx prisma db seed`，创建初始超级管理员和 base 数据。
+5. 执行 `docker compose ... up -d` 启动 db、app 与 Caddy。
+
+一次性 init 服务挂载与 app 相同的 NAS storage，base seed 生成的内置加密模板文件不会留在临时容器中。
+
+迁移和 seed 都是幂等入口，但只有安全变量通过校验后才会接触数据库。`SEED_ADMIN_PASSWORD` 不会被 seed 日志打印；seed 后仍应妥善保管 `.env`，并在首次登录后按实际账号策略更新管理员密码。
+
+如果手动排障，只允许使用静默校验：
+
+```sh
+docker compose --env-file .env -f compose.yaml -f compose.init.yaml --profile init config --quiet
+```
+
+禁止运行会展开并打印数据库 URL、密码或其他密钥的 `docker compose config` 输出，也不要将任何配置展开结果粘贴到工单、聊天或日志中。
+
+## 日常启动
+
+初始化成功后，日常启动只运行运行时服务：
+
+```sh
+docker compose --env-file .env -f compose.yaml up -d
+docker compose --env-file .env -f compose.yaml ps
+```
+
+应用镜像应在 CI 或其他构建主机上构建，不在 8GB NAS 上执行生产构建。
 
 ## Caddy 与证书
 
-Caddy 使用内置自动 HTTPS/ACME 获取并续期证书，不依赖 NAS 管理端口。正式链路中，公网 DNS 指向腾讯云，腾讯云仅透传 TCP：
+Caddy 从 `LAWLINK_DOMAIN` 读取站点域名并使用内置自动 HTTPS/ACME 获取、续期证书，不依赖 NAS 管理端口。正式链路中，公网 DNS 指向腾讯云，腾讯云仅透传 TCP：
 
 - 公网 `80` 透传到 NAS `9080`，Caddy 容器内对应 `80`，用于 HTTPS 跳转及 HTTP-01 回退。
 - 公网 `443` 透传到 NAS `9443`，Caddy 容器内对应 `443`，首选 TLS-ALPN-01 完成证书签发并承载 HTTPS。
 
-腾讯云不得终止 LawLink TLS，也不得开放 PostgreSQL、应用端口或 NAS 管理端口。DNS、腾讯云透传和 NAS WireGuard 地址就绪前，公网证书签发不会成功。
+腾讯云不得终止 LawLink TLS，也不得开放 PostgreSQL、应用端口或 NAS 管理端口。
 
 ## 基础核验
 
 ```sh
-docker compose --env-file .env ps
-curl --fail --silent --show-error https://lawlink.hlhlawyer.cn
-docker compose --env-file .env logs --tail=100 caddy
+docker compose --env-file .env -f compose.yaml ps
+curl --fail --silent --show-error "https://<正式域名>"
+docker compose --env-file .env -f compose.yaml logs --tail=100 caddy
 ```
 
-预期 `lawlink-db` 为 healthy，`lawlink-app` 和 `lawlink-caddy` 为 running。`docker compose ps` 中只有 `lawlink-caddy` 显示 `9080` 与 `9443` 宿主机端口。
+预期 `lawlink-db` 与 `lawlink-app` 为 healthy，`lawlink-caddy` 为 running。只有 Caddy 显示 `9080` 与 `9443` 宿主机端口。
+
+## 备份与恢复风险
+
+当前阶段不启用自动备份：Compose 将 `BACKUP_CRON_ENABLED` 固定为 `"false"`，并移除了 backups bind mount。这样不会生成未加密的本地备份，但代价是当前没有数据库或附件恢复能力。
+
+本阶段不得宣称已完成备份、可恢复或高可用。启用备份前必须另行评审加密、密钥保管、目标介质、保留策略、恢复演练和异地副本；即使未来启用，也不能把与主数据位于同一 NAS 的副本视为灾难恢复方案。
 
 ## 安全要求
 
 - `.env` 仅允许部署管理员读取。
 - 不得把 PostgreSQL、LawLink 应用或 NAS 管理界面直接暴露到公网。
 - 不得在仓库、日志、截图或故障报告中写入真实密码、会话密钥、存储密钥或数据库内容。
-- 恢复、快照、异地备份和正式迁移另行实施与验收，本目录不对此作出完成声明。
+- `BACKUP_CRON_ENABLED` 不得在当前阶段改为启用状态。
