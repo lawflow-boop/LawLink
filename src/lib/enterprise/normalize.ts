@@ -59,25 +59,17 @@ function isValidChinaNumber(
   allowAreaCodeWithoutZero: boolean,
   allowBareLocal: boolean,
 ): boolean {
-  if (/^1\d{10}$/.test(digits)) return true;
+  if (/^1[3-9]\d{9}$/.test(digits)) return true;
   if (/^(?:400|800)\d{7}$/.test(digits)) return true;
-  if (/^0\d{9,11}$/.test(digits)) return true;
+  if (/^010\d{7,8}$/.test(digits)) return true;
+  if (/^02\d\d{7,8}$/.test(digits)) return true;
+  if (/^0[3-9]\d{2}\d{7,8}$/.test(digits)) return true;
   if (allowBareLocal && /^\d{7,8}$/.test(digits)) return true;
   return (
     allowAreaCodeWithoutZero &&
-    digits.length >= 9 &&
-    digits.length <= 11
-  );
-}
-
-function isUnambiguousChinaNumber(
-  digits: string,
-  international: boolean,
-): boolean {
-  return (
-    /^1\d{10}$/.test(digits) ||
-    /^(?:400|800)\d{7}$/.test(digits) ||
-    (!international && /^0\d{11}$/.test(digits))
+    (/^10\d{7,8}$/.test(digits) ||
+      /^2\d\d{7,8}$/.test(digits) ||
+      /^[3-9]\d{2}\d{7,8}$/.test(digits))
   );
 }
 
@@ -86,6 +78,10 @@ function normalizeChinaDigits(
   international: boolean,
 ): string {
   return international ? digits.replace(/^0+/, "") : digits;
+}
+
+function isCompleteGroupedChinaNumber(digits: string): boolean {
+  return /^1[3-9]\d{9}$/.test(digits) || /^(?:400|800)\d{7}$/.test(digits);
 }
 
 function splitPhoneSegments(value: string): string[] {
@@ -115,6 +111,34 @@ function chinaNationalSegments(
     : null;
 }
 
+function stripChinaExtension(
+  groups: string[],
+  international: boolean,
+): string[] {
+  const fullDigits = normalizeChinaDigits(groups.join(""), international);
+
+  // 手机号/服务号本身常以 3-4-4、3-3-4 等分段展示，不能把末段误当分机。
+  if (isCompleteGroupedChinaNumber(fullDigits) || groups.length === 1) {
+    return groups;
+  }
+
+  const extension = groups[groups.length - 1];
+  if (!/^\d{1,6}$/.test(extension)) return groups;
+
+  const baseGroups = groups.slice(0, -1);
+  const baseDigits = normalizeChinaDigits(
+    baseGroups.join(""),
+    international,
+  );
+  return isValidChinaNumber(
+    baseDigits,
+    international,
+    baseGroups.length === 1,
+  )
+    ? baseGroups
+    : groups;
+}
+
 function normalizeChinaNumber(
   value: string,
   compact: string,
@@ -126,27 +150,14 @@ function normalizeChinaNumber(
   if (!groups || groups.length === 0) return null;
   if (!groups.every((group) => /^\d+$/.test(group))) return null;
 
-  const fullDigits = normalizeChinaDigits(groups.join(""), international);
-  const withPrefix = (digits: string) =>
-    international ? `+86${digits}` : digits;
-
-  if (isUnambiguousChinaNumber(fullDigits, international)) {
-    return withPrefix(fullDigits);
-  }
-
-  if (groups.length > 1) {
-    const extension = groups[groups.length - 1];
-    if (/^\d{1,6}$/.test(extension)) {
-      const baseGroups = groups.slice(0, -1);
-      const base = normalizeChinaDigits(baseGroups.join(""), international);
-      if (isValidChinaNumber(base, international, baseGroups.length === 1)) {
-        return withPrefix(base);
-      }
-    }
-  }
-
-  return isValidChinaNumber(fullDigits, international, true)
-    ? withPrefix(fullDigits)
+  const mainDigits = normalizeChinaDigits(
+    stripChinaExtension(groups, international).join(""),
+    international,
+  );
+  return isValidChinaNumber(mainDigits, international, true)
+    ? international
+      ? `+86${mainDigits}`
+      : mainDigits
     : null;
 }
 
@@ -170,7 +181,7 @@ export function normalizeEnterprisePhone(
 
   if (compact.startsWith("+")) {
     const internationalDigits = compact.slice(1);
-    return internationalDigits.length >= 7 && internationalDigits.length <= 15
+    return /^[1-9]\d{6,14}$/.test(internationalDigits)
       ? `+${internationalDigits}`
       : null;
   }

@@ -163,6 +163,10 @@ describe("normalizeEnterprisePhone", () => {
     },
   );
 
+  it("手机号第二位必须是 3-9", () => {
+    expect(normalizeEnterprisePhone("12000000000")).toBeNull();
+  });
+
   it.each([
     ["0755-12345678", "075512345678"],
     ["0755 1234 5678", "075512345678"],
@@ -175,8 +179,11 @@ describe("normalizeEnterprisePhone", () => {
   it.each([
     ["010-12345678-123", "01012345678"],
     ["010 12345678 123", "01012345678"],
+    ["010-12345678-1", "01012345678"],
+    ["01012345678-1", "01012345678"],
     ["021-1234567-8", "0211234567"],
     ["021-1234567-123", "0211234567"],
+    ["010-1234567-89", "0101234567"],
     ["400-123-4567-12", "4001234567"],
     ["1234567-8", "1234567"],
   ])("安全剥离 1-6 位分机：%s", (value, expected) => {
@@ -220,6 +227,8 @@ describe("normalizeEnterprisePhone", () => {
   it.each([
     ["+86 21 1234 5678", "+862112345678"],
     ["0086 21 1234 5678", "+862112345678"],
+    ["+86 010-12345678-1", "+861012345678"],
+    ["+86 10 12345678 1", "+861012345678"],
   ])("识别 +86 后无前导 0 的区号号码：%s", (value, expected) => {
     expect(normalizeEnterprisePhone(value)).toBe(expected);
   });
@@ -241,6 +250,17 @@ describe("normalizeEnterprisePhone", () => {
   it("拒绝超过 E.164 上限的国际号码", () => {
     expect(normalizeEnterprisePhone("+1 234 5678 9012 3456")).toBeNull();
   });
+
+  it("拒绝 +0 开头的伪国际号码", () => {
+    expect(normalizeEnterprisePhone("+0123456789")).toBeNull();
+  });
+
+  it.each(["000000000000", "012345678901"])(
+    "拒绝只凭前导 0 识别的无结构长号码：%s",
+    (value) => {
+      expect(normalizeEnterprisePhone(value)).toBeNull();
+    },
+  );
 
   it("对占位符、字母、过短和缺失国家码的输入返回 null", () => {
     expect(normalizeEnterprisePhone("暂无")).toBeNull();
