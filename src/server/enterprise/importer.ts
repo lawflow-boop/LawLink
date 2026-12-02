@@ -1,6 +1,7 @@
 import {
   constants as fsConstants,
   createReadStream,
+  type Dirent,
 } from "node:fs";
 import {
   chmod,
@@ -9,6 +10,8 @@ import {
   lstat,
   mkdir,
   open,
+  readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -63,6 +66,11 @@ const MAX_RETURNED_ISSUES = 100;
 const PROCESS_BATCH_SIZE = 500;
 const DEFAULT_LEASE_DURATION_MS = 5 * 60_000;
 const WORK_DIRECTORY = ".work";
+const WORK_MARKER = ".lawlink-enterprise-import-work.json";
+const WORK_LEASE_DURATION_MS = 30 * 60_000;
+const DEFAULT_STALE_WORK_MS = 24 * 60 * 60_000;
+const DEFAULT_STALE_SOURCE_MS = 24 * 60 * 60_000;
+const MAX_WORK_MARKER_BYTES = 4096;
 const TRANSACTION_OPTIONS = {
   maxWait: 10_000,
   timeout: 120_000,
@@ -75,6 +83,9 @@ type ImportRootOptions = {
   tempDirectory?: string;
   db?: PrismaClient;
   now?: Date | (() => Date);
+  logger?: {
+    warn(message: string): void;
+  };
 };
 
 export type EnterpriseImportPreviewInput = ImportRootOptions & {
@@ -206,11 +217,6 @@ function resolveImportRoot(importRoot: string | undefined): string {
   return path.resolve(configured);
 }
 
-function nowFrom(options: Pick<ImportRootOptions, "now">): Date {
-  if (options.now instanceof Date) return options.now;
-  return options.now ? options.now() : new Date();
-}
-
 function clockFrom(
   options: Pick<ImportRootOptions, "now">,
 ): () => Date {
@@ -306,6 +312,9 @@ async function ensureImportRoot(directory: string): Promise<string> {
 type PrivateWorkDirectory = {
   path: string;
   root: string;
+  id: string;
+  createdAt: Date;
+  logger: { warn(message: string): void };
 };
 
 type SnapshotFile = {
@@ -314,8 +323,59 @@ type SnapshotFile = {
   size: number;
 };
 
+type WorkMarker = {
+  workspaceId: string;
+  state: "ACTIVE";
+  pid: number;
+  createdAt: string;
+  updatedAt: string;
+  leaseUntil: string;
+};
+
+function safeFsCode(error: unknown): string {
+  const code =
+    error && typeof error === "object"
+      ? (error as { code?: unknown }).code
+      : null;
+  return typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code)
+    ? code
+    : "UNKNOWN";
+}
+
+function reportFsFailure(
+  logger: { warn(message: string): void },
+  event: string,
+  id: string,
+  error: unknown,
+): void {
+  logger.warn(
+    `[lawlink] ${event} id=${id} fs_code=${safeFsCode(error)}`,
+  );
+}
+
+async function writeWorkMarker(
+  workPath: string,
+  marker: WorkMarker,
+  exclusive: boolean,
+): Promise<void> {
+  const markerPath = path.join(workPath, WORK_MARKER);
+  const handle = await open(
+    markerPath,
+    exclusive ? "wx" : "w",
+    0o600,
+  );
+  try {
+    await handle.writeFile(`${JSON.stringify(marker)}\n`, "utf8");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await chmod(markerPath, 0o600);
+}
+
 async function createPrivateWorkDirectory(
   importRoot: string,
+  logger: { warn(message: string): void },
 ): Promise<PrivateWorkDirectory> {
   const root = resolveImportRoot(importRoot);
   await ensureImportRoot(root);
@@ -326,19 +386,68 @@ async function createPrivateWorkDirectory(
     path.join(scope, WORK_DIRECTORY),
   );
   const workPath = path.join(workRoot, randomUUID());
+  const id = path.basename(workPath);
+  const createdAt = new Date();
   await mkdir(workPath, { mode: 0o700 });
   try {
     const metadata = await lstat(workPath);
     if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
       throw new ActionError("企业导入私有快照目录不安全");
     }
-    return { path: workPath, root: workRoot };
-  } catch (error) {
-    await rm(workPath, { recursive: true, force: true }).catch(
-      () => undefined,
+    await writeWorkMarker(
+      workPath,
+      {
+        workspaceId: id,
+        state: "ACTIVE",
+        pid: process.pid,
+        createdAt: createdAt.toISOString(),
+        updatedAt: createdAt.toISOString(),
+        leaseUntil: new Date(
+          createdAt.getTime() + WORK_LEASE_DURATION_MS,
+        ).toISOString(),
+      },
+      true,
     );
+    return {
+      path: workPath,
+      root: workRoot,
+      id,
+      createdAt,
+      logger,
+    };
+  } catch (error) {
+    try {
+      await rm(workPath, { recursive: true, force: true });
+    } catch (cleanupError) {
+      reportFsFailure(
+        logger,
+        "enterprise_import_work_setup_cleanup_failed",
+        id,
+        cleanupError,
+      );
+    }
     throw error;
   }
+}
+
+async function refreshPrivateWorkLease(
+  work: PrivateWorkDirectory,
+  now = new Date(),
+): Promise<void> {
+  await writeWorkMarker(
+    work.path,
+    {
+      workspaceId: work.id,
+      state: "ACTIVE",
+      pid: process.pid,
+      createdAt: work.createdAt.toISOString(),
+      updatedAt: now.toISOString(),
+      leaseUntil: new Date(
+        now.getTime() + WORK_LEASE_DURATION_MS,
+      ).toISOString(),
+    },
+    false,
+  );
 }
 
 async function removePrivateWorkDirectory(
@@ -358,8 +467,9 @@ async function removePrivateWorkDirectory(
 async function withPrivateWorkDirectory<T>(
   importRoot: string,
   run: (work: PrivateWorkDirectory) => Promise<T>,
+  logger: { warn(message: string): void } = console,
 ): Promise<T> {
-  const work = await createPrivateWorkDirectory(importRoot);
+  const work = await createPrivateWorkDirectory(importRoot, logger);
   let operationError: unknown;
   try {
     return await run(work);
@@ -370,6 +480,12 @@ async function withPrivateWorkDirectory<T>(
     try {
       await removePrivateWorkDirectory(work);
     } catch (cleanupError) {
+      reportFsFailure(
+        logger,
+        "enterprise_import_work_cleanup_failed",
+        work.id,
+        cleanupError,
+      );
       if (!operationError) throw cleanupError;
     }
   }
@@ -523,6 +639,27 @@ function storagePathMatchesHash(
   } catch {
     return false;
   }
+}
+
+function importFileLockKey(fileSha256: string): [number, number] {
+  if (!/^[0-9a-f]{64}$/.test(fileSha256)) {
+    throw new ActionError("企业导入文件哈希格式无效");
+  }
+  return [
+    Number.parseInt(fileSha256.slice(0, 8), 16) & 0x7fffffff,
+    Number.parseInt(fileSha256.slice(8, 16), 16) & 0x7fffffff,
+  ];
+}
+
+async function lockEnterpriseImportFile(
+  tx: Prisma.TransactionClient,
+  fileSha256: string,
+): Promise<void> {
+  const [first, second] = importFileLockKey(fileSha256);
+  await tx.$queryRaw`
+    SELECT 1 AS locked
+    FROM pg_advisory_xact_lock(${first}, ${second})
+  `;
 }
 
 async function hardenStoredSourcePermissions(
@@ -1002,47 +1139,6 @@ function batchSummary(
   };
 }
 
-function isUniqueConstraintError(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError
-      ? error.code === "P2002"
-      : Boolean(
-          error &&
-            typeof error === "object" &&
-            (error as { code?: unknown }).code === "P2002",
-        )
-  );
-}
-
-async function removeUnreferencedStoredSource(
-  db: PrismaClient,
-  input: {
-    importRoot: string;
-    storagePath: string;
-    fileSha256: string;
-  },
-): Promise<void> {
-  if (
-    await db.enterpriseImportBatch.count({
-      where: { fileSha256: input.fileSha256 },
-    })
-  ) {
-    return;
-  }
-  let sourcePath: string;
-  try {
-    sourcePath = await resolveEnterpriseImportFile({
-      importRoot: input.importRoot,
-      storagePath: input.storagePath,
-      mustExist: true,
-    });
-  } catch {
-    return;
-  }
-  if ((await sha256File(sourcePath)) !== input.fileSha256) return;
-  await unlink(sourcePath);
-}
-
 export async function previewEnterpriseImport(
   input: EnterpriseImportPreviewInput,
 ): Promise<EnterpriseImportSummary> {
@@ -1054,9 +1150,11 @@ export async function previewEnterpriseImport(
   }
 
   const db = input.db ?? prisma;
-  const now = nowFrom(input);
+  const clock = clockFrom(input);
+  const now = clock();
   const importRoot = resolveImportRoot(input.importRoot);
   return withPrivateWorkDirectory(importRoot, async (work) => {
+    await refreshPrivateWorkLease(work, clock());
     const snapshot = await writeBufferSnapshot(work, input.bytes);
     const existing = await db.enterpriseImportBatch.findUnique({
       where: { fileSha256: snapshot.sha256 },
@@ -1088,13 +1186,13 @@ export async function previewEnterpriseImport(
     const seenUscc = new Set<string>();
     const storagePath = canonicalStoragePath(snapshot.sha256, now);
 
-    try {
-      for await (const batch of parseAiqichaWorkbookBatches(snapshot.path, {
+    for await (const batch of parseAiqichaWorkbookBatches(snapshot.path, {
         fileName,
         mimeType: input.mimeType,
         tempDirectory: input.tempDirectory,
         batchSize: PROCESS_BATCH_SIZE,
       })) {
+        await refreshPrivateWorkLease(work, clock());
         totalRows += batch.rows.length;
         const plans = planParsedBatch(batch, seenUscc);
         const candidates = plans.flatMap((plan) =>
@@ -1132,63 +1230,53 @@ export async function previewEnterpriseImport(
           }
         }
       }
-    } catch (error) {
-      await removeUnreferencedStoredSource(db, {
-        importRoot,
-        storagePath,
-        fileSha256: snapshot.sha256,
-      });
-      throw error;
-    }
 
-    await publishSnapshot({ importRoot, storagePath, snapshot });
-    try {
-      const created = await db.enterpriseImportBatch.create({
-        data: {
-          fileName,
-          fileSha256: snapshot.sha256,
-          storagePath,
-          importedById: input.importedById,
-          status: "PREVIEW",
-          totalRows,
-          insertedRows,
-          updatedRows,
-          skippedRows,
-          failedRows,
-          errorSummary: summary as Prisma.InputJsonValue,
-        },
-      });
-      return batchSummary(created, false);
-    } catch (error) {
-      if (isUniqueConstraintError(error)) {
-        const concurrent = await db.enterpriseImportBatch.findUnique({
+    await refreshPrivateWorkLease(work, clock());
+    const published = await db.$transaction(
+      async (tx) => {
+        await lockEnterpriseImportFile(tx, snapshot.sha256);
+        const concurrent = await tx.enterpriseImportBatch.findUnique({
           where: { fileSha256: snapshot.sha256 },
         });
-        if (!concurrent) throw new ActionError("企业导入批次创建冲突");
-        const ensured = await ensureStoredSource({
-          importRoot,
-          storagePath: concurrent.storagePath,
-          fileSha256: snapshot.sha256,
-          snapshot,
-          now,
+        if (concurrent) {
+          const ensured = await ensureStoredSource({
+            importRoot,
+            storagePath: concurrent.storagePath,
+            fileSha256: snapshot.sha256,
+            snapshot,
+            now,
+          });
+          const current =
+            ensured.storagePath === concurrent.storagePath
+              ? concurrent
+              : await tx.enterpriseImportBatch.update({
+                  where: { id: concurrent.id },
+                  data: { storagePath: ensured.storagePath },
+                });
+          return { batch: current, reused: true };
+        }
+        await publishSnapshot({ importRoot, storagePath, snapshot });
+        const created = await tx.enterpriseImportBatch.create({
+          data: {
+            fileName,
+            fileSha256: snapshot.sha256,
+            storagePath,
+            importedById: input.importedById,
+            status: "PREVIEW",
+            totalRows,
+            insertedRows,
+            updatedRows,
+            skippedRows,
+            failedRows,
+            errorSummary: summary as Prisma.InputJsonValue,
+          },
         });
-        const current =
-          ensured.storagePath === concurrent.storagePath
-            ? concurrent
-            : await db.enterpriseImportBatch.update({
-                where: { id: concurrent.id },
-                data: { storagePath: ensured.storagePath },
-              });
-        return batchSummary(current, true);
-      }
-      await removeUnreferencedStoredSource(db, {
-        importRoot,
-        storagePath,
-        fileSha256: snapshot.sha256,
-      });
-      throw error;
-    }
-  });
+        return { batch: created, reused: false };
+      },
+      TRANSACTION_OPTIONS,
+    );
+    return batchSummary(published.batch, published.reused);
+  }, input.logger);
 }
 
 type ClaimedBatch = {
@@ -1247,6 +1335,60 @@ async function claimBatch(
     throw new ActionError("企业导入批次正在处理中，请勿重复确认");
   }
   throw new ActionError("企业导入批次当前状态不可确认");
+}
+
+export type EnterpriseImportClaimResult = {
+  batchId: string;
+  status: ImportStatus;
+  processingToken: string | null;
+  summary: EnterpriseImportSummary;
+};
+
+/** 服务端租约原语；仅供受信服务/测试验证接管竞争，不直接暴露给客户端。 */
+export async function claimEnterpriseImportBatch(input: {
+  batchId: string;
+  db?: PrismaClient;
+  now?: Date;
+  leaseDurationMs?: number;
+}): Promise<EnterpriseImportClaimResult> {
+  const summary = await claimBatch(
+    input.db ?? prisma,
+    input.batchId,
+    input.now ?? new Date(),
+    normalizedLeaseDuration(input.leaseDurationMs),
+  );
+  return {
+    batchId: summary.summary.batchId,
+    status: summary.summary.status,
+    processingToken: summary.processingToken,
+    summary: summary.summary,
+  };
+}
+
+/** 服务端续租原语，用于旧 worker 失效与新 worker 接管的确定性验证。 */
+export async function renewEnterpriseImportBatchLease(input: {
+  batchId: string;
+  processingToken: string;
+  db?: PrismaClient;
+  now?: Date;
+  leaseDurationMs?: number;
+}): Promise<void> {
+  const now = input.now ?? new Date();
+  const leaseUntil = new Date(
+    now.getTime() + normalizedLeaseDuration(input.leaseDurationMs),
+  );
+  const db = input.db ?? prisma;
+  await db.$transaction(
+    async (tx) => {
+      await renewImportLease(tx, {
+        batchId: input.batchId,
+        processingToken: input.processingToken,
+        now,
+        leaseUntil,
+      });
+    },
+    TRANSACTION_OPTIONS,
+  );
 }
 
 async function markBatchFailed(
@@ -1840,6 +1982,7 @@ export async function applyEnterpriseImport(
   });
 
   return withPrivateWorkDirectory(importRoot, async (work) => {
+    await refreshPrivateWorkLease(work, clock());
     const batch = await db.enterpriseImportBatch.findUniqueOrThrow({
       where: { id: input.batchId },
       select: {
@@ -1900,6 +2043,7 @@ export async function applyEnterpriseImport(
           batchSize: PROCESS_BATCH_SIZE,
         },
       )) {
+        await refreshPrivateWorkLease(work, clock());
         parsedBatch = currentBatch;
         const plans = planParsedBatch(currentBatch, seenUscc);
         const heartbeatNow = clock();
@@ -2012,5 +2156,318 @@ export async function applyEnterpriseImport(
       where: { id: input.batchId },
     });
     return batchSummary(finalBatch, false);
-  });
+  }, input.logger);
+}
+
+export type EnterpriseImportJanitorOptions = {
+  importRoot?: string;
+  db?: PrismaClient;
+  now?: Date;
+  staleWorkMs?: number;
+  staleSourceMs?: number;
+  logger?: { warn(message: string): void };
+};
+
+export type EnterpriseImportJanitorResult = {
+  scannedWorkDirectories: number;
+  deletedWorkDirectories: number;
+  scannedSourceFiles: number;
+  deletedSourceFiles: number;
+  failures: number;
+};
+
+function normalizedStaleMs(value: number | undefined, fallback: number) {
+  const staleMs = value ?? fallback;
+  if (!Number.isFinite(staleMs) || staleMs < 1_000) {
+    throw new ActionError("企业导入 janitor 过期阈值必须至少为 1000 毫秒");
+  }
+  return Math.floor(staleMs);
+}
+
+function safeDate(value: unknown): Date | null {
+  if (typeof value !== "string") return null;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed : null;
+}
+
+async function readWorkMarker(
+  workPath: string,
+  workspaceId: string,
+): Promise<WorkMarker | null> {
+  const markerPath = path.join(workPath, WORK_MARKER);
+  const metadata = await lstat(markerPath).catch(() => null);
+  if (
+    !metadata ||
+    metadata.isSymbolicLink() ||
+    !metadata.isFile() ||
+    metadata.size > MAX_WORK_MARKER_BYTES
+  ) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(await readFile(markerPath, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const marker = parsed as Record<string, unknown>;
+    if (
+      marker.workspaceId !== workspaceId ||
+      marker.state !== "ACTIVE" ||
+      !safeDate(marker.createdAt) ||
+      !safeDate(marker.updatedAt) ||
+      !safeDate(marker.leaseUntil)
+    ) {
+      return null;
+    }
+    return marker as WorkMarker;
+  } catch {
+    return null;
+  }
+}
+
+async function cleanupStaleWorkDirectories(input: {
+  importRoot: string;
+  now: Date;
+  staleWorkMs: number;
+  result: EnterpriseImportJanitorResult;
+  fsCodes: Set<string>;
+}): Promise<void> {
+  const workRoot = path.join(
+    input.importRoot,
+    IMPORT_SCOPE,
+    WORK_DIRECTORY,
+  );
+  const workRootMetadata = await lstat(workRoot).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    },
+  );
+  if (!workRootMetadata) return;
+  if (
+    workRootMetadata.isSymbolicLink() ||
+    !workRootMetadata.isDirectory()
+  ) {
+    throw new ActionError("企业导入 .work 必须是普通目录");
+  }
+  let entries: Dirent[];
+  try {
+    entries = await readdir(workRoot, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    input.result.scannedWorkDirectories += 1;
+    const workPath = path.join(workRoot, entry.name);
+    try {
+      const metadata = await lstat(workPath);
+      if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+        input.fsCodes.add("INVALID_WORK_DIRECTORY");
+        input.result.failures += 1;
+        continue;
+      }
+      const marker = await readWorkMarker(workPath, entry.name);
+      const leaseUntil = marker ? safeDate(marker.leaseUntil) : null;
+      if (!marker || !leaseUntil) {
+        input.fsCodes.add("INVALID_MARKER");
+        input.result.failures += 1;
+        continue;
+      }
+      if (
+        input.now.getTime() - leaseUntil.getTime() <
+        input.staleWorkMs
+      ) {
+        continue;
+      }
+      const resolvedWorkRoot = path.resolve(workRoot);
+      const resolvedWork = path.resolve(workPath);
+      if (
+        !pathInside(resolvedWorkRoot, resolvedWork) ||
+        path.dirname(resolvedWork) !== resolvedWorkRoot
+      ) {
+        input.fsCodes.add("INVALID_WORK_PATH");
+        input.result.failures += 1;
+        continue;
+      }
+      await rm(resolvedWork, { recursive: true, force: true });
+      input.result.deletedWorkDirectories += 1;
+    } catch (error) {
+      input.fsCodes.add(safeFsCode(error));
+      input.result.failures += 1;
+    }
+  }
+}
+
+async function cleanupStaleSourceFiles(input: {
+  importRoot: string;
+  db: PrismaClient;
+  now: Date;
+  staleSourceMs: number;
+  result: EnterpriseImportJanitorResult;
+  fsCodes: Set<string>;
+}): Promise<void> {
+  const scope = path.join(input.importRoot, IMPORT_SCOPE);
+  const scopeMetadata = await lstat(scope).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    },
+  );
+  if (!scopeMetadata) return;
+  if (scopeMetadata.isSymbolicLink() || !scopeMetadata.isDirectory()) {
+    throw new ActionError("企业导入源目录必须是普通目录");
+  }
+  let months: Dirent[];
+  try {
+    months = await readdir(scope, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+
+  for (const monthEntry of months) {
+    if (
+      !monthEntry.isDirectory() ||
+      monthEntry.isSymbolicLink() ||
+      !/^\d{6}$/.test(monthEntry.name)
+    ) {
+      continue;
+    }
+    const monthPath = path.join(scope, monthEntry.name);
+    let files: Dirent[];
+    try {
+      files = await readdir(monthPath, { withFileTypes: true });
+    } catch (error) {
+      input.fsCodes.add(safeFsCode(error));
+      input.result.failures += 1;
+      continue;
+    }
+    for (const fileEntry of files) {
+      if (!fileEntry.isFile() || fileEntry.isSymbolicLink()) continue;
+      const sourcePath = path.join(monthPath, fileEntry.name);
+      const finalMatch = fileEntry.name.match(
+        /^([0-9a-f]{64})\.xlsx$/,
+      );
+      const publishMatch = fileEntry.name.match(
+        /^\.([0-9a-f]{64})\.[0-9a-f-]{36}\.publish$/,
+      );
+      const fileSha256 = finalMatch?.[1] ?? publishMatch?.[1];
+      if (!fileSha256) continue;
+      input.result.scannedSourceFiles += 1;
+      try {
+        const before = await lstat(sourcePath);
+        if (
+          before.isSymbolicLink() ||
+          !before.isFile() ||
+          input.now.getTime() - before.mtimeMs < input.staleSourceMs
+        ) {
+          continue;
+        }
+        await input.db.$transaction(
+          async (tx) => {
+            await lockEnterpriseImportFile(tx, fileSha256);
+            if (finalMatch) {
+              const referenced = await tx.enterpriseImportBatch.count({
+                where: { fileSha256 },
+              });
+              if (referenced) return;
+            }
+            const current = await lstat(sourcePath);
+            if (
+              current.isSymbolicLink() ||
+              !current.isFile() ||
+              input.now.getTime() - current.mtimeMs <
+                input.staleSourceMs
+            ) {
+              return;
+            }
+            if (
+              finalMatch &&
+              (await sha256File(sourcePath)) !== fileSha256
+            ) {
+              throw new ActionError("企业导入 janitor 源文件哈希不一致");
+            }
+            await unlink(sourcePath);
+            input.result.deletedSourceFiles +=
+              finalMatch ? 1 : 0;
+          },
+          TRANSACTION_OPTIONS,
+        );
+      } catch (error) {
+        input.fsCodes.add(
+          error instanceof ActionError &&
+            error.message.includes("哈希不一致")
+            ? "HASH_MISMATCH"
+            : safeFsCode(error),
+        );
+        input.result.failures += 1;
+      }
+    }
+  }
+}
+
+export async function cleanupStaleEnterpriseImports(
+  options: EnterpriseImportJanitorOptions = {},
+): Promise<EnterpriseImportJanitorResult> {
+  const importRoot = resolveImportRoot(options.importRoot);
+  const db = options.db ?? prisma;
+  const now = options.now ?? new Date();
+  const logger = options.logger ?? console;
+  const staleWorkMs = normalizedStaleMs(
+    options.staleWorkMs,
+    DEFAULT_STALE_WORK_MS,
+  );
+  const staleSourceMs = normalizedStaleMs(
+    options.staleSourceMs,
+    DEFAULT_STALE_SOURCE_MS,
+  );
+  const result: EnterpriseImportJanitorResult = {
+    scannedWorkDirectories: 0,
+    deletedWorkDirectories: 0,
+    scannedSourceFiles: 0,
+    deletedSourceFiles: 0,
+    failures: 0,
+  };
+  const fsCodes = new Set<string>();
+  const scanId = randomUUID();
+
+  try {
+    const rootMetadata = await lstat(importRoot).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!rootMetadata) return result;
+    if (rootMetadata.isSymbolicLink() || !rootMetadata.isDirectory()) {
+      throw new ActionError("APP_IMPORT_DIR 必须是普通目录");
+    }
+    await cleanupStaleWorkDirectories({
+      importRoot,
+      now,
+      staleWorkMs,
+      result,
+      fsCodes,
+    });
+    await cleanupStaleSourceFiles({
+      importRoot,
+      db,
+      now,
+      staleSourceMs,
+      result,
+      fsCodes,
+    });
+  } catch (error) {
+    fsCodes.add(safeFsCode(error));
+    result.failures += 1;
+  } finally {
+    if (result.failures > 0) {
+      logger.warn(
+        `[lawlink] enterprise_import_janitor scan_id=${scanId} failure_count=${result.failures} fs_codes=${[...fsCodes].sort().join(",") || "UNKNOWN"}`,
+      );
+    }
+  }
+
+  return result;
 }

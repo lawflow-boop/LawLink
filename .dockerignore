@@ -18,7 +18,7 @@ tsconfig.tsbuildinfo
 !.env.example
 
 storage
-imports/
+/imports/
 backups
 backup*
 outputs

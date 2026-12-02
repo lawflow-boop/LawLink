@@ -735,6 +735,7 @@ model EnterpriseArchive {
   emails                        EnterpriseEmail[]
   formerNames                   EnterpriseFormerName[]
   identifiers                   EnterpriseIdentifier[]
+  importRowResults              EnterpriseImportRowResult[] @relation("EnterpriseImportRowResultEnterprise")
   clients                       Client[]
   createdAt                     DateTime                  @default(now())
   updatedAt                     DateTime                  @updatedAt
@@ -860,11 +861,13 @@ model EnterpriseImportRowResult {
   rowHash      String
   status       EnterpriseImportRowStatus
   enterpriseId String?
+  enterprise   EnterpriseArchive?        @relation("EnterpriseImportRowResultEnterprise", fields: [enterpriseId], references: [id], onDelete: SetNull)
   errorCode    String?
   processedAt  DateTime                  @default(now())
 
   @@unique([batchId, rowNumber])
   @@index([batchId, status])
+  @@index([enterpriseId])
 }
 
 // ============================================================

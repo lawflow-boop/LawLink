@@ -80,6 +80,9 @@ npm run dev
 `docker-compose.yml` 已挂载独立的 `app_imports` 命名卷；该目录含未脱敏的
 爱企查原件，必须与案件附件同等限制访问，并纳入受控备份。仓库和 Docker build
 context 均排除 `imports/`，不得把真实导出文件复制到项目目录后提交或构建镜像。
+备份会生成 `imports.tar.gz`（仅正式 xlsx，排除 `.work` 私有快照），并在
+`manifest.json` 记录 `imports_path`。恢复时按数据库 → 附件 → imports 的顺序执行，
+否则已恢复批次的源文件校验与重试会失败。
 
 ## 验证
 

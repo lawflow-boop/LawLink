@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdtemp,
@@ -162,7 +162,21 @@ describe("企业导入构建上下文", () => {
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean),
-    ).toEqual(expect.arrayContaining(["imports/"]));
+    ).toEqual(expect.arrayContaining(["/imports/"]));
+
+    for (const nestedPath of [
+      "src/lib/imports/synthetic.ts",
+      "src/server/imports/synthetic.ts",
+    ]) {
+      const nested = spawnSync(
+        "git",
+        ["check-ignore", "-q", nestedPath],
+        { cwd: process.cwd() },
+      );
+      expect(nested.status, `${nestedPath} 不应被根 imports 规则忽略`).toBe(
+        1,
+      );
+    }
   });
 
   it("标准 Compose 为应用注入并持久化 APP_IMPORT_DIR", async () => {

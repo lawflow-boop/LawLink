@@ -1,0 +1,30 @@
+// @vitest-environment node
+import fs from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+describe("企业导入源文件备份与恢复契约", () => {
+  it("backup.sh 备份正式 xlsx、排除 .work 并写入 manifest", async () => {
+    const backup = await fs.readFile(
+      path.join(process.cwd(), "scripts/backup.sh"),
+      "utf8",
+    );
+    expect(backup).toContain('IMPORT_DIR="${APP_IMPORT_DIR:-./imports}"');
+    expect(backup).toContain("imports.tar.gz");
+    expect(backup).toContain("enterprise-aiqicha/.work");
+    expect(backup).toContain('"imports_path"');
+    expect(backup).toContain("database.dump storage.tar.gz imports.tar.gz");
+  });
+
+  it("restore.sh 使用 APP_IMPORT_DIR 并恢复 imports 归档", async () => {
+    const restore = await fs.readFile(
+      path.join(process.cwd(), "scripts/restore.sh"),
+      "utf8",
+    );
+    expect(restore).toContain(
+      'IMPORT_DIR="${APP_IMPORT_DIR:-./imports}"',
+    );
+    expect(restore).toContain("imports.tar.gz");
+    expect(restore).toContain("APP_STORAGE_DIR");
+  });
+});

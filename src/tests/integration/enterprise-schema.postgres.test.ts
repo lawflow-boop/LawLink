@@ -14,6 +14,7 @@ const migrationNames = [
   "20261202150000_enterprise_archive",
   "20261202151000_client_enterprise_archive_link",
   "20261203120000_enterprise_import_recovery",
+  "20261203130000_enterprise_import_rowresult_enterprise_fk",
 ] as const;
 
 let prisma: PrismaClient;
@@ -275,6 +276,9 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(
         indexMap.get("EnterpriseImportBatch_status_leaseUntil_idx"),
       ).toContain("leaseUntil");
+      expect(
+        indexMap.get("EnterpriseImportRowResult_enterpriseId_idx"),
+      ).toContain("enterpriseId");
 
       const constraints = await prisma.$queryRaw<
         Array<{ conname: string; definition: string }>
@@ -301,6 +305,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
         "EnterpriseEmail_last4_format",
         "EnterpriseImportRowResult_rowHash_format",
         "EnterpriseImportRowResult_rowNumber_positive",
+        "EnterpriseImportRowResult_enterpriseId_fkey",
       ]) {
         expect(constraintMap.has(constraintName)).toBe(true);
       }
@@ -313,6 +318,9 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(
         constraintMap.get("EnterpriseImportRowResult_batchId_fkey"),
       ).toContain("ON DELETE CASCADE");
+      expect(
+        constraintMap.get("EnterpriseImportRowResult_enterpriseId_fkey"),
+      ).toContain("ON DELETE SET NULL");
       expect(
         constraintMap.get("Client_enterpriseArchiveId_fkey"),
       ).toContain("ON DELETE SET NULL");

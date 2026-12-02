@@ -18,6 +18,7 @@ DB_URL="${DATABASE_URL:-}"
 # 2026-09-20 第六轮体检 P1-1：改读 APP_STORAGE_DIR（与应用和 compose 一致）。
 # 此前读 STORAGE_PATH——该变量在应用侧不存在，自定义存储目录时会静默打包空目录。
 STORAGE_DIR="${APP_STORAGE_DIR:-./storage}"
+IMPORT_DIR="${APP_IMPORT_DIR:-./imports}"
 
 if [ -z "$DB_URL" ]; then
   echo "错误: DATABASE_URL 未设置"
@@ -37,10 +38,11 @@ mkdir -p "$BACKUP_PATH"
 echo "=== LawLink 备份 ${TIMESTAMP} ==="
 echo "数据库: ${DB_NAME}@${DB_HOST}:${DB_PORT}"
 echo "存储目录: ${STORAGE_DIR}"
+echo "企业导入目录: ${IMPORT_DIR}"
 echo ""
 
 # 1. pg_dump（设置了 BACKUP_PASSPHRASE 时产物整体加密，见第 4 步）
-echo "[1/3] 导出数据库..."
+echo "[1/4] 导出数据库..."
 PGPASSWORD="$DB_PASS" pg_dump \
   -h "$DB_HOST" \
   -p "$DB_PORT" \
@@ -52,7 +54,7 @@ PGPASSWORD="$DB_PASS" pg_dump \
 echo "  数据库备份完成: $(du -sh "${BACKUP_PATH}/database.dump" | cut -f1)"
 
 # 2. 文件存储
-echo "[2/3] 打包文件存储..."
+echo "[2/4] 打包文件存储..."
 if [ -d "$STORAGE_DIR" ]; then
   tar czf "${BACKUP_PATH}/storage.tar.gz" -C "$(dirname "$STORAGE_DIR")" "$(basename "$STORAGE_DIR")"
   echo "  文件存储备份完成: $(du -sh "${BACKUP_PATH}/storage.tar.gz" | cut -f1)"
@@ -60,11 +62,39 @@ else
   echo "  跳过: 存储目录不存在"
 fi
 
-# 3. 元信息
-echo "[3/3] 写入元信息..."
+# 3. 企业导入源文件（只备份正式 xlsx，排除私有 .work 快照）
+echo "[3/4] 打包企业导入源文件..."
+if [ -d "${IMPORT_DIR}/enterprise-aiqicha" ]; then
+  IMPORT_LIST="$(cd "$BACKUP_PATH" && pwd)/imports.list"
+  (
+    cd "$IMPORT_DIR"
+    find enterprise-aiqicha -type f \
+      ! -path 'enterprise-aiqicha/.work/*' \
+      -path 'enterprise-aiqicha/[0-9][0-9][0-9][0-9][0-9][0-9]/*.xlsx' \
+      -print
+  ) > "$IMPORT_LIST"
+  if [ -s "$IMPORT_LIST" ]; then
+    tar czf "${BACKUP_PATH}/imports.tar.gz" -C "$IMPORT_DIR" -T "$IMPORT_LIST"
+    echo "  企业导入源文件备份完成: $(du -sh "${BACKUP_PATH}/imports.tar.gz" | cut -f1)"
+  else
+    echo "  跳过: 无正式企业导入源文件"
+  fi
+  rm -f "$IMPORT_LIST"
+else
+  echo "  跳过: 企业导入目录不存在"
+fi
+
+# 4. 元信息
+echo "[4/4] 写入元信息..."
 ENCRYPTED="false"
 if [ -n "${BACKUP_PASSPHRASE:-}" ]; then
   ENCRYPTED="true"
+fi
+FILES_JSON='    {"name": "database.dump", "type": "pg_dump custom compressed"},
+    {"name": "storage.tar.gz", "type": "tar gzip"}'
+if [ -f "${BACKUP_PATH}/imports.tar.gz" ]; then
+  FILES_JSON="${FILES_JSON},
+    {\"name\": \"imports.tar.gz\", \"type\": \"tar gzip; formal AIQICHA xlsx only\"}"
 fi
 cat > "${BACKUP_PATH}/manifest.json" << EOF
 {
@@ -72,10 +102,11 @@ cat > "${BACKUP_PATH}/manifest.json" << EOF
   "date": "$(date -Iseconds)",
   "database": "${DB_NAME}",
   "storage_path": "${STORAGE_DIR}",
+  "imports_path": "${IMPORT_DIR}",
+  "restore_order": ["database.dump", "storage.tar.gz", "imports.tar.gz"],
   "encrypted": "${ENCRYPTED}",
   "files": [
-    {"name": "database.dump", "type": "pg_dump custom compressed"},
-    {"name": "storage.tar.gz", "type": "tar gzip"}
+${FILES_JSON}
   ]
 }
 EOF
@@ -85,8 +116,8 @@ EOF
 # 全量解密。设置 BACKUP_PASSPHRASE（环境变量或 .env）即用 openssl 加密；
 # 恢复命令：openssl enc -d -aes-256-cbc -pbkdf2 -in <file>.enc -out <file>
 if [ -n "${BACKUP_PASSPHRASE:-}" ]; then
-  echo "[4/4] 加密备份产物..."
-  for f in database.dump storage.tar.gz; do
+  echo "[附加] 加密备份产物..."
+  for f in database.dump storage.tar.gz imports.tar.gz; do
     if [ -f "${BACKUP_PATH}/${f}" ]; then
       openssl enc -aes-256-cbc -pbkdf2 -salt \
         -in "${BACKUP_PATH}/${f}" \

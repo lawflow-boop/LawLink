@@ -1274,6 +1274,13 @@ Do not hold one transaction over the full 9,000+ row file.
   可被替换的原路径。
 - 相同哈希命中已有批次时复核源文件；缺失或损坏时用本次私有快照安全重建。
   preview 解析失败不发布最终源文件，所有临时快照在任意异常路径清理。
+- 最终源发布、批次创建和无引用清理共享 `pg_advisory_xact_lock`（按文件
+  SHA-256 派生双 32 位 key）。每日 janitor 清理租约超期的 `.work` 与哈希匹配、
+  且无批次引用的陈旧最终源；失败日志只含随机扫描 ID、计数与白名单 fsCode。
+- `EnterpriseImportRowResult.enterpriseId` 关联企业主档并 `ON DELETE SET NULL`，
+  硬删除企业时保留导入行结果。
+- `backup.sh` 生成仅含正式 xlsx 的 `imports.tar.gz`（排除 `.work`），manifest
+  记录 `imports_path`；`restore.sh` 按数据库、附件、imports 顺序恢复。
 - 标准 `docker-compose.yml`、NAS Compose、Dockerfile 与忽略文件统一接入
   `APP_IMPORT_DIR=/app/imports`；`imports/` 不进入 Git 或 Docker build context。
 

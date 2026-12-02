@@ -2,10 +2,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   appendFile,
+  mkdir,
   mkdtemp,
   readFile,
   rm,
   stat,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,8 +29,11 @@ import {
 } from "@/lib/enterprise/contact-crypto";
 import {
   applyEnterpriseImport,
+  cleanupStaleEnterpriseImports,
+  claimEnterpriseImportBatch,
   enterpriseImportRowHash,
   previewEnterpriseImport,
+  renewEnterpriseImportBatchLease,
 } from "@/server/enterprise/importer";
 import { parseAiqichaWorkbook } from "@/server/enterprise/parser";
 import { resolveEnterpriseSchemaPostgresConfig } from "@/tests/integration/enterprise-schema-postgres-config";
@@ -1079,6 +1084,141 @@ describe.skipIf(postgresConfig.mode !== "run")(
         insertedRows: 501,
       });
     }, 180_000);
+
+    it("旧 worker token 在新 worker 接管后不能续租或提交", async () => {
+      const importedById = await createImporter();
+      const importRoot = await createImportRoot();
+      const preview = await previewEnterpriseImport({
+        bytes: await workbookBuffer([
+          {
+            name: "接管甲有限公司",
+            uscc: "91310101MA1TK00001",
+          },
+          {
+            name: "接管乙有限公司",
+            uscc: "91310101MA1TK00002",
+          },
+        ]),
+        fileName: "企业查询数据导出-接管竞争.xlsx",
+        mimeType: XLSX_MIME,
+        importedById,
+        importRoot,
+        tempDirectory: importRoot,
+      });
+      createdBatchIds.push(preview.batchId);
+      const oldClaim = await claimEnterpriseImportBatch({
+        batchId: preview.batchId,
+        now: new Date("2026-12-03T12:00:00.000Z"),
+        leaseDurationMs: 60_000,
+      });
+      expect(oldClaim.processingToken).toBeTruthy();
+      await prisma.enterpriseImportBatch.update({
+        where: { id: preview.batchId },
+        data: {
+          leaseUntil: new Date("2026-12-03T11:59:00.000Z"),
+        },
+      });
+
+      const takeover = await applyEnterpriseImport({
+        batchId: preview.batchId,
+        importRoot,
+        tempDirectory: importRoot,
+        now: new Date("2026-12-03T12:05:00.000Z"),
+        leaseDurationMs: 60_000,
+      });
+      expect(takeover).toMatchObject({
+        status: "COMPLETED",
+        insertedRows: 2,
+      });
+
+      await expect(
+        renewEnterpriseImportBatchLease({
+          batchId: preview.batchId,
+          processingToken: oldClaim.processingToken!,
+          now: new Date("2026-12-03T12:06:00.000Z"),
+          leaseDurationMs: 60_000,
+        }),
+      ).rejects.toThrow("租约");
+      const staleCommit = await prisma.enterpriseImportBatch.updateMany({
+        where: {
+          id: preview.batchId,
+          processingToken: oldClaim.processingToken!,
+          status: "RUNNING",
+        },
+        data: { status: "COMPLETED" },
+      });
+      expect(staleCommit.count).toBe(0);
+
+      const finalBatch =
+        await prisma.enterpriseImportBatch.findUniqueOrThrow({
+          where: { id: preview.batchId },
+        });
+      expect(finalBatch).toMatchObject({
+        status: "COMPLETED",
+        attempt: 2,
+        processingToken: null,
+      });
+      expect(
+        await prisma.enterpriseImportRowResult.count({
+          where: { batchId: preview.batchId, status: "INSERTED" },
+        }),
+      ).toBe(2);
+    }, 30_000);
+
+    it("janitor 仅删除无批次引用的陈旧最终源文件", async () => {
+      const importedById = await createImporter();
+      const importRoot = await createImportRoot();
+      const orphanContent = Buffer.from("orphan-synthetic-source");
+      const orphanHash = sha256(orphanContent);
+      const orphanDirectory = path.join(
+        importRoot,
+        "enterprise-aiqicha",
+        "202611",
+      );
+      const orphanPath = path.join(
+        orphanDirectory,
+        `${orphanHash}.xlsx`,
+      );
+      await mkdir(orphanDirectory, { recursive: true, mode: 0o700 });
+      await writeFile(orphanPath, orphanContent, { mode: 0o600 });
+      const old = new Date("2026-11-01T00:00:00.000Z");
+      await utimes(orphanPath, old, old);
+
+      const preview = await previewEnterpriseImport({
+        bytes: await workbookBuffer([
+          {
+            name: "Janitor保留有限公司",
+            uscc: "91310101MA1JAN0001",
+          },
+        ]),
+        fileName: "企业查询数据导出-janitor.xlsx",
+        mimeType: XLSX_MIME,
+        importedById,
+        importRoot,
+        tempDirectory: importRoot,
+      });
+      createdBatchIds.push(preview.batchId);
+      const referenced = await prisma.enterpriseImportBatch.findUniqueOrThrow({
+        where: { id: preview.batchId },
+        select: { storagePath: true },
+      });
+      const referencedPath = path.join(importRoot, referenced.storagePath);
+      await utimes(referencedPath, old, old);
+
+      const result = await cleanupStaleEnterpriseImports({
+        importRoot,
+        db: prisma,
+        now: new Date("2026-12-03T12:00:00.000Z"),
+        staleWorkMs: 60_000,
+        staleSourceMs: 60_000,
+        logger: { warn: () => undefined },
+      });
+      expect(result.deletedSourceFiles).toBe(1);
+      await expect(stat(orphanPath)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(stat(referencedPath)).resolves.toBeDefined();
+    }, 30_000);
   },
 );
 

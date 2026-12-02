@@ -26,6 +26,10 @@ const migrationPaths = {
     process.cwd(),
     "prisma/migrations/20261203120000_enterprise_import_recovery/migration.sql",
   ),
+  rowEnterpriseFk: path.join(
+    process.cwd(),
+    "prisma/migrations/20261203130000_enterprise_import_rowresult_enterprise_fk/migration.sql",
+  ),
 };
 
 const readOptional = async (filePath: string) => {
@@ -40,12 +44,19 @@ const readOptional = async (filePath: string) => {
 };
 
 const migrations = async () => {
-  const [core, client, recovery] = await Promise.all([
+  const [core, client, recovery, rowEnterpriseFk] = await Promise.all([
     readOptional(migrationPaths.core),
     readOptional(migrationPaths.client),
     readOptional(migrationPaths.recovery),
+    readOptional(migrationPaths.rowEnterpriseFk),
   ]);
-  return { core, client, recovery, sql: `${core}\n${client}\n${recovery}` };
+  return {
+    core,
+    client,
+    recovery,
+    rowEnterpriseFk,
+    sql: `${core}\n${client}\n${recovery}\n${rowEnterpriseFk}`,
+  };
 };
 
 const tableDdl = (sql: string, tableName: string) => {
@@ -91,6 +102,18 @@ describe("企业档案 Prisma 契约", () => {
       relationFromFields: ["batchId"],
       relationOnDelete: "Cascade",
     });
+    expect(field("EnterpriseImportRowResult", "enterprise")).toMatchObject({
+      relationFromFields: ["enterpriseId"],
+      relationOnDelete: "SetNull",
+    });
+    const { rowEnterpriseFk } = await migrations();
+    expect(rowEnterpriseFk).toContain(
+      'CREATE INDEX "EnterpriseImportRowResult_enterpriseId_idx"',
+    );
+    expect(rowEnterpriseFk).toContain(
+      'CONSTRAINT "EnterpriseImportRowResult_enterpriseId_fkey"',
+    );
+    expect(rowEnterpriseFk).toContain("ON DELETE SET NULL");
     expect(recovery).toContain(
       'CREATE UNIQUE INDEX "EnterpriseImportRowResult_batchId_rowNumber_key"',
     );
@@ -261,8 +284,8 @@ describe("企业档案 Prisma 契约", () => {
   });
 
   it("迁移使用 session 级 lock_timeout，不依赖隐式事务", async () => {
-    const { core, client, recovery } = await migrations();
-    for (const migration of [core, client, recovery]) {
+    const { core, client, recovery, rowEnterpriseFk } = await migrations();
+    for (const migration of [core, client, recovery, rowEnterpriseFk]) {
       expect(migration).toContain("SET lock_timeout = '5s';");
       expect(migration).not.toContain("SET LOCAL lock_timeout");
       expect(migration).not.toMatch(/^\s*BEGIN;/m);
@@ -271,14 +294,16 @@ describe("企业档案 Prisma 契约", () => {
     expect(core).toContain("不得假定整文件原子回滚");
   });
 
-  it("三份迁移末尾 RESET lock_timeout", async () => {
-    const { core, client, recovery } = await migrations();
+  it("四份迁移末尾 RESET lock_timeout", async () => {
+    const { core, client, recovery, rowEnterpriseFk } = await migrations();
     expect(core.trimEnd()).toMatch(/RESET lock_timeout;$/);
     expect(client.trimEnd()).toMatch(/RESET lock_timeout;$/);
     expect(recovery.trimEnd()).toMatch(/RESET lock_timeout;$/);
+    expect(rowEnterpriseFk.trimEnd()).toMatch(/RESET lock_timeout;$/);
     expect(core).toContain("成功路径绝不泄漏");
     expect(client).toContain("成功路径绝不泄漏");
     expect(recovery).toContain("成功路径恢复");
+    expect(rowEnterpriseFk).toContain("成功路径恢复");
   });
 
   it("pg_trgm 扩展位于核心迁移所有对象之前", async () => {
