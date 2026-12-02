@@ -45,6 +45,10 @@ COPY --from=builder --chown=nextjs:nodejs /app/package.json ./package.json
 # 与全站安全响应头——即便能启动，缺配置同样是错的。见 AGENTS §五 6.3。
 COPY --from=builder --chown=nextjs:nodejs /app/next.config.mjs ./next.config.mjs
 COPY --from=builder --chown=nextjs:nodejs /app/prisma ./prisma
+# prisma db seed 通过 tsx 执行 prisma/seed.ts，并会加载 src/lib 下的模板、
+# 加密和本地存储实现；运行时必须自带这些源码及 tsconfig，不能依赖宿主机挂载。
+COPY --from=builder --chown=nextjs:nodejs /app/src ./src
+COPY --from=builder --chown=nextjs:nodejs /app/tsconfig.json ./tsconfig.json
 # 备份脚本必须进镜像：cron job 通过 process.cwd()/scripts/backup.sh 调用
 COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
 

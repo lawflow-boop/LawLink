@@ -6,7 +6,7 @@
 
 - 宿主机只发布 `9080:80` 和 `9443:443`，两者均属于 Caddy。
 - PostgreSQL 和 LawLink 应用不发布宿主机端口。
-- `backend` 网络连接 app 与 db；`edge` 网络只连接 app 与 Caddy。Caddy 不能直接访问 db。
+- `backend` 是 `internal: true` 的隔离网络，只连接 app 与 db；db 没有互联网出口。`edge` 网络只连接 app 与 Caddy，app 通过 edge 访问外部服务，Caddy 不能直接访问 db。
 - Caddy 通过内部 DNS 访问 `app:3000`。
 - 当前是单机单盘部署，不构成高可用或灾难恢复方案。
 - 当前阶段不启用自动备份，避免产生未加密的同机本地备份。
@@ -19,7 +19,7 @@
 | `app` | `backend`、`edge` | 无 |
 | `caddy` | `edge` | `9080:80`、`9443:443` |
 
-db 必须通过 `pg_isready` 健康检查后才启动 app。app 通过 `/api/health` 健康检查后，Caddy 才启动。
+db 必须通过 `pg_isready` 健康检查后才启动 app。app 通过 `/api/ready` 执行数据库 `SELECT 1`，健康后 Caddy 才启动。
 
 ## 文件说明
 
@@ -60,7 +60,7 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。app 通过 `/api/hea
    ```
 
 3. 将 `LAWLINK_DOMAIN` 修改为正式域名。Caddy 与 `NEXTAUTH_URL` 都由这一个变量生成，不再分别维护。
-4. 将 `LAWLINK_IMAGE` 替换为已核验的 ARM64 镜像版本标签或 digest。禁止使用 `latest` 或保留 `REPLACE` 占位值。
+4. 将 `LAWLINK_IMAGE` 替换为已核验的 ARM64 镜像 `sha256` digest。生产应用镜像必须使用 digest；禁止使用 `latest`、`main`、`stable`、`production` 等浮动标签，也不能保留 `REPLACE` 占位值。
 5. 数据库密码使用十六进制随机值：
 
    ```sh
@@ -75,8 +75,10 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。app 通过 `/api/hea
 
    `STORAGE_ENCRYPTION_KEY` 必须是 `openssl rand -base64 32` 产生的 base64 值，不能用十六进制替代。丢失该密钥会导致已加密材料无法恢复。
 
-7. 设置真实 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_NAME` 和第 6 步生成的 `SEED_ADMIN_PASSWORD`。禁止使用 `admin@lawlink.local` 或 `ChangeMe!2026`。
+7. 设置真实的小写 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_NAME` 和第 6 步生成的 `SEED_ADMIN_PASSWORD`。验证器拒绝含大写字母的邮箱，也禁止使用 `admin@lawlink.local` 或 `ChangeMe!2026`。
 8. 确认 `.env` 不进入 Git、不截图、不粘贴到工单或聊天记录。
+
+`POSTGRES_PASSWORD`、`NEXTAUTH_SECRET` 和 `STORAGE_ENCRYPTION_KEY` 必须彼此不同。
 
 基础镜像固定为本轮核验时的版本：
 
@@ -102,6 +104,8 @@ sh scripts/init.sh
 5. 执行 `docker compose ... up -d` 启动 db、app 与 Caddy。
 
 一次性 init 服务挂载与 app 相同的 NAS storage，base seed 生成的内置加密模板文件不会留在临时容器中。
+
+运行镜像自身包含 `prisma/`、`src/`、`tsconfig.json`、`node_modules` 和 seed 命令，不依赖宿主机额外挂载源码。
 
 迁移和 seed 都是幂等入口，但只有安全变量通过校验后才会接触数据库。`SEED_ADMIN_PASSWORD` 不会被 seed 日志打印；seed 后仍应妥善保管 `.env`，并在首次登录后按实际账号策略更新管理员密码。
 

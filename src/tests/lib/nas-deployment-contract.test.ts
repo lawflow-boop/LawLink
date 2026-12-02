@@ -19,10 +19,21 @@ const envExamplePath = path.join(deployRoot, ".env.example");
 const readmePath = path.join(deployRoot, "README.md");
 const initScriptPath = path.join(deployRoot, "scripts/init.sh");
 const validatorPath = path.join(deployRoot, "scripts/validate-nas-env.mjs");
+const dockerfilePath = path.join(root, "Dockerfile");
+const packageJsonPath = path.join(root, "package.json");
+const validAppImage = `ghcr.io/example/lawlink@sha256:${"a".repeat(64)}`;
+
+type ComposePort =
+  | string
+  | {
+      target?: string | number;
+      published?: string | number;
+      protocol?: string;
+    };
 
 type ComposeService = {
   image?: string;
-  ports?: string[];
+  ports?: ComposePort[];
   networks?: string[];
   environment?: Record<string, string>;
   volumes?: string[];
@@ -38,6 +49,13 @@ type ComposeService = {
 
 type ComposeDocument = {
   services: Record<string, ComposeService>;
+  networks?: Record<
+    string,
+    {
+      driver?: string;
+      internal?: boolean;
+    }
+  >;
 };
 
 async function readCompose(filePath = composePath): Promise<ComposeDocument> {
@@ -51,11 +69,22 @@ function expectRequiredInterpolation(
   expect(value).toMatch(new RegExp(`^\\$\\{${variable}:\\?`));
 }
 
-function validatorEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return {
+type TestEnv = Record<string, string | undefined>;
+type ValidatorEnv = TestEnv & {
+  NODE_ENV: "development" | "production" | "test";
+};
+
+function validatorEnv(overrides: TestEnv = {}): ValidatorEnv {
+  const nodeEnv =
+    process.env.NODE_ENV === "development" ||
+    process.env.NODE_ENV === "production"
+      ? process.env.NODE_ENV
+      : "test";
+  const env: ValidatorEnv = {
     ...process.env,
+    NODE_ENV: nodeEnv,
     LAWLINK_DOMAIN: "lawlink.example.com",
-    LAWLINK_IMAGE: "ghcr.io/example/lawlink:2.0.1",
+    LAWLINK_IMAGE: validAppImage,
     POSTGRES_DB: "lawlink",
     POSTGRES_USER: "lawlink",
     POSTGRES_PASSWORD: "a".repeat(64),
@@ -68,6 +97,54 @@ function validatorEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     BACKUP_CRON_ENABLED: "false",
     NEXTAUTH_URL: "https://lawlink.example.com",
     ...overrides,
+  };
+  if (!Object.hasOwn(overrides, "NEXTAUTH_URL")) {
+    env.NEXTAUTH_URL = `https://${env.LAWLINK_DOMAIN}`;
+  }
+  return env;
+}
+
+function normalizePublishedPorts(service: ComposeService): string[] {
+  return (service.ports ?? [])
+    .map((port) => {
+      if (typeof port === "string") {
+        const [mapping, protocol = "tcp"] = port.split("/");
+        const parts = mapping.split(":");
+        return `${parts.at(-2)}:${parts.at(-1)}/${protocol}`;
+      }
+      return `${port.published}:${port.target}/${port.protocol ?? "tcp"}`;
+    })
+    .sort();
+}
+
+function stripCaddyComments(source: string): string {
+  return source
+    .split(/\r?\n/)
+    .map((line) => {
+      let quoted = false;
+      for (let index = 0; index < line.length; index++) {
+        const char = line[index];
+        if (char === '"') quoted = !quoted;
+        if (char === "#" && !quoted) return line.slice(0, index);
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+function mergeCompose(
+  base: ComposeDocument,
+  overlay: ComposeDocument,
+): ComposeDocument {
+  return {
+    services: {
+      ...base.services,
+      ...overlay.services,
+    },
+    networks: {
+      ...base.networks,
+      ...overlay.networks,
+    },
   };
 }
 
@@ -86,6 +163,7 @@ describe("NAS 部署契约", () => {
 
     expect(db.ports).toBeUndefined();
     expect(db.networks).toEqual(["backend"]);
+    expect(compose.networks?.backend?.internal).toBe(true);
   });
 
   it("应用不发布端口并同时加入 backend 与 edge", async () => {
@@ -101,7 +179,21 @@ describe("NAS 部署契约", () => {
     const caddy = compose.services.caddy;
 
     expect(caddy.networks).toEqual(["edge"]);
-    expect(caddy.ports).toEqual(["9080:80", "9443:443"]);
+    expect(normalizePublishedPorts(caddy)).toEqual([
+      "9080:80/tcp",
+      "9443:443/tcp",
+    ]);
+  });
+
+  it("端口规范化同时支持短语法和长语法且不依赖顺序", () => {
+    expect(
+      normalizePublishedPorts({
+        ports: [
+          { target: 443, published: 9443, protocol: "tcp" },
+          { target: 80, published: 9080, protocol: "tcp" },
+        ],
+      }),
+    ).toEqual(["9080:80/tcp", "9443:443/tcp"]);
   });
 
   it("数据库、应用和 Caddy 使用健康检查启动顺序", async () => {
@@ -110,7 +202,7 @@ describe("NAS 部署契约", () => {
 
     expect(db.healthcheck?.test?.join(" ")).toContain("pg_isready");
     expect(app.depends_on?.db.condition).toBe("service_healthy");
-    expect(app.healthcheck?.test?.join(" ")).toContain("/api/health");
+    expect(app.healthcheck?.test?.join(" ")).toContain("/api/ready");
     expect(caddy.depends_on?.app.condition).toBe("service_healthy");
   });
 
@@ -138,7 +230,10 @@ describe("NAS 部署契约", () => {
   });
 
   it("所有服务启用 Docker 日志轮转", async () => {
-    const compose = await readCompose();
+    const compose = mergeCompose(
+      await readCompose(),
+      await readCompose(initComposePath),
+    );
 
     for (const service of Object.values(compose.services)) {
       expect(service.logging?.driver).toBe("json-file");
@@ -196,10 +291,17 @@ describe("NAS 部署契约", () => {
   });
 
   it("初始化服务执行 migrate 和幂等 seed，并校验安全变量", async () => {
-    const compose = await readCompose(initComposePath);
+    const base = await readCompose();
+    const compose = mergeCompose(base, await readCompose(initComposePath));
     const init = compose.services.init;
     const initEnv = init.environment ?? {};
 
+    expect(Object.keys(compose.services).sort()).toEqual([
+      "app",
+      "caddy",
+      "db",
+      "init",
+    ]);
     expect(init.profiles).toEqual(["init"]);
     expect(init.networks).toEqual(["backend"]);
     expect(init.depends_on?.db.condition).toBe("service_healthy");
@@ -226,6 +328,47 @@ describe("NAS 部署契约", () => {
       initEnv.SEED_ADMIN_NAME,
       "SEED_ADMIN_NAME",
     );
+    expect(init.depends_on?.db.condition).toBe("service_healthy");
+    expect(base.services.db.depends_on).toBeUndefined();
+    for (const network of init.networks ?? []) {
+      expect(compose.networks?.[network]).toBeDefined();
+    }
+  });
+
+  it("运行镜像包含 seed 所需的源码、tsconfig、Prisma 与启动依赖", async () => {
+    const dockerfile = await fs.readFile(dockerfilePath, "utf8");
+    const runner = dockerfile.slice(
+      dockerfile.indexOf("FROM node:22-alpine AS runner"),
+    );
+    const packageJson = JSON.parse(
+      await fs.readFile(packageJsonPath, "utf8"),
+    ) as {
+      prisma?: { seed?: string };
+      devDependencies?: Record<string, string>;
+    };
+
+    expect(runner).toContain(
+      "COPY --from=builder --chown=nextjs:nodejs /app/src ./src",
+    );
+    expect(runner).toContain(
+      "COPY --from=builder --chown=nextjs:nodejs /app/tsconfig.json ./tsconfig.json",
+    );
+    expect(runner).toContain(
+      "COPY --from=builder --chown=nextjs:nodejs /app/prisma ./prisma",
+    );
+    expect(runner).toContain(
+      "COPY --from=builder --chown=nextjs:nodejs /app/node_modules ./node_modules",
+    );
+    expect(packageJson.prisma?.seed).toBe("tsx prisma/seed.ts");
+    expect(packageJson.devDependencies?.tsx).toBeDefined();
+  });
+
+  it("测试直接声明 js-yaml 开发依赖", async () => {
+    const packageJson = JSON.parse(
+      await fs.readFile(packageJsonPath, "utf8"),
+    ) as { devDependencies?: Record<string, string> };
+
+    expect(packageJson.devDependencies?.["js-yaml"]).toBeDefined();
   });
 
   it("环境校验拒绝默认管理员凭据和占位值", async () => {
@@ -256,13 +399,77 @@ describe("NAS 部署契约", () => {
     expect(invalidStorageKey.stderr).toContain("STORAGE_ENCRYPTION_KEY");
   });
 
+  it.each(["2.0.1", "latest", "main", "stable", "production"])(
+    "生产应用镜像拒绝标签 %s 并要求 digest",
+    (tag) => {
+      const result = runValidator(
+        validatorEnv({
+          LAWLINK_IMAGE: `ghcr.io/example/lawlink:${tag}`,
+        }),
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("sha256 digest");
+    },
+  );
+
+  it.each([
+    "-lawlink.example.com",
+    "lawlink-.example.com",
+    "lawlink",
+    `${"a".repeat(64)}.example.com`,
+    `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(63)}`,
+  ])("域名校验拒绝非法 DNS 域名 %s", (domain) => {
+    const result = runValidator(
+      validatorEnv({ LAWLINK_DOMAIN: domain }),
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("LAWLINK_DOMAIN");
+  });
+
+  it("拒绝复用数据库、会话和存储三个秘密", () => {
+    const reused = Buffer.alloc(32, 3).toString("base64");
+    const result = runValidator(
+      validatorEnv({
+        POSTGRES_PASSWORD: "c".repeat(64),
+        NEXTAUTH_SECRET: reused,
+        STORAGE_ENCRYPTION_KEY: reused,
+      }),
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("must be distinct");
+    expect(result.stderr).not.toContain("64 hexadecimal");
+    expect(result.stderr).not.toContain("base64 for exactly");
+  });
+
+  it("拒绝包含大写字母的管理员邮箱", () => {
+    const result = runValidator(
+      validatorEnv({ SEED_ADMIN_EMAIL: "Admin@example.com" }),
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("lowercase");
+  });
+
   it("Caddy 从环境变量读取域名并保持内网反向代理", async () => {
     const caddy = await fs.readFile(caddyPath, "utf8");
+    const activeConfig = stripCaddyComments(caddy);
+    const activeDirectives = activeConfig
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
 
     expect(caddy).toContain("{$LAWLINK_DOMAIN}");
     expect(caddy).not.toContain("lawlink.hlhlawyer.cn");
     expect(caddy).toContain("reverse_proxy app:3000");
-    expect(caddy).not.toMatch(/cache/i);
+    expect(
+      activeDirectives.some((line) =>
+        /^(?:cache|cache_control)(?:\s|$)/i.test(line),
+      ),
+    ).toBe(false);
+    expect(activeConfig).not.toMatch(/Cache-Control/i);
   });
 
   it("环境模板不含默认管理员凭据", async () => {
@@ -270,6 +477,9 @@ describe("NAS 部署契约", () => {
 
     expect(envExample).not.toContain("admin@lawlink.local");
     expect(envExample).not.toContain("ChangeMe!2026");
+    expect(envExample).toMatch(
+      /LAWLINK_IMAGE=REPLACE_WITH_TESTED_ARM64_IMAGE_DIGEST/,
+    );
     expect(envExample).toContain("SEED_ADMIN_PASSWORD=REPLACE_");
   });
 
@@ -291,6 +501,6 @@ describe("NAS 部署契约", () => {
     expect(readme).toContain("openssl rand -base64 32");
     expect(readme).toContain("config --quiet");
     expect(readme).not.toContain("docker compose --env-file .env config\n");
-    expect(readme).toMatch(/当前阶段.*不启用自动备份/s);
+    expect(readme).toMatch(/当前阶段[\s\S]*不启用自动备份/);
   });
 });

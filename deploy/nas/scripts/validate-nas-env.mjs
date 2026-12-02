@@ -29,36 +29,38 @@ function validateBase64Key(name, value) {
   }
 }
 
-function validateImage(value) {
+function validateAppImage(value) {
   if (!value) return;
-  if (value.endsWith(":latest")) {
-    failures.push("LAWLINK_IMAGE must use a version tag or digest, not latest");
+  if (/:(?:latest|main|stable|production)(?:@|$)/i.test(value)) {
+    failures.push(
+      "LAWLINK_IMAGE must use an immutable sha256 digest and must not use a floating tag",
+    );
     return;
   }
   const digest = value.match(/@sha256:([a-f0-9]{64})$/i);
-  if (value.includes("@sha256:") && !digest) {
-    failures.push("LAWLINK_IMAGE has an invalid sha256 digest");
-    return;
-  }
   if (!digest) {
-    const lastSegment = value.slice(value.lastIndexOf("/") + 1);
-    if (!/:[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(lastSegment)) {
-      failures.push("LAWLINK_IMAGE must use an explicit version tag or digest");
-    }
+    failures.push("LAWLINK_IMAGE must use an immutable sha256 digest");
   }
 }
 
 const domain = required("LAWLINK_DOMAIN");
-if (
-  domain &&
-  (!domain.includes(".") ||
-    !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(domain))
-) {
-  failures.push("LAWLINK_DOMAIN must be a bare DNS hostname");
+if (domain) {
+  const labels = domain.split(".");
+  const validLabels =
+    labels.length > 1 &&
+    labels.every(
+      (label) =>
+        label.length >= 1 &&
+        label.length <= 63 &&
+        /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+    );
+  if (domain.length > 253 || !validLabels) {
+    failures.push("LAWLINK_DOMAIN must be a valid bare DNS hostname");
+  }
 }
 
 const image = required("LAWLINK_IMAGE");
-validateImage(image);
+validateAppImage(image);
 
 const postgresDb = required("POSTGRES_DB");
 if (postgresDb && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(postgresDb)) {
@@ -75,17 +77,30 @@ if (postgresPassword && !/^[a-f0-9]{64}$/i.test(postgresPassword)) {
   failures.push("POSTGRES_PASSWORD must be 64 hexadecimal characters");
 }
 
-validateBase64Key("NEXTAUTH_SECRET", required("NEXTAUTH_SECRET"));
-validateBase64Key(
-  "STORAGE_ENCRYPTION_KEY",
-  required("STORAGE_ENCRYPTION_KEY"),
-);
+const nextAuthSecret = required("NEXTAUTH_SECRET");
+const storageEncryptionKey = required("STORAGE_ENCRYPTION_KEY");
+validateBase64Key("NEXTAUTH_SECRET", nextAuthSecret);
+validateBase64Key("STORAGE_ENCRYPTION_KEY", storageEncryptionKey);
 
-const seedAdminEmail = required("SEED_ADMIN_EMAIL").toLowerCase();
+const coreSecrets = [
+  postgresPassword,
+  nextAuthSecret,
+  storageEncryptionKey,
+].filter(Boolean);
+if (new Set(coreSecrets).size !== coreSecrets.length) {
+  failures.push(
+    "POSTGRES_PASSWORD, NEXTAUTH_SECRET, and STORAGE_ENCRYPTION_KEY must be distinct",
+  );
+}
+
+const seedAdminEmail = required("SEED_ADMIN_EMAIL");
+if (seedAdminEmail && seedAdminEmail !== seedAdminEmail.toLowerCase()) {
+  failures.push("SEED_ADMIN_EMAIL must be lowercase");
+}
 if (
   seedAdminEmail &&
   (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(seedAdminEmail) ||
-    seedAdminEmail === "admin@lawlink.local")
+    seedAdminEmail.toLowerCase() === "admin@lawlink.local")
 ) {
   failures.push("SEED_ADMIN_EMAIL must be a real administrator email");
 }

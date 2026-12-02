@@ -1,4 +1,5 @@
 {$LAWLINK_DOMAIN} {
+  # Reverse proxy responses have no cache handler.
   reverse_proxy app:3000
   encode zstd gzip
   header {
