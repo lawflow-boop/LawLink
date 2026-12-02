@@ -43,6 +43,7 @@ services:
       NEXTAUTH_URL: "https://${LAWLINK_DOMAIN:?LAWLINK_DOMAIN is required}"
       STORAGE_ENCRYPTION_KEY: "${STORAGE_ENCRYPTION_KEY:?STORAGE_ENCRYPTION_KEY is required}"
       APP_STORAGE_DIR: /app/storage
+      APP_IMPORT_DIR: /app/imports
       DISABLE_CRON: "${DISABLE_CRON:?DISABLE_CRON is required}"
       BACKUP_CRON_ENABLED: "false"
     volumes:
