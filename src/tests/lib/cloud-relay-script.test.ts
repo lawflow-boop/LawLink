@@ -1,0 +1,364 @@
+// @vitest-environment node
+import fs from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { createShellFixture } from "./support/shell-script";
+
+const cloudRoot = path.join(process.cwd(), "deploy/cloud");
+const checkPortsPath = path.join(cloudRoot, "check-ports.sh");
+const externalProbePath = path.join(cloudRoot, "external-probe.sh");
+const domain = "lawlink.example.com";
+
+const validExpandedConfig = `# configuration file /etc/nginx/nginx.conf
+http {
+    server {
+        listen 127.0.0.1:8080;
+    }
+}
+
+stream {
+    # BEGIN LAWLINK_RELAY_STREAM
+    access_log off;
+
+    upstream lawlink_http {
+        server 10.88.0.2:9080;
+    }
+
+    upstream lawlink_https {
+        server 10.88.0.2:9443;
+    }
+
+    server {
+        listen 80;
+        listen [::]:80;
+        proxy_pass lawlink_http;
+        proxy_connect_timeout 5s;
+        proxy_timeout 30m;
+    }
+
+    server {
+        listen 443;
+        listen [::]:443;
+        proxy_pass lawlink_https;
+        proxy_connect_timeout 5s;
+        proxy_timeout 30m;
+    }
+    # END LAWLINK_RELAY_STREAM
+}
+`;
+
+const httpOnlyConfig = `# configuration file /etc/nginx/nginx.conf
+http {
+    server {
+        listen 80;
+        listen [::]:80;
+        listen 443 ssl;
+        listen [::]:443 ssl;
+        server_name ${domain};
+    }
+}
+`;
+
+async function createCheckPortsHarness(
+  initialConfig: string,
+  afterReloadConfig?: string,
+) {
+  const fixture = await createShellFixture();
+  const initialPath = await fixture.writeText(
+    "nginx-initial.conf",
+    initialConfig,
+  );
+  const afterPath = afterReloadConfig
+    ? await fixture.writeText("nginx-after.conf", afterReloadConfig)
+    : "";
+
+  const nginxBin = await fixture.writeMock(
+    "nginx",
+    `
+if [[ "\${1:-}" == "-t" ]]; then
+  exit 0
+fi
+if [[ "\${1:-}" != "-T" ]]; then
+  exit 2
+fi
+config="$MOCK_NGINX_INITIAL"
+if [[ -n "\${MOCK_NGINX_AFTER:-}" && -f "$MOCK_STATE_DIR/reloaded" ]]; then
+  config="$MOCK_NGINX_AFTER"
+fi
+cat "$config"
+`,
+  );
+  const systemctlBin = await fixture.writeMock(
+    "systemctl",
+    `
+printf '%s\\n' "$*" >> "$MOCK_STATE_DIR/systemctl.log"
+if [[ "\${1:-}" == "reload" ]]; then
+  touch "$MOCK_STATE_DIR/reloaded"
+fi
+`,
+  );
+  const ssBin = await fixture.writeMock(
+    "ss",
+    `
+if [[ " $* " == *" -4 "* ]]; then
+  printf '%s\\n' 'LISTEN 0 4096 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1,fd=6))'
+  printf '%s\\n' 'LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=1,fd=7))'
+elif [[ " $* " == *" -6 "* ]]; then
+  printf '%s\\n' 'LISTEN 0 4096 [::]:80 [::]:* users:(("nginx",pid=1,fd=8))'
+  printf '%s\\n' 'LISTEN 0 4096 [::]:443 [::]:* users:(("nginx",pid=1,fd=9))'
+else
+  printf '%s\\n' 'LISTEN 0 4096 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1,fd=6))'
+  printf '%s\\n' 'LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=1,fd=7))'
+  printf '%s\\n' 'LISTEN 0 4096 [::]:80 [::]:* users:(("nginx",pid=1,fd=8))'
+  printf '%s\\n' 'LISTEN 0 4096 [::]:443 [::]:* users:(("nginx",pid=1,fd=9))'
+fi
+`,
+  );
+  const curlBin = await fixture.writeMock(
+    "curl",
+    `
+printf '%s\\n' "$*" >> "$MOCK_STATE_DIR/curl.log"
+if [[ "\${MOCK_CURL_NO_HEADER:-0}" == "1" ]]; then
+  printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\n'
+else
+  printf 'HTTP/1.1 200 OK\\r\\nX-LawLink-Node: nas\\r\\nContent-Type: text/plain\\r\\n\\r\\n'
+fi
+`,
+  );
+  const sleepBin = await fixture.writeMock("sleep", "exit 0");
+
+  return {
+    fixture,
+    env: {
+      NGINX_BIN: nginxBin,
+      SYSTEMCTL_BIN: systemctlBin,
+      SS_BIN: ssBin,
+      CURL_BIN: curlBin,
+      SLEEP_BIN: sleepBin,
+      MOCK_NGINX_INITIAL: fixture.toBashPath(initialPath),
+      MOCK_NGINX_AFTER: afterPath
+        ? fixture.toBashPath(afterPath)
+        : undefined,
+    } satisfies NodeJS.ProcessEnv,
+  };
+}
+
+describe("check-ports.sh 行为契约", () => {
+  it("通过 stream 标记、精确 upstream、实际监听和 NAS header", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        harness.env,
+      );
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("本地 relay 链路");
+      expect(result.stdout).toContain("外部网络探针");
+      const curlLog = await fs.readFile(
+        path.join(harness.fixture.stateDir, "curl.log"),
+        "utf8",
+      );
+      expect(curlLog.match(/--connect-to/g)).toHaveLength(4);
+      expect(curlLog).toContain(domain);
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("只有 http listen、没有标记的 stream 时必须失败", async () => {
+    const harness = await createCheckPortsHarness(httpOnlyConfig);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        harness.env,
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("LAWLINK_RELAY_STREAM");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("标记即使存在但位于 http 上下文时必须失败", async () => {
+    const markerInsideHttp = `# configuration file /etc/nginx/nginx.conf
+http {
+    server {
+        listen 80;
+        listen [::]:80;
+        listen 443 ssl;
+        listen [::]:443 ssl;
+        # BEGIN LAWLINK_RELAY_STREAM
+        proxy_pass lawlink_http;
+        # END LAWLINK_RELAY_STREAM
+    }
+}
+`;
+    const harness = await createCheckPortsHarness(markerInsideHttp);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        harness.env,
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("LAWLINK_RELAY_STREAM");
+      expect(result.stderr).toContain("stream context");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("stream 中 upstream 端口错误时必须失败", async () => {
+    const harness = await createCheckPortsHarness(
+      validExpandedConfig.replace(
+        "server 10.88.0.2:9080;",
+        "server 10.88.0.2:9999;",
+      ),
+    );
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        harness.env,
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("upstream");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it.each([
+    {
+      label: "proxy_pass 映射错误",
+      config: validExpandedConfig.replace(
+        "proxy_pass lawlink_http;",
+        "proxy_pass lawlink_https;",
+      ),
+    },
+    {
+      label: "proxy_timeout 被篡改",
+      config: validExpandedConfig.replace(
+        "proxy_timeout 30m;",
+        "proxy_timeout 31m;",
+      ),
+    },
+  ])("stream 中 $label 时必须失败", async ({ config }) => {
+    const harness = await createCheckPortsHarness(config);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        harness.env,
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("proxy_pass/timeout");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("stream 缺少 IPv6 监听时必须失败", async () => {
+    const harness = await createCheckPortsHarness(
+      validExpandedConfig.replace("        listen [::]:443;\n", ""),
+    );
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        harness.env,
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).not.toContain("unknown argument");
+      expect(result.stderr).toContain("stream listen");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("reload 后配置回滚时必须再次校验并失败", async () => {
+    const harness = await createCheckPortsHarness(
+      validExpandedConfig,
+      validExpandedConfig.replace(
+        "server 10.88.0.2:9080;",
+        "server 10.88.0.2:9999;",
+      ),
+    );
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain, "--reload"],
+        harness.env,
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("reload 后");
+      expect(result.stderr).toContain("upstream");
+      const systemctlLog = await fs.readFile(
+        path.join(harness.fixture.stateDir, "systemctl.log"),
+        "utf8",
+      );
+      expect(systemctlLog).toContain("reload nginx");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("本地链路缺少 NAS 标识 header 时必须失败", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        { ...harness.env, MOCK_CURL_NO_HEADER: "1" },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("X-LawLink-Node");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+});
+
+describe("external-probe.sh 行为契约", () => {
+  it("外部探针确认 IPv4/IPv6 HTTP/HTTPS 均到达 NAS", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        externalProbePath,
+        ["--domain", domain],
+        harness.env,
+      );
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.match(/外部网络探针：/g)).toHaveLength(4);
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("外部探针缺少 NAS 标识 header 时必须失败", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        externalProbePath,
+        ["--domain", domain],
+        { ...harness.env, MOCK_CURL_NO_HEADER: "1" },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("X-LawLink-Node");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+});

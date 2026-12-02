@@ -191,6 +191,16 @@ if (backupCronEnabled !== "false") {
 const nasWireGuardIp = required("NAS_WG_IP");
 validatePrivateIpv4("NAS_WG_IP", nasWireGuardIp);
 
+const nasWireGuardInterface = required("NAS_WG_INTERFACE");
+if (
+  nasWireGuardInterface &&
+  !/^[A-Za-z0-9_.:-]+$/.test(nasWireGuardInterface)
+) {
+  failures.push(
+    "NAS_WG_INTERFACE contains unsupported interface-name characters",
+  );
+}
+
 const nasLanBindIp = required("NAS_LAN_BIND_IP");
 validatePrivateIpv4("NAS_LAN_BIND_IP", nasLanBindIp);
 

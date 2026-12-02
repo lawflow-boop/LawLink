@@ -30,7 +30,7 @@
 - 不开放 PostgreSQL 的 `5432`，不开放任何 NAS 管理端口，也不在腾讯云额外开放 WireGuard 入站端口。
 - 腾讯云出站需允许访问 NAS 的公网 WireGuard 端点 UDP `51820`；NAS 侧防火墙应只允许腾讯云固定公网地址访问该 UDP 端口。
 - 主机防火墙应与安全组一致。不要用一条宽松规则覆盖上述限制。
-- 保留 IPv6 `::/0` 承诺时，DNS 必须有 AAAA 记录、主机必须有 IPv6 地址，且 Nginx 必须实际监听 `[::]:80`/`[::]:443`。未完成 IPv6 验收就应同时删除安全组和文档中的 IPv6 承诺。
+- 本部署固定要求双栈：DNS 必须有 AAAA 记录、主机必须有公网 IPv6，且 Nginx 必须实际监听 `[::]:80`/`[::]:443`。不提供仅 IPv4 的降级模式。
 
 ## 2. 配置 WireGuard
 
@@ -99,6 +99,8 @@ listen 443;
 listen [::]:443;
 ```
 
+受管配置还使用 `LAWLINK_RELAY_STREAM` 注释标记。端口检查脚本会在 `nginx -T` 的完整展开输出中确认该标记位于真正的顶层 `stream` 上下文，而不是普通 HTTP server。
+
 安装方式：
 
 ```bash
@@ -119,25 +121,31 @@ include /etc/nginx/stream.d/*.conf;
 ```bash
 sudo ./deploy/cloud/check-ports.sh \
   --reload \
-  --public-host "<LAWLINK_DOMAIN>"
+  --domain "<LAWLINK_DOMAIN>"
 ```
 
 脚本会：
 
-1. 执行 `nginx -t`，从 `nginx -T` 读取完整活动配置并剥离注释。
-2. 提取所有涉及 TCP `80`/`443` 的 `listen`，要求恰好是 `80`、`[::]:80`、`443`、`[::]:443` 四条；重复项、`*`、`0.0.0.0`、指定地址和额外参数都会失败。
-3. reload 后通过 `ss` 检查 IPv4/IPv6 的实际 TCP 监听，并拒绝任何仍占用 `80`/`443` 的非 Nginx 进程。
-4. 指定 `--public-host` 后，分别执行 IPv4/IPv6 的 HTTP 与 HTTPS 公网握手，HTTPS 不跳过证书校验。
+1. 执行 `nginx -t`，从 `nginx -T` 读取完整展开配置。
+2. 在完整配置中提取顶层 `LAWLINK_RELAY_STREAM` 标记区间；缺失、重复、落在 `http` 内或跨出 `stream` 都会失败。
+3. 校验标记区间内的活动 `access_log off`、双栈四条监听、两个精确 upstream、各自的 `proxy_pass`、`proxy_connect_timeout 5s` 和 `proxy_timeout 30m`。
+4. 校验完整配置中所有 TCP `80`/`443` 监听仍恰好是四条，从而发现 HTTP/旧配置冲突；`*`、`0.0.0.0`、指定地址、重复项和额外参数都会失败。
+5. reload 后重复执行同一套 `nginx -T` 校验，然后通过 `ss` 检查 IPv4/IPv6 实际监听并拒绝任何非 Nginx 占用。
+6. 用 `curl --connect-to` 将请求固定到本机 `127.0.0.1`/`::1`，只验证“云主机 -> WireGuard -> NAS Caddy”本地链路，并要求响应包含 `X-LawLink-Node: nas`。
 
-也可以手动复核：
+relay 主机本机 curl 不能证明公网链路成功。必须再从腾讯云和 NAS 之外的外部网络主机运行 [external-probe.sh](./external-probe.sh)：
 
 ```bash
-ss -H -lntp
-curl -4 --fail --silent --show-error "https://<LAWLINK_DOMAIN>/"
-curl -6 --fail --silent --show-error "https://<LAWLINK_DOMAIN>/"
+./deploy/cloud/external-probe.sh --domain "<LAWLINK_DOMAIN>"
 ```
 
-若 DNS 尚无 AAAA 或主机没有公网 IPv6，`curl -6` 必须失败，此时只能二选一：补齐 IPv6，或删除 `::/0` 安全组和所有 IPv6 监听/文档承诺。
+外部探针分别访问公网 IPv4/IPv6 的 HTTP/HTTPS，验证请求确实到达 NAS 并返回独有响应头：
+
+```text
+X-LawLink-Node: nas
+```
+
+只有 `check-ports.sh` 的本地链路检查和外部主机上的 `external-probe.sh` 都通过，才能将公网链路标记为验收通过。不得用 relay 本机 curl 代替外部探针。
 
 不得为了启动 relay 而关闭 TLS、把 `listen 443 ssl` 加到 stream 配置，或让腾讯云保存 NAS 证书私钥。
 
@@ -147,9 +155,10 @@ curl -6 --fail --silent --show-error "https://<LAWLINK_DOMAIN>/"
 2. 在腾讯云确认 WireGuard 可连通 NAS 的 `9080` 与 `9443`。
 3. 停止腾讯云上的旧 LawLink 容器，确认其不再占用 `80/443`，并保留容器和业务数据作回滚，不要立即删除。
 4. 停用腾讯云 Nginx 原有 `http` 的 `80/443` server，安装本 stream 配置。
-5. 运行 `check-ports.sh --reload --public-host`，确认配置、实际监听和双栈握手全部通过。
-6. 验证 HTTPS 证书与 TLS 会话由 NAS 提供。腾讯云不持有 LawLink 证书或私钥。
-7. 若失败，恢复原反向代理配置并重新启动已停止的旧容器。只有在完成 NAS 与外部访问验收后，才能按需清理旧资源。
+5. 在 relay 主机运行 `check-ports.sh --reload --domain`，确认标记区间、完整配置、reload 后配置、实际监听和到 NAS 的本地链路全部通过。
+6. 在第三台外部网络主机运行 `external-probe.sh --domain`，确认公网 IPv4/IPv6 HTTP/HTTPS 均返回 `X-LawLink-Node: nas`。
+7. 验证 HTTPS 证书与 TLS 会话由 NAS 提供。腾讯云不持有 LawLink 证书或私钥。
+8. 若失败，恢复原反向代理配置并重新启动已停止的旧容器。只有在完成 NAS 与外部探针验收后，才能按需清理旧资源。
 
 ## 6. 客户端 IP、审计与限流边界
 

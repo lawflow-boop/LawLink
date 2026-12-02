@@ -31,7 +31,9 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被�
 | `.env.example` | 环境变量模板，不包含真实密钥 |
 | `Caddyfile` | HTTPS、反向代理和基础安全响应头 |
 | `scripts/init.sh` | 静默校验、迁移、seed 并启动 |
+| `scripts/start-after-wg.sh` | 开机等待 WireGuard 地址后启动 Compose |
 | `scripts/validate-nas-env.mjs` | 拒绝占位值、弱管理员密码和非法密钥 |
+| `systemd/lawlink-stack.service` | 等待 WireGuard、启动 Compose，并在失败时重试 |
 | `README.md` | 部署与运维说明 |
 
 ## 持久化目录
@@ -65,10 +67,11 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被�
 
    ```dotenv
    NAS_WG_IP=10.88.0.2
-   NAS_LAN_BIND_IP=<NAS_PRIVATE_LAN_IP>
+   NAS_WG_INTERFACE=wg0
+   NAS_LAN_BIND_IP=192.168.1.10
    ```
 
-   `NAS_WG_IP` 必须与 `wg0` 接口地址一致。`NAS_LAN_BIND_IP` 只用于局域网直连 HTTPS，必须是 NAS 实际拥有的 RFC1918 私有 IPv4。禁止设置为 `0.0.0.0`、`::`、`127.0.0.1`、公网 IP 或第二个用途不明的接口。
+   `192.168.1.10` 只是合法示例，必须替换为 NAS 实际拥有的局域网 IPv4。`NAS_WG_INTERFACE` 通常为 `wg0`；`NAS_WG_IP` 必须与该接口地址一致。`NAS_LAN_BIND_IP` 只用于局域网直连 HTTPS，禁止设置为 `0.0.0.0`、`::`、`127.0.0.1`、公网 IP 或第二个用途不明的接口。
 
    WireGuard 接口必须先存在：
 
@@ -78,7 +81,7 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被�
    sudo wg show wg0
    ```
 
-   如果 Docker/Caddy 在 `wg0` 创建前启动，绑定 `10.88.0.2:9080` 或 `10.88.0.2:9443` 会因地址不存在而失败。NAS 重启后也必须先恢复 WireGuard，再启动本 Compose 项目。
+   如果 Docker/Caddy 在 `wg0` 创建前启动，绑定 `10.88.0.2:9080` 或 `10.88.0.2:9443` 会因地址不存在而失败。请继续安装下文的 systemd 开机恢复单元，确保重启后先等待 WireGuard 地址。
 5. 将 `LAWLINK_IMAGE` 替换为已核验的 ARM64 镜像 `sha256` digest。生产应用镜像必须使用 digest；禁止使用 `latest`、`main`、`stable`、`production` 等浮动标签，也不能保留 `REPLACE` 占位值。
 6. 数据库密码使用十六进制随机值：
 
@@ -142,7 +145,7 @@ docker compose --env-file .env -f compose.yaml -f compose.init.yaml --profile in
 
 ## 日常启动
 
-初始化成功后，日常启动只运行运行时服务：
+初始化成功后，正常开机和重启应由 `lawlink-stack.service` 负责。仅在已经人工确认 `NAS_WG_IP` 位于 `NAS_WG_INTERFACE` 上时，才可手工执行：
 
 ```sh
 docker compose --env-file .env -f compose.yaml up -d --wait
@@ -150,6 +153,41 @@ docker compose --env-file .env -f compose.yaml ps
 ```
 
 应用镜像应在 CI 或其他构建主机上构建，不在 8GB NAS 上执行生产构建。
+
+## 开机恢复与 systemd
+
+`scripts/start-after-wg.sh` 会：
+
+1. 从 `.env` 读取 `NAS_WG_IP`、`NAS_WG_INTERFACE` 和 `NAS_LAN_BIND_IP`。
+2. 在有限时间内等待 `NAS_WG_IP` 真正分配到指定接口，并确认 `NAS_LAN_BIND_IP` 已分配到本机。
+3. 任一条件超时或缺失时以非零状态退出，不执行 Compose。
+4. 条件满足后执行 `docker compose ... up -d --wait`，由 Compose 健康检查决定成功或失败。
+
+`lawlink-stack.service` 是 oneshot 服务，带超时、journal 日志、`Restart=on-failure` 和无限启动重试。Moby 因端口地址尚不存在而失败时，服务会自动重试而不是永久停死。
+
+假设运行时部署目录是 `/volume1/docker/lawlink`，安装步骤如下：
+
+```sh
+sudo install -d -m 0755 /volume1/docker/lawlink/scripts /etc/systemd/system
+sudo install -m 0644 compose.yaml Caddyfile /volume1/docker/lawlink/
+sudo install -m 0600 .env /volume1/docker/lawlink/.env
+sudo install -m 0755 scripts/start-after-wg.sh \
+  /volume1/docker/lawlink/scripts/start-after-wg.sh
+sudo install -m 0644 systemd/lawlink-stack.service \
+  /etc/systemd/system/lawlink-stack.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now lawlink-stack.service
+```
+
+安装或修改后复核：
+
+```sh
+sudo systemctl restart lawlink-stack.service
+sudo systemctl status lawlink-stack.service --no-pager
+sudo journalctl -u lawlink-stack.service -n 100 --no-pager
+```
+
+后续 NAS 开机时 systemd 会自动运行该单元。若 UGOS 版本不提供可用 systemd，应在 UGOS 的等价开机任务中调用 `scripts/start-after-wg.sh`，并保持相同的超时、失败退出、重试和日志要求；不能改为直接无条件启动 Compose。
 
 ## Caddy 与证书
 
@@ -160,6 +198,8 @@ Caddy 从 `LAWLINK_DOMAIN` 读取站点域名并使用内置自动 HTTPS/ACME �
 - 局域网 HTTPS 只使用 `NAS_LAN_BIND_IP:9443`；局域网不直接开放 `9080`。
 
 腾讯云不得终止 LawLink TLS，也不得开放 PostgreSQL、应用端口或 NAS 管理端口。
+
+Caddy 对站点响应增加 `X-LawLink-Node: nas`。该值仅用于确认公网探针确实到达 NAS，不包含版本、主机名、IP或任何敏感信息。
 
 Caddy 容器通过本地管理接口 `http://127.0.0.1:2019/config/` 做运行健康检查。该探针依赖官方 Alpine 镜像内置 `wget`，仍需在 NAS 实机确认。
 

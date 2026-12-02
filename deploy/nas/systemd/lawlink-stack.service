@@ -1,0 +1,24 @@
+[Unit]
+Description=Start LawLink after the NAS WireGuard address is available
+Requires=docker.service
+Wants=network-online.target wg-quick@wg0.service
+After=docker.service network-online.target wg-quick@wg0.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/volume1/docker/lawlink
+Environment=LAWLINK_DEPLOY_DIR=/volume1/docker/lawlink
+Environment=LAWLINK_ENV_FILE=/volume1/docker/lawlink/.env
+Environment=LAWLINK_WG_WAIT_TIMEOUT_SECONDS=180
+Environment=LAWLINK_WG_POLL_INTERVAL_SECONDS=2
+ExecStart=/volume1/docker/lawlink/scripts/start-after-wg.sh
+TimeoutStartSec=10min
+Restart=on-failure
+RestartSec=10s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

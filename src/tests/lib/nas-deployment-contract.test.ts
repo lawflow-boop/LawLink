@@ -97,7 +97,8 @@ function validatorEnv(overrides: TestEnv = {}): ValidatorEnv {
     DISABLE_CRON: "0",
     BACKUP_CRON_ENABLED: "false",
     NAS_WG_IP: "10.88.0.2",
-    NAS_LAN_BIND_IP: "192.168.10.24",
+    NAS_WG_INTERFACE: "wg0",
+    NAS_LAN_BIND_IP: "192.168.1.10",
     NEXTAUTH_URL: "https://lawlink.example.com",
     ...overrides,
   };
@@ -429,6 +430,10 @@ describe("NAS 部署契约", () => {
     );
     expectRequiredInterpolation(initEnv.NAS_WG_IP, "NAS_WG_IP");
     expectRequiredInterpolation(
+      initEnv.NAS_WG_INTERFACE,
+      "NAS_WG_INTERFACE",
+    );
+    expectRequiredInterpolation(
       initEnv.NAS_LAN_BIND_IP,
       "NAS_LAN_BIND_IP",
     );
@@ -515,6 +520,18 @@ describe("NAS 部署契约", () => {
 
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("NAS_LAN_BIND_IP");
+    },
+  );
+
+  it.each(["", "wg 0", "../wg0", "wg0;rm"])(
+    "WireGuard 接口名拒绝非法值 %s",
+    (interfaceName) => {
+      const result = runValidator(
+        validatorEnv({ NAS_WG_INTERFACE: interfaceName }),
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("NAS_WG_INTERFACE");
     },
   );
 
@@ -667,6 +684,7 @@ describe("NAS 部署契约", () => {
     expect(caddy).toContain("{$LAWLINK_DOMAIN}");
     expect(caddy).not.toContain("lawlink.hlhlawyer.cn");
     expect(caddy).toContain("reverse_proxy app:3000");
+    expect(activeConfig).toContain('X-LawLink-Node "nas"');
     expect(
       activeDirectives.some((line) =>
         /^(?:cache|cache_control)(?:\s|$)/i.test(line),
@@ -685,9 +703,10 @@ describe("NAS 部署契约", () => {
     );
     expect(envExample).toContain("SEED_ADMIN_PASSWORD=REPLACE_");
     expect(envExample).toContain("NAS_WG_IP=10.88.0.2");
-    expect(envExample).toContain(
-      "NAS_LAN_BIND_IP=REPLACE_WITH_NAS_PRIVATE_LAN_IP",
-    );
+    expect(envExample).toContain("NAS_LAN_BIND_IP=192.168.1.10");
+    expect(envExample).toContain("NAS_WG_INTERFACE=wg0");
+    expect(envExample).toContain("replace with the NAS actual private LAN IP");
+    expect(envExample).not.toContain("REPLACE_WITH_NAS_PRIVATE_LAN_IP");
     expect(envExample).not.toMatch(
       /NAS_(?:WG_IP|LAN_BIND_IP)=0\.0\.0\.0/,
     );

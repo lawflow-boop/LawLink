@@ -32,6 +32,7 @@ services:
       SEED_ADMIN_PASSWORD: "${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD is required}"
       SEED_ADMIN_NAME: "${SEED_ADMIN_NAME:?SEED_ADMIN_NAME is required}"
       NAS_WG_IP: "${NAS_WG_IP:?NAS_WG_IP is required}"
+      NAS_WG_INTERFACE: "${NAS_WG_INTERFACE:?NAS_WG_INTERFACE is required}"
       NAS_LAN_BIND_IP: "${NAS_LAN_BIND_IP:?NAS_LAN_BIND_IP is required}"
     volumes:
       - ./scripts/validate-nas-env.mjs:/app/deploy/validate-nas-env.mjs:ro
