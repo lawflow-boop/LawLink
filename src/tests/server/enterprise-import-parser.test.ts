@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { deflateRawSync } from "node:zlib";
 import ExcelJS from "exceljs";
+import PizZip from "pizzip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AIQICHA_COLUMN_COUNT,
@@ -80,17 +81,14 @@ const COLUMN = {
 const FAKE_USCC = "91310101MA1FL00001";
 const SECOND_FAKE_USCC = "91310101MA1FL00002";
 const tempDirectories: string[] = [];
-const nodeRequire = createRequire(import.meta.url);
 
-interface TestZipArchive {
-  file(name: string, content: string | Buffer): void;
-  generate(options: {
-    type: "nodebuffer";
-    compression: "DEFLATE";
-  }): Buffer;
+interface RawZipEntry {
+  name: string;
+  data?: Buffer;
+  directory?: boolean;
+  centralCompressedSize?: number;
+  centralUncompressedSize?: number;
 }
-
-const PizZip = nodeRequire("pizzip") as new () => TestZipArchive;
 
 function makeRow(values: Partial<Record<number, unknown>> = {}): unknown[] {
   return Array.from({ length: AIQICHA_COLUMN_COUNT }, (_, index) =>
@@ -126,6 +124,90 @@ function zipBuffer(files: Record<string, string | Buffer>): Buffer {
     zip.file(name, content);
   }
   return zip.generate({ type: "nodebuffer", compression: "DEFLATE" });
+}
+
+function zipEntriesFromBuffer(buffer: Buffer): RawZipEntry[] {
+  const zip = new PizZip(buffer);
+  return Object.entries(zip.files).map(([name, entry]) => ({
+    name,
+    directory: entry.dir,
+    data: entry.dir ? Buffer.alloc(0) : Buffer.from(entry.asNodeBuffer()),
+  }));
+}
+
+function rawZipBuffer(entries: readonly RawZipEntry[]): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let localOffset = 0;
+
+  for (const entry of entries) {
+    const fileName = Buffer.from(entry.name, "utf8");
+    const data = entry.data ?? Buffer.alloc(0);
+    const isDirectory = entry.directory ?? entry.name.endsWith("/");
+    const method = isDirectory ? 0 : 8;
+    const compressed = isDirectory ? data : deflateRawSync(data);
+    const centralCompressedSize =
+      entry.centralCompressedSize ?? compressed.length;
+    const centralUncompressedSize =
+      entry.centralUncompressedSize ?? data.length;
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(fileName.length, 26);
+    local.writeUInt16LE(0, 28);
+    localParts.push(local, fileName, compressed);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(0, 16);
+    central.writeUInt32LE(centralCompressedSize, 20);
+    central.writeUInt32LE(centralUncompressedSize, 24);
+    central.writeUInt16LE(fileName.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(isDirectory ? 0x10 : 0, 38);
+    central.writeUInt32LE(localOffset, 42);
+    centralParts.push(central, fileName);
+
+    localOffset += local.length + fileName.length + compressed.length;
+  }
+
+  const centralDirectory = Buffer.concat(centralParts);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralDirectory.length, 12);
+  end.writeUInt32LE(localOffset, 16);
+  end.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDirectory, end]);
+}
+
+function mutateZipEntry(
+  buffer: Buffer,
+  entryName: string,
+  mutate: (content: string) => string,
+): Buffer {
+  const entries = zipEntriesFromBuffer(buffer);
+  const entry = entries.find((item) => item.name === entryName);
+  if (!entry) throw new Error(`synthetic zip entry missing: ${entryName}`);
+  entry.data = Buffer.from(mutate(entry.data?.toString("utf8") ?? ""), "utf8");
+  return rawZipBuffer(entries);
 }
 
 function validRow(overrides: Partial<Record<number, unknown>> = {}): unknown[] {
@@ -802,5 +884,337 @@ describe("parseAiqichaWorkbook", () => {
     expect(caught).toBeInstanceOf(AiqichaImportError);
     expect(caught).toMatchObject({ code: "INVALID_HEADER" });
     expect(String(caught)).not.toContain("私密错误表头");
+  });
+
+  it("不信任 central directory 声明大小，按实际解压输出立即拒绝", async () => {
+    const workspaceRoot = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-bomb-cleanup-"),
+    );
+    tempDirectories.push(workspaceRoot);
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const entries = zipEntriesFromBuffer(base);
+    entries.push({
+      name: "xl/media/synthetic-forged.bin",
+      data: Buffer.alloc(2 * 1024 * 1024, 0x41),
+      centralUncompressedSize: 16,
+    });
+
+    await expect(
+      parseAiqichaWorkbook(rawZipBuffer(entries), {
+        limits: {
+          maxEntryUncompressedBytes: 64 * 1024,
+          maxTotalUncompressedBytes: 4 * 1024 * 1024,
+          maxCompressionRatio: 1_000_000_000,
+        },
+        tempDirectory: workspaceRoot,
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
+  });
+
+  it("高压缩载荷即使中央目录尺寸真实也在实际输出超限时拒绝", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const entries = zipEntriesFromBuffer(base);
+    entries.push({
+      name: "xl/media/synthetic-repetitive.bin",
+      data: Buffer.alloc(2 * 1024 * 1024, 0x42),
+    });
+
+    await expect(
+      parseAiqichaWorkbook(rawZipBuffer(entries), {
+        limits: {
+          maxEntryUncompressedBytes: 64 * 1024,
+          maxTotalUncompressedBytes: 4 * 1024 * 1024,
+          maxCompressionRatio: 1_000_000_000,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+  });
+
+  it("拒绝重复 ZIP entry 名称", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const entries = zipEntriesFromBuffer(base);
+    const duplicate = entries.find(
+      (entry) => entry.name === "docProps/core.xml",
+    );
+    expect(duplicate).toBeDefined();
+    entries.push({ ...duplicate! });
+
+    await expect(
+      parseAiqichaWorkbook(rawZipBuffer(entries)),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
+  it("entry 数量限制包含目录条目", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const entries = zipEntriesFromBuffer(base);
+    for (let index = 0; index < 20; index += 1) {
+      entries.push({
+        name: `synthetic-directory-${index}/`,
+        directory: true,
+      });
+    }
+
+    await expect(
+      parseAiqichaWorkbook(rawZipBuffer(entries), {
+        limits: { maxEntries: entries.length - 5 },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+  });
+
+  it("拒绝 ZIP 路径穿越条目，即使不会按名称落盘", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const entries = zipEntriesFromBuffer(base);
+    entries.push({
+      name: "../outside-synthetic.xml",
+      data: Buffer.from("<outside/>", "utf8"),
+    });
+
+    await expect(
+      parseAiqichaWorkbook(rawZipBuffer(entries)),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
+  it("通过 workbook.xml.rels 解析真实工作表关系并拒绝错配", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const mismatched = mutateZipEntry(
+      base,
+      "xl/_rels/workbook.xml.rels",
+      (xml) =>
+        xml.replace(
+          /Target="worksheets\/sheet1\.xml"/,
+          'Target="worksheets/missing-synthetic.xml"',
+        ),
+    );
+
+    await expect(
+      parseAiqichaWorkbook(mismatched),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
+  it("要求第一张工作表名称固定为“公司查询导出数据”", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const renamed = mutateZipEntry(base, "xl/workbook.xml", (xml) =>
+      xml.replace(
+        'name="公司查询导出数据"',
+        'name="错误合成工作表名称"',
+      ),
+    );
+
+    await expect(
+      parseAiqichaWorkbook(renamed),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
+  it("校验目标工作表的 OOXML content type", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const wrongContentType = mutateZipEntry(
+      base,
+      "[Content_Types].xml",
+      (xml) =>
+        xml.replace(
+          /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.worksheet\+xml/g,
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml",
+        ),
+    );
+
+    await expect(
+      parseAiqichaWorkbook(wrongContentType),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
+  it("每行错误数量独立限流，额外列每行仅保留一个错误并统计总数", async () => {
+    const invalidRow = validRow({
+      [COLUMN.registeredCapital]: "面议",
+      [COLUMN.establishedAt]: "2026-13-50",
+      [COLUMN.email]: "非法邮箱",
+      [COLUMN.insuredCount]: "未知",
+    });
+    invalidRow.length = 32;
+    for (let column = 27; column < 32; column += 1) {
+      invalidRow[column] = `synthetic-extra-${column}`;
+    }
+    const buffer = await workbookBuffer({ rows: [invalidRow] });
+
+    const limited = await parseAiqichaWorkbook(buffer, {
+      limits: { maxErrorsPerRow: 2 },
+    });
+    expect(limited.errors.filter((error) => error.row === 4)).toHaveLength(2);
+
+    const withExtras = await parseAiqichaWorkbook(buffer);
+    expect(
+      withExtras.errors.filter(
+        (error) =>
+          error.row === 4 && error.reason === "UNEXPECTED_COLUMN_DATA",
+      ),
+    ).toHaveLength(1);
+    expect(withExtras.unexpectedColumnErrorCount).toBe(5);
+  });
+
+  it("达到全局 maxErrors 后立即终止，避免错误放大", async () => {
+    const buffer = await workbookBuffer({
+      rows: [
+        validRow({
+          [COLUMN.name]: "错误限流甲测试有限公司",
+          [COLUMN.uscc]: "91310101MA1FL00071",
+          [COLUMN.establishedAt]: "2026-13-50",
+          [COLUMN.email]: "非法邮箱甲",
+        }),
+        validRow({
+          [COLUMN.name]: "错误限流乙测试有限公司",
+          [COLUMN.uscc]: "91310101MA1FL00072",
+          [COLUMN.establishedAt]: "2026-13-50",
+          [COLUMN.email]: "非法邮箱乙",
+        }),
+      ],
+    });
+
+    await expect(
+      parseAiqichaWorkbook(buffer, { limits: { maxErrors: 2 } }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+  });
+
+  it("工作目录在批读取期间可见安全输入/解压/重封装文件，并在成功后清理", async () => {
+    const workspaceRoot = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-observable-"),
+    );
+    const fixtureRoot = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-large-input-"),
+    );
+    tempDirectories.push(workspaceRoot);
+    tempDirectories.push(fixtureRoot);
+    const rows = Array.from({ length: 1_200 }, (_, index) =>
+      validRow({
+        [COLUMN.name]: `流式观察${index}测试有限公司`,
+        [COLUMN.uscc]: `91310101MA1FL${String(index).padStart(5, "0")}`,
+        [COLUMN.businessScope]: `${index}-${"合成经营".repeat(80)}`,
+      }),
+    );
+    const buffer = await workbookBuffer({ rows });
+    const inputPath = path.join(fixtureRoot, "large-synthetic.xlsx");
+    await writeFile(inputPath, buffer);
+    const iterator = parseAiqichaWorkbookBatches(inputPath, {
+      batchSize: 300,
+      tempDirectory: workspaceRoot,
+    });
+
+    try {
+      const first = await iterator.next();
+      expect(first.done).toBe(false);
+
+      const rootEntries = await readdir(workspaceRoot, {
+        withFileTypes: true,
+      });
+      expect(rootEntries).toHaveLength(1);
+      expect(rootEntries[0].isDirectory()).toBe(true);
+      const workspacePath = path.join(workspaceRoot, rootEntries[0].name);
+      const workspaceEntries = await readdir(workspacePath, {
+        recursive: true,
+      });
+      expect(workspaceEntries).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("input.xlsx"),
+          expect.stringContaining("safe.xlsx"),
+          expect.stringContaining("extracted"),
+        ]),
+      );
+      expect(
+        (await stat(path.join(workspacePath, "safe.xlsx"))).size,
+      ).toBeGreaterThan(0);
+
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) break;
+      }
+    } finally {
+      await iterator.return(undefined);
+    }
+
+    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
+  });
+
+  it("失败路径同样清理临时工作目录", async () => {
+    const workspaceRoot = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-cleanup-"),
+    );
+    tempDirectories.push(workspaceRoot);
+    const shiftedHeader = await workbookBuffer({
+      preludeRows: [
+        ["企业查询导出数据"],
+        ["导出说明"],
+        [null],
+      ],
+      rows: [validRow()],
+    });
+
+    await expect(
+      parseAiqichaWorkbook(shiftedHeader, {
+        tempDirectory: workspaceRoot,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_HEADER" });
+    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
+  });
+
+  it("有界复制在 limit+1 时停止并销毁持续增长的输入流", async () => {
+    const parserModule = await import("@/server/enterprise/parser");
+    const copyBoundedStreamToTemp = (
+      parserModule as typeof parserModule & {
+        copyBoundedStreamToTemp?: (
+          source: Readable,
+          destinationPath: string,
+          maxBytes: number,
+        ) => Promise<number>;
+      }
+    ).copyBoundedStreamToTemp;
+    expect(copyBoundedStreamToTemp).toBeTypeOf("function");
+    if (!copyBoundedStreamToTemp) return;
+
+    const directory = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-growth-"),
+    );
+    tempDirectories.push(directory);
+    const destinationPath = path.join(directory, "bounded-copy.bin");
+    let generatedBytes = 0;
+    const growingInput = new Readable({
+      read() {
+        if (generatedBytes >= 512 * 1024) {
+          this.push(null);
+          return;
+        }
+        generatedBytes += 8 * 1024;
+        this.push(Buffer.alloc(8 * 1024, 0x43));
+      },
+    });
+
+    await expect(
+      copyBoundedStreamToTemp(growingInput, destinationPath, 32 * 1024),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+    expect(growingInput.destroyed).toBe(true);
+    expect((await stat(destinationPath)).size).toBeLessThanOrEqual(32 * 1024);
+  });
+
+  it("路径输入使用有界流复制，超限后不继续读取并清理工作目录", async () => {
+    const workspaceRoot = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-path-limit-"),
+    );
+    const fixtureRoot = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-path-source-"),
+    );
+    tempDirectories.push(workspaceRoot);
+    tempDirectories.push(fixtureRoot);
+    const validBuffer = await workbookBuffer({ rows: [validRow()] });
+    const inputPath = path.join(fixtureRoot, "oversized-synthetic.xlsx");
+    await writeFile(
+      inputPath,
+      Buffer.concat([validBuffer, Buffer.alloc(64 * 1024, 0x44)]),
+    );
+
+    await expect(
+      parseAiqichaWorkbook(inputPath, {
+        tempDirectory: workspaceRoot,
+        limits: { maxCompressedBytes: validBuffer.length + 1024 },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
   });
 });

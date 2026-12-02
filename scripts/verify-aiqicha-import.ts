@@ -40,6 +40,9 @@ async function main(): Promise<void> {
   console.log(`rows=${result.totalRows}`);
   console.log(`headers=${AIQICHA_COLUMN_COUNT}`);
   console.log(`failed_rows=${result.failedRows}`);
+  console.log(
+    `unexpected_column_errors=${result.unexpectedColumnErrorCount}`,
+  );
   console.log(`valid_uscc=${result.validUsccRows}`);
   console.log(`invalid_uscc=${result.invalidUsccRows}`);
   console.log(`duplicate_uscc=${result.duplicateUsccRows.length}`);
