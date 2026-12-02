@@ -8,7 +8,7 @@ export const PERMISSIONS = [
   { key: "matters.write", label: "办理案件与收案", group: "案件", scopes: ["OWN"] },
   { key: "clients.read", label: "查看客户", group: "客户", scopes: ["OWN", "ALL"] },
   { key: "clients.write", label: "维护客户", group: "客户", scopes: ["OWN", "ALL"] },
-  { key: "enterprise.import", label: "导入企业档案", group: "客户", scopes: ["ALL"] },
+  { key: "enterprise.import", label: "导入企业档案", group: "企业档案", scopes: ["ALL"] },
   { key: "documents.read", label: "查看材料目录", group: "材料", scopes: ["OWN"] },
   { key: "documents.write", label: "上传及维护材料", group: "材料", scopes: ["OWN"] },
   { key: "documents.download", label: "下载及预览材料", group: "材料", scopes: ["OWN"] },

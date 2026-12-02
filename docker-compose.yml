@@ -31,10 +31,12 @@ services:
       NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
       STORAGE_ENCRYPTION_KEY: ${STORAGE_ENCRYPTION_KEY}
       APP_STORAGE_DIR: /app/storage
+      APP_IMPORT_DIR: /app/imports
     ports:
       - "3000:3000"
     volumes:
       - app_storage:/app/storage
+      - app_imports:/app/imports
       # 每日 02:30 自动备份的输出目录。命名卷默认在 Docker 管理区，
       # 生产部署应改为绑定宿主机/异地路径（见 README「备份」），避免备份与数据同生共死。
       - backups:/app/backups
@@ -56,4 +58,5 @@ services:
 volumes:
   postgres_data:
   app_storage:
+  app_imports:
   backups:

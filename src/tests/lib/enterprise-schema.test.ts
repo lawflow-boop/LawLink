@@ -22,6 +22,10 @@ const migrationPaths = {
     process.cwd(),
     "prisma/migrations/20261202151000_client_enterprise_archive_link/migration.sql",
   ),
+  recovery: path.join(
+    process.cwd(),
+    "prisma/migrations/20261203120000_enterprise_import_recovery/migration.sql",
+  ),
 };
 
 const readOptional = async (filePath: string) => {
@@ -36,11 +40,12 @@ const readOptional = async (filePath: string) => {
 };
 
 const migrations = async () => {
-  const [core, client] = await Promise.all([
+  const [core, client, recovery] = await Promise.all([
     readOptional(migrationPaths.core),
     readOptional(migrationPaths.client),
+    readOptional(migrationPaths.recovery),
   ]);
-  return { core, client, sql: `${core}\n${client}` };
+  return { core, client, recovery, sql: `${core}\n${client}\n${recovery}` };
 };
 
 const tableDdl = (sql: string, tableName: string) => {
@@ -63,7 +68,37 @@ describe("企业档案 Prisma 契约", () => {
         "EnterpriseFormerName",
         "EnterpriseIdentifier",
         "EnterpriseImportBatch",
+        "EnterpriseImportRowResult",
       ]),
+    );
+  });
+
+  it("导入批次支持租约恢复和逐行结果", async () => {
+    const { recovery } = await migrations();
+    expect(field("EnterpriseImportBatch", "processingToken")).toMatchObject({
+      isRequired: false,
+      type: "String",
+    });
+    expect(field("EnterpriseImportBatch", "leaseUntil")).toMatchObject({
+      isRequired: false,
+      type: "DateTime",
+    });
+    expect(field("EnterpriseImportBatch", "attempt")).toMatchObject({
+      isRequired: true,
+      hasDefaultValue: true,
+    });
+    expect(field("EnterpriseImportRowResult", "batch")).toMatchObject({
+      relationFromFields: ["batchId"],
+      relationOnDelete: "Cascade",
+    });
+    expect(recovery).toContain(
+      'CREATE UNIQUE INDEX "EnterpriseImportRowResult_batchId_rowNumber_key"',
+    );
+    expect(recovery).toContain(
+      'CONSTRAINT "EnterpriseImportRowResult_rowHash_format"',
+    );
+    expect(recovery).toContain(
+      'CONSTRAINT "EnterpriseImportRowResult_rowNumber_positive"',
     );
   });
 
@@ -226,8 +261,8 @@ describe("企业档案 Prisma 契约", () => {
   });
 
   it("迁移使用 session 级 lock_timeout，不依赖隐式事务", async () => {
-    const { core, client } = await migrations();
-    for (const migration of [core, client]) {
+    const { core, client, recovery } = await migrations();
+    for (const migration of [core, client, recovery]) {
       expect(migration).toContain("SET lock_timeout = '5s';");
       expect(migration).not.toContain("SET LOCAL lock_timeout");
       expect(migration).not.toMatch(/^\s*BEGIN;/m);
@@ -236,12 +271,14 @@ describe("企业档案 Prisma 契约", () => {
     expect(core).toContain("不得假定整文件原子回滚");
   });
 
-  it("两份迁移末尾 RESET lock_timeout", async () => {
-    const { core, client } = await migrations();
+  it("三份迁移末尾 RESET lock_timeout", async () => {
+    const { core, client, recovery } = await migrations();
     expect(core.trimEnd()).toMatch(/RESET lock_timeout;$/);
     expect(client.trimEnd()).toMatch(/RESET lock_timeout;$/);
+    expect(recovery.trimEnd()).toMatch(/RESET lock_timeout;$/);
     expect(core).toContain("成功路径绝不泄漏");
     expect(client).toContain("成功路径绝不泄漏");
+    expect(recovery).toContain("成功路径恢复");
   });
 
   it("pg_trgm 扩展位于核心迁移所有对象之前", async () => {

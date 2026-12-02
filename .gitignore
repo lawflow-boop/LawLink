@@ -8,6 +8,7 @@ node_modules
 !.env.example
 storage/*
 !storage/.gitkeep
+imports/
 coverage
 dist
 *.log

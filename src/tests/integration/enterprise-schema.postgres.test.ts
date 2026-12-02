@@ -13,6 +13,7 @@ const testDatabaseUrl =
 const migrationNames = [
   "20261202150000_enterprise_archive",
   "20261202151000_client_enterprise_archive_link",
+  "20261203120000_enterprise_import_recovery",
 ] as const;
 
 let prisma: PrismaClient;
@@ -178,7 +179,8 @@ describe.skipIf(postgresConfig.mode !== "run")(
         WHERE "table_schema" = current_schema()
           AND (
             ("table_name" = 'EnterpriseArchive' AND "column_name" IN ('establishedAt', 'approvedAt'))
-            OR ("table_name" = 'EnterpriseImportBatch' AND "column_name" = 'errorSummary')
+            OR ("table_name" = 'EnterpriseImportBatch' AND "column_name" IN ('errorSummary', 'processingToken', 'leaseUntil', 'attempt'))
+            OR ("table_name" = 'EnterpriseImportRowResult' AND "column_name" IN ('batchId', 'rowNumber', 'rowHash', 'status', 'enterpriseId', 'errorCode', 'processedAt'))
             OR ("table_name" = 'EnterpriseEmail' AND "column_name" = 'last4')
           )
       `;
@@ -200,6 +202,31 @@ describe.skipIf(postgresConfig.mode !== "run")(
             data_type: "jsonb",
           }),
           expect.objectContaining({
+            table_name: "EnterpriseImportBatch",
+            column_name: "processingToken",
+            data_type: "text",
+          }),
+          expect.objectContaining({
+            table_name: "EnterpriseImportBatch",
+            column_name: "leaseUntil",
+            data_type: "timestamp without time zone",
+          }),
+          expect.objectContaining({
+            table_name: "EnterpriseImportBatch",
+            column_name: "attempt",
+            data_type: "integer",
+          }),
+          expect.objectContaining({
+            table_name: "EnterpriseImportRowResult",
+            column_name: "rowHash",
+            data_type: "text",
+          }),
+          expect.objectContaining({
+            table_name: "EnterpriseImportRowResult",
+            column_name: "status",
+            data_type: "USER-DEFINED",
+          }),
+          expect.objectContaining({
             table_name: "EnterpriseEmail",
             column_name: "last4",
             data_type: "text",
@@ -217,7 +244,8 @@ describe.skipIf(postgresConfig.mode !== "run")(
             'EnterpriseArchive',
             'EnterprisePhone',
             'EnterpriseEmail',
-            'EnterpriseFormerName'
+            'EnterpriseFormerName',
+            'EnterpriseImportRowResult'
           )
       `;
       const indexMap = new Map(
@@ -239,6 +267,14 @@ describe.skipIf(postgresConfig.mode !== "run")(
         expect(indexMap.get(indexName)).toMatch(/WHERE/i);
         expect(indexMap.get(indexName)).toContain("PRIMARY");
       }
+      expect(
+        indexMap.get(
+          "EnterpriseImportRowResult_batchId_rowNumber_key",
+        ),
+      ).toMatch(/UNIQUE INDEX/i);
+      expect(
+        indexMap.get("EnterpriseImportBatch_status_leaseUntil_idx"),
+      ).toContain("leaseUntil");
 
       const constraints = await prisma.$queryRaw<
         Array<{ conname: string; definition: string }>
@@ -263,6 +299,8 @@ describe.skipIf(postgresConfig.mode !== "run")(
         "EnterprisePhone_last4_format",
         "EnterpriseEmail_blindIndex_format",
         "EnterpriseEmail_last4_format",
+        "EnterpriseImportRowResult_rowHash_format",
+        "EnterpriseImportRowResult_rowNumber_positive",
       ]) {
         expect(constraintMap.has(constraintName)).toBe(true);
       }
@@ -272,6 +310,9 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(
         constraintMap.get("EnterprisePhone_enterpriseId_fkey"),
       ).toContain("ON DELETE RESTRICT");
+      expect(
+        constraintMap.get("EnterpriseImportRowResult_batchId_fkey"),
+      ).toContain("ON DELETE CASCADE");
       expect(
         constraintMap.get("Client_enterpriseArchiveId_fkey"),
       ).toContain("ON DELETE SET NULL");

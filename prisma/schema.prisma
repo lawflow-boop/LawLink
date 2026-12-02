@@ -435,6 +435,13 @@ enum EnterpriseImportStatus {
   FAILED
 }
 
+enum EnterpriseImportRowStatus {
+  INSERTED
+  UPDATED
+  SKIPPED
+  FAILED
+}
+
 // ============================================================
 // 用户与权限
 // ============================================================
@@ -831,13 +838,33 @@ model EnterpriseImportBatch {
   errorSummary  Json?
   startedAt     DateTime?
   completedAt   DateTime?
+  processingToken String?
+  leaseUntil      DateTime?
+  attempt         Int      @default(0)
   sourceArchives EnterpriseArchive[] @relation("EnterpriseArchiveSourceBatch")
   formerNames    EnterpriseFormerName[] @relation("EnterpriseFormerNameSourceBatch")
   identifiers    EnterpriseIdentifier[] @relation("EnterpriseIdentifierSourceBatch")
+  rowResults     EnterpriseImportRowResult[]
   createdAt     DateTime               @default(now())
   updatedAt     DateTime               @updatedAt
 
   @@index([status, createdAt])
+  @@index([status, leaseUntil])
+}
+
+model EnterpriseImportRowResult {
+  id           String                    @id @default(cuid())
+  batchId      String
+  batch        EnterpriseImportBatch     @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  rowNumber    Int
+  rowHash      String
+  status       EnterpriseImportRowStatus
+  enterpriseId String?
+  errorCode    String?
+  processedAt  DateTime                  @default(now())
+
+  @@unique([batchId, rowNumber])
+  @@index([batchId, status])
 }
 
 // ============================================================

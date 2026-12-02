@@ -1262,6 +1262,21 @@ APP_IMPORT_DIR=/app/imports
 
 Do not hold one transaction over the full 9,000+ row file.
 
+**Recovery hardening（2026-12-03）**
+
+- 批次保存 `processingToken`、`leaseUntil`、`attempt`。条件抢占覆盖
+  `PREVIEW`、`FAILED` 和租约已过期的 `RUNNING`；每个 500 行事务前后续租。
+- 新增 `EnterpriseImportRowResult`，以 `(batchId, rowNumber)` 唯一记录行哈希、
+  最终状态、企业 ID、错误代码和处理时间。重试跳过已完成行，批次计数始终由
+  行结果表汇总，不在重试时清零。
+- preview/apply 均先复制到 `enterprise-aiqicha/.work/<random>/source.xlsx`
+  私有快照，受限字节数边复制边计算哈希，并从该快照解析；apply 不再重新打开
+  可被替换的原路径。
+- 相同哈希命中已有批次时复核源文件；缺失或损坏时用本次私有快照安全重建。
+  preview 解析失败不发布最终源文件，所有临时快照在任意异常路径清理。
+- 标准 `docker-compose.yml`、NAS Compose、Dockerfile 与忽略文件统一接入
+  `APP_IMPORT_DIR=/app/imports`；`imports/` 不进入 Git 或 Docker build context。
+
 **Step 4: Run tests and commit**
 
 ```powershell
@@ -1458,10 +1473,12 @@ describe("企业档案权限", () => {
 
 **Step 2: Add permissions**
 
+`enterprise.import` 已由 Task8 在权限目录中注册；Task10 只新增其余企业档案权限，
+不得重复注册同一 key。
+
 ```ts
 { key: "enterprise.read", label: "查看企业档案", group: "企业档案", scopes: ["ALL"] },
 { key: "enterprise.write", label: "维护企业档案", group: "企业档案", scopes: ["ALL"] },
-{ key: "enterprise.import", label: "批量导入企业档案", group: "企业档案", scopes: ["ALL"] },
 { key: "enterprise.export", label: "导出企业档案", group: "企业档案", scopes: ["ALL"] },
 { key: "enterprise.sensitive.reveal", label: "查看完整企业联系方式", group: "企业档案", scopes: ["OWN", "ALL"] },
 ```

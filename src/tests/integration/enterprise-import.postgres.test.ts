@@ -1,6 +1,13 @@
 // @vitest-environment node
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdtemp, rm } from "node:fs/promises";
+import {
+  appendFile,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
@@ -20,8 +27,10 @@ import {
 } from "@/lib/enterprise/contact-crypto";
 import {
   applyEnterpriseImport,
+  enterpriseImportRowHash,
   previewEnterpriseImport,
 } from "@/server/enterprise/importer";
+import { parseAiqichaWorkbook } from "@/server/enterprise/parser";
 import { resolveEnterpriseSchemaPostgresConfig } from "@/tests/integration/enterprise-schema-postgres-config";
 
 const XLSX_MIME =
@@ -80,11 +89,11 @@ const COLUMN = {
 type SyntheticRow = {
   name: string;
   uscc: string;
-  phone?: string;
-  email?: string;
-  taxpayerId?: string;
-  registrationNumber?: string;
-  organizationCode?: string;
+  phone?: string | null;
+  email?: string | null;
+  taxpayerId?: string | null;
+  registrationNumber?: string | null;
+  organizationCode?: string | null;
   formerNames?: string;
   establishedAt?: string;
 };
@@ -100,14 +109,21 @@ function workbookRow(input: SyntheticRow): unknown[] {
   row[COLUMN.name] = input.name;
   row[COLUMN.status] = "在业";
   row[COLUMN.establishedAt] = input.establishedAt ?? "2020-01-02";
-  row[COLUMN.phone] = input.phone ?? "13800000000";
-  row[COLUMN.email] = input.email ?? "contact@example.test";
+  row[COLUMN.phone] =
+    input.phone === undefined ? "13800000000" : input.phone;
+  row[COLUMN.email] =
+    input.email === undefined ? "contact@example.test" : input.email;
   row[COLUMN.uscc] = input.uscc;
-  row[COLUMN.taxpayerId] = input.taxpayerId ?? input.uscc;
+  row[COLUMN.taxpayerId] =
+    input.taxpayerId === undefined ? input.uscc : input.taxpayerId;
   row[COLUMN.registrationNumber] =
-    input.registrationNumber ?? `REG${input.uscc.slice(-8)}`;
+    input.registrationNumber === undefined
+      ? `REG${input.uscc.slice(-8)}`
+      : input.registrationNumber;
   row[COLUMN.organizationCode] =
-    input.organizationCode ?? input.uscc.slice(-9);
+    input.organizationCode === undefined
+      ? input.uscc.slice(-9)
+      : input.organizationCode;
   row[COLUMN.formerNames] = input.formerNames ?? null;
   row[COLUMN.address] = "合成测试地址";
   return row;
@@ -121,6 +137,20 @@ async function workbookBuffer(rows: readonly SyntheticRow[]): Promise<Buffer> {
   sheet.addRow([...HEADERS]);
   for (const row of rows) sheet.addRow(workbookRow(row));
   return Buffer.from(await workbook.xlsx.writeBuffer());
+}
+
+function boundaryRows(count: number): SyntheticRow[] {
+  return Array.from({ length: count }, (_, index) => {
+    const serial = String(index + 1).padStart(7, "0");
+    return {
+      name: `边界分页企业${serial}有限公司`,
+      uscc: `91310101MA1${serial}`,
+      phone: null,
+      email: null,
+      registrationNumber: null,
+      organizationCode: null,
+    };
+  });
 }
 
 async function createImportRoot(): Promise<string> {
@@ -247,7 +277,7 @@ afterEach(async () => {
       rm(directory, { recursive: true, force: true }),
     ),
   );
-});
+}, 60_000);
 
 afterAll(async () => {
   await prisma?.$disconnect();
@@ -323,6 +353,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
       });
       expect(firstApply).toMatchObject({
         status: "COMPLETED",
+        infrastructureFailure: false,
         totalRows: 3,
         insertedRows: 2,
         updatedRows: 1,
@@ -373,10 +404,37 @@ describe.skipIf(postgresConfig.mode !== "run")(
           "人工企业旧名称有限公司",
         ]),
       );
-      expect(manualArchive.identifiers.length).toBeGreaterThanOrEqual(3);
+      expect(manualArchive.identifiers).toHaveLength(2);
+      expect(
+        manualArchive.identifiers.map((identifier) => identifier.type),
+      ).toEqual(
+        expect.arrayContaining([
+          "REGISTRATION_NUMBER",
+          "ORGANIZATION_CODE",
+        ]),
+      );
+      expect(
+        manualArchive.identifiers.some(
+          (identifier) => identifier.type === "TAXPAYER_ID",
+        ),
+      ).toBe(false);
       expect(
         JSON.stringify(manualArchive.identifiers),
       ).not.toContain("91310101MA1MPT0001");
+      const rowResults =
+        await prisma.enterpriseImportRowResult.findMany({
+          where: { batchId: preview.batchId },
+          orderBy: { rowNumber: "asc" },
+        });
+      expect(rowResults).toHaveLength(3);
+      expect(rowResults.map((row) => row.status)).toEqual([
+        "UPDATED",
+        "INSERTED",
+        "INSERTED",
+      ]);
+      expect(rowResults.every((row) => /^[0-9a-f]{64}$/.test(row.rowHash))).toBe(
+        true,
+      );
 
       const duplicatePreview = await previewEnterpriseImport({
         bytes: firstBytes,
@@ -495,6 +553,174 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).toBeUndefined();
     }, 30_000);
 
+    it("相同文件哈希命中后自愈缺失或损坏的私有源文件", async () => {
+      const importedById = await createImporter();
+      const importRoot = await createImportRoot();
+      const bytes = await workbookBuffer([
+        {
+          name: "自愈测试有限公司",
+            uscc: "91310101MA1HELP001",
+        },
+      ]);
+      const preview = await previewEnterpriseImport({
+        bytes,
+        fileName: "企业查询数据导出-自愈.xlsx",
+        mimeType: XLSX_MIME,
+        importedById,
+        importRoot,
+        tempDirectory: importRoot,
+      });
+      createdBatchIds.push(preview.batchId);
+      const batch = await prisma.enterpriseImportBatch.findUniqueOrThrow({
+        where: { id: preview.batchId },
+        select: { storagePath: true },
+      });
+      const storedPath = path.join(importRoot, batch.storagePath);
+
+      await rm(storedPath);
+      const missingRepair = await previewEnterpriseImport({
+        bytes,
+        fileName: "重复上传-缺失修复.xlsx",
+        mimeType: XLSX_MIME,
+        importedById,
+        importRoot,
+        tempDirectory: importRoot,
+      });
+      expect(missingRepair).toMatchObject({
+        batchId: preview.batchId,
+        reused: true,
+      });
+      expect(sha256(await readFile(storedPath))).toBe(sha256(bytes));
+
+      await appendFile(storedPath, Buffer.from([0]));
+      const corruptRepair = await previewEnterpriseImport({
+        bytes,
+        fileName: "重复上传-损坏修复.xlsx",
+        mimeType: XLSX_MIME,
+        importedById,
+        importRoot,
+        tempDirectory: importRoot,
+      });
+      expect(corruptRepair).toMatchObject({
+        batchId: preview.batchId,
+        reused: true,
+      });
+      expect(sha256(await readFile(storedPath))).toBe(sha256(bytes));
+      expect(
+        await prisma.enterpriseImportBatch.count({
+          where: { fileSha256: sha256(bytes) },
+        }),
+      ).toBe(1);
+      if (process.platform !== "win32") {
+        expect((await stat(storedPath)).mode & 0o777).toBe(0o600);
+        expect((await stat(path.dirname(storedPath))).mode & 0o777).toBe(
+          0o700,
+        );
+        expect(
+          (await stat(path.dirname(path.dirname(storedPath)))).mode & 0o777,
+        ).toBe(0o700);
+        expect(
+          (
+            await stat(
+              path.join(importRoot, "enterprise-aiqicha", ".work"),
+            )
+          ).mode & 0o777,
+        ).toBe(0o700);
+      }
+    }, 30_000);
+
+    it("RUNNING 租约过期后可接管，并跳过已完成行结果", async () => {
+      const importedById = await createImporter();
+      const importRoot = await createImportRoot();
+      const bytes = await workbookBuffer([
+        {
+          name: "恢复甲有限公司",
+          uscc: "91310101MA1LEC0001",
+          establishedAt: "2026-99-99",
+        },
+        {
+          name: "恢复乙有限公司",
+          uscc: "91310101MA1LEC0002",
+        },
+      ]);
+      const parsed = await parseAiqichaWorkbook(bytes, {
+        tempDirectory: importRoot,
+      });
+      const preview = await previewEnterpriseImport({
+        bytes,
+        fileName: "企业查询数据导出-租约恢复.xlsx",
+        mimeType: XLSX_MIME,
+        importedById,
+        importRoot,
+        tempDirectory: importRoot,
+      });
+      createdBatchIds.push(preview.batchId);
+      await prisma.enterpriseImportRowResult.create({
+        data: {
+          batchId: preview.batchId,
+          rowNumber: parsed.rows[0].sourceRow,
+          rowHash: enterpriseImportRowHash(parsed.rows[0]),
+          status: "FAILED",
+          errorCode: "INVALID_DATE",
+        },
+      });
+      await prisma.enterpriseImportBatch.update({
+        where: { id: preview.batchId },
+        data: {
+          status: "RUNNING",
+          processingToken: "crashed-worker-token",
+          leaseUntil: new Date("2026-12-03T00:00:00.000Z"),
+          attempt: 1,
+          startedAt: new Date("2026-12-03T00:00:00.000Z"),
+          failedRows: 1,
+          errorSummary: {
+            version: 1,
+            issueCount: 1,
+            issues: [
+              {
+                row: parsed.rows[0].sourceRow,
+                column: 6,
+                header: "成立日期",
+                reason: "INVALID_DATE",
+              },
+            ],
+            omittedIssueCount: 0,
+            conflictCount: 0,
+            conflicts: [],
+            infrastructureFailure: false,
+          },
+        },
+      });
+
+      const recovered = await applyEnterpriseImport({
+        batchId: preview.batchId,
+        importRoot,
+        tempDirectory: importRoot,
+        now: new Date("2026-12-03T12:00:00.000Z"),
+        leaseDurationMs: 60_000,
+      });
+      expect(recovered).toMatchObject({
+        status: "COMPLETED",
+        infrastructureFailure: false,
+        totalRows: 2,
+        insertedRows: 1,
+        failedRows: 1,
+      });
+      const batch = await prisma.enterpriseImportBatch.findUniqueOrThrow({
+        where: { id: preview.batchId },
+      });
+      expect(batch).toMatchObject({
+        attempt: 2,
+        processingToken: null,
+        leaseUntil: null,
+      });
+      expect(
+        await prisma.enterpriseImportRowResult.count({
+          where: { batchId: preview.batchId },
+        }),
+      ).toBe(2);
+    }, 30_000);
+
     it("批次内数据库失败只回滚该批并留下脱敏统计", async () => {
       const importedById = await createImporter();
       const importRoot = await createImportRoot();
@@ -531,7 +757,11 @@ describe.skipIf(postgresConfig.mode !== "run")(
         tempDirectory: importRoot,
       });
       expect(result.status).toBe("FAILED");
-      expect(result.failedRows).toBe(2);
+      expect(result.infrastructureFailure).toBe(true);
+      expect(result.failedRows).toBe(0);
+      expect(result.issues[0]).toMatchObject({
+        reason: "BATCH_ROLLBACK",
+      });
       expect(JSON.stringify(result)).not.toContain("回滚甲有限公司");
       expect(JSON.stringify(result)).not.toContain(sharedIdentifier);
 
@@ -552,8 +782,16 @@ describe.skipIf(postgresConfig.mode !== "run")(
       });
       expect(batch).toMatchObject({
         status: "FAILED",
-        failedRows: 2,
+        failedRows: 0,
+        attempt: 1,
+        processingToken: null,
+        leaseUntil: null,
       });
+      expect(
+        await prisma.enterpriseImportRowResult.count({
+          where: { batchId: preview.batchId },
+        }),
+      ).toBe(0);
       expect(JSON.stringify(batch.errorSummary)).not.toContain(
         "回滚甲有限公司",
       );
@@ -598,6 +836,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
       });
       expect(result).toMatchObject({
         status: "COMPLETED",
+        infrastructureFailure: false,
         totalRows: 3,
         insertedRows: 2,
         failedRows: 1,
@@ -631,18 +870,30 @@ describe.skipIf(postgresConfig.mode !== "run")(
           },
         }),
       ).toBe(0);
+      const rowResults =
+        await prisma.enterpriseImportRowResult.findMany({
+          where: { batchId: preview.batchId },
+          orderBy: { rowNumber: "asc" },
+        });
+      expect(rowResults.map((row) => row.status)).toEqual([
+        "INSERTED",
+        "FAILED",
+        "INSERTED",
+      ]);
+      expect(rowResults[1].errorCode).toBe("INVALID_DATE");
     }, 30_000);
 
     it("确认前复核原文件哈希，源文件变化时拒绝写入", async () => {
       const importedById = await createImporter();
       const importRoot = await createImportRoot();
+      const bytes = await workbookBuffer([
+        {
+          name: "哈希保护有限公司",
+          uscc: "91310101MA1HPA0001",
+        },
+      ]);
       const preview = await previewEnterpriseImport({
-        bytes: await workbookBuffer([
-          {
-            name: "哈希保护有限公司",
-            uscc: "91310101MA1HPA0001",
-          },
-        ]),
+        bytes,
         fileName: "企业查询数据导出-哈希.xlsx",
         mimeType: XLSX_MIME,
         importedById,
@@ -662,7 +913,8 @@ describe.skipIf(postgresConfig.mode !== "run")(
         tempDirectory: importRoot,
       });
       expect(result.status).toBe("FAILED");
-      expect(result.failedRows).toBe(1);
+      expect(result.infrastructureFailure).toBe(true);
+      expect(result.failedRows).toBe(0);
       expect(result.issues).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ reason: "SOURCE_FILE_INVALID" }),
@@ -676,6 +928,33 @@ describe.skipIf(postgresConfig.mode !== "run")(
           },
         }),
       ).toBe(0);
+      await writeFile(
+        path.join(importRoot, batch.storagePath),
+        bytes,
+        { mode: 0o600 },
+      );
+      const retried = await applyEnterpriseImport({
+        batchId: preview.batchId,
+        importRoot,
+        tempDirectory: importRoot,
+      });
+      expect(retried).toMatchObject({
+        status: "COMPLETED",
+        infrastructureFailure: false,
+        insertedRows: 1,
+        failedRows: 0,
+      });
+      const retriedBatch =
+        await prisma.enterpriseImportBatch.findUniqueOrThrow({
+          where: { id: preview.batchId },
+        });
+      expect(retriedBatch).toMatchObject({
+        status: "COMPLETED",
+        attempt: 2,
+        insertedRows: 1,
+        processingToken: null,
+        leaseUntil: null,
+      });
     }, 30_000);
 
     it("并发确认同一批次时状态条件更新只允许一个执行者", async () => {
@@ -732,6 +1011,9 @@ describe.skipIf(postgresConfig.mode !== "run")(
       });
       expect(batch).toMatchObject({
         status: "COMPLETED",
+        attempt: 1,
+        processingToken: null,
+        leaseUntil: null,
         totalRows: 2,
         insertedRows: 2,
         updatedRows: 0,
@@ -749,6 +1031,54 @@ describe.skipIf(postgresConfig.mode !== "run")(
         }),
       ).toBe(2);
     }, 30_000);
+
+    it("501 行跨两个 500 行批次并完整落逐行结果", async () => {
+      const importedById = await createImporter();
+      const importRoot = await createImportRoot();
+      const rows = boundaryRows(501);
+      const preview = await previewEnterpriseImport({
+        bytes: await workbookBuffer(rows),
+        fileName: "企业查询数据导出-501行.xlsx",
+        mimeType: XLSX_MIME,
+        importedById,
+        importRoot,
+        tempDirectory: importRoot,
+      });
+      createdBatchIds.push(preview.batchId);
+      expect(preview).toMatchObject({
+        totalRows: 501,
+        insertedRows: 501,
+        failedRows: 0,
+      });
+
+      const result = await applyEnterpriseImport({
+        batchId: preview.batchId,
+        importRoot,
+        tempDirectory: importRoot,
+      });
+      expect(result).toMatchObject({
+        status: "COMPLETED",
+        infrastructureFailure: false,
+        totalRows: 501,
+        insertedRows: 501,
+        failedRows: 0,
+      });
+      expect(
+        await prisma.enterpriseImportRowResult.count({
+          where: { batchId: preview.batchId, status: "INSERTED" },
+        }),
+      ).toBe(501);
+      const batch = await prisma.enterpriseImportBatch.findUniqueOrThrow({
+        where: { id: preview.batchId },
+      });
+      expect(batch).toMatchObject({
+        status: "COMPLETED",
+        attempt: 1,
+        processingToken: null,
+        leaseUntil: null,
+        insertedRows: 501,
+      });
+    }, 180_000);
   },
 );
 

@@ -76,6 +76,11 @@ npm run dev
 
 > **备份（容器部署必读）**：`docker compose --profile full up` 的 app 容器每天 02:30 自动备份数据库与文件存储到 `/app/backups`（部署方可通过容器环境设置 `BACKUP_DIR` 或 `BACKUP_CRON_ENABLED=false`；仅在宿主机 `.env` 填写但未传入容器不会生效）。compose 已挂载 `backups` 命名卷，但命名卷仍在 Docker 管理区——**生产部署应把该卷改为绑定宿主机目录或异地路径**，否则备份与数据同生共死。备份含凭据哈希与加密材料，建议设置 `BACKUP_PASSPHRASE` 自动加密后再外传（见 `scripts/backup.sh` 头部说明）。
 
+企业档案导入源文件写入 `APP_IMPORT_DIR`（容器默认 `/app/imports`）。标准
+`docker-compose.yml` 已挂载独立的 `app_imports` 命名卷；该目录含未脱敏的
+爱企查原件，必须与案件附件同等限制访问，并纳入受控备份。仓库和 Docker build
+context 均排除 `imports/`，不得把真实导出文件复制到项目目录后提交或构建镜像。
+
 ## 验证
 
 ```bash

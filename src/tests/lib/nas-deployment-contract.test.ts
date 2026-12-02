@@ -469,7 +469,7 @@ describe("NAS 部署契约", () => {
       "COPY --from=builder --chown=nextjs:nodejs /app/node_modules ./node_modules",
     );
     expect(stripDockerComments(runner)).toMatch(
-      /RUN mkdir -p \/app\/storage \/app\/backups \/app\/deploy/,
+      /RUN mkdir -p \/app\/storage \/app\/imports \/app\/backups \/app\/deploy/,
     );
     expect(packageJson.prisma?.seed).toBe("tsx prisma/seed.ts");
     expect(packageJson.devDependencies?.tsx).toBeDefined();

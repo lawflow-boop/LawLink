@@ -10,11 +10,16 @@ import {
   mkdir,
   open,
   realpath,
+  rename,
+  rm,
   unlink,
 } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
-import type { PrismaClient } from "@prisma/client";
+import type {
+  EnterpriseImportRowStatus,
+  PrismaClient,
+} from "@prisma/client";
 import { Prisma } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
 import {
@@ -56,13 +61,15 @@ const SAFE_REASON = /^[A-Z][A-Z0-9_]{0,63}$/;
 const MAX_PERSISTED_ISSUES = 500;
 const MAX_RETURNED_ISSUES = 100;
 const PROCESS_BATCH_SIZE = 500;
+const DEFAULT_LEASE_DURATION_MS = 5 * 60_000;
+const WORK_DIRECTORY = ".work";
 const TRANSACTION_OPTIONS = {
   maxWait: 10_000,
   timeout: 120_000,
 } as const;
 
 type ImportStatus = "PREVIEW" | "RUNNING" | "COMPLETED" | "FAILED";
-type ImportOutcome = "INSERT" | "UPDATE" | "SKIP";
+type ImportOutcome = "INSERT" | "UPDATE";
 type ImportRootOptions = {
   importRoot?: string;
   tempDirectory?: string;
@@ -79,6 +86,7 @@ export type EnterpriseImportPreviewInput = ImportRootOptions & {
 
 export type EnterpriseImportApplyInput = ImportRootOptions & {
   batchId: string;
+  leaseDurationMs?: number;
 };
 
 export type SafeImportIssue = {
@@ -119,10 +127,11 @@ export type EnterpriseImportSummary = {
   issueCount: number;
   conflicts: SafeImportConflict[];
   conflictCount: number;
+  infrastructureFailure: boolean;
   reused: boolean;
 };
 
-export function importFingerprint(value: unknown): string {
+export function enterpriseImportRowHash(value: unknown): string {
   return createHash("sha256")
     .update(stableStringify(value))
     .digest("hex");
@@ -164,23 +173,6 @@ function canonicalValue(value: unknown, stack: Set<object>): unknown {
   throw new ActionError("企业导入指纹包含不支持的值");
 }
 
-export function classifyImportRecord(input: {
-  incomingUscc: string;
-  existingEnterpriseId: string | null;
-  incomingFingerprint?: string | null;
-  existingFingerprint?: string | null;
-}): ImportOutcome {
-  if (
-    input.existingEnterpriseId &&
-    input.incomingFingerprint &&
-    input.existingFingerprint &&
-    input.incomingFingerprint === input.existingFingerprint
-  ) {
-    return "SKIP";
-  }
-  return input.existingEnterpriseId ? "UPDATE" : "INSERT";
-}
-
 export function redactImportIssue(
   input: Record<string, unknown>,
 ): SafeImportIssue {
@@ -217,6 +209,13 @@ function resolveImportRoot(importRoot: string | undefined): string {
 function nowFrom(options: Pick<ImportRootOptions, "now">): Date {
   if (options.now instanceof Date) return options.now;
   return options.now ? options.now() : new Date();
+}
+
+function clockFrom(
+  options: Pick<ImportRootOptions, "now">,
+): () => Date {
+  if (options.now instanceof Date) return () => options.now as Date;
+  return options.now ?? (() => new Date());
 }
 
 function safeStoragePath(storagePath: string): string[] {
@@ -304,16 +303,185 @@ async function ensureImportRoot(directory: string): Promise<string> {
   return realpath(directory);
 }
 
-async function sha256Buffer(bytes: Uint8Array): Promise<string> {
+type PrivateWorkDirectory = {
+  path: string;
+  root: string;
+};
+
+type SnapshotFile = {
+  path: string;
+  sha256: string;
+  size: number;
+};
+
+async function createPrivateWorkDirectory(
+  importRoot: string,
+): Promise<PrivateWorkDirectory> {
+  const root = resolveImportRoot(importRoot);
+  await ensureImportRoot(root);
+  const scope = await ensurePrivateDirectory(
+    path.join(root, IMPORT_SCOPE),
+  );
+  const workRoot = await ensurePrivateDirectory(
+    path.join(scope, WORK_DIRECTORY),
+  );
+  const workPath = path.join(workRoot, randomUUID());
+  await mkdir(workPath, { mode: 0o700 });
+  try {
+    const metadata = await lstat(workPath);
+    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+      throw new ActionError("企业导入私有快照目录不安全");
+    }
+    return { path: workPath, root: workRoot };
+  } catch (error) {
+    await rm(workPath, { recursive: true, force: true }).catch(
+      () => undefined,
+    );
+    throw error;
+  }
+}
+
+async function removePrivateWorkDirectory(
+  work: PrivateWorkDirectory,
+): Promise<void> {
+  const resolvedRoot = path.resolve(work.root);
+  const resolvedWork = path.resolve(work.path);
+  if (
+    !pathInside(resolvedRoot, resolvedWork) ||
+    path.dirname(resolvedWork) !== resolvedRoot
+  ) {
+    throw new ActionError("企业导入私有快照目录偏离允许范围");
+  }
+  await rm(resolvedWork, { recursive: true, force: true });
+}
+
+async function withPrivateWorkDirectory<T>(
+  importRoot: string,
+  run: (work: PrivateWorkDirectory) => Promise<T>,
+): Promise<T> {
+  const work = await createPrivateWorkDirectory(importRoot);
+  let operationError: unknown;
+  try {
+    return await run(work);
+  } catch (error) {
+    operationError = error;
+    throw error;
+  } finally {
+    try {
+      await removePrivateWorkDirectory(work);
+    } catch (cleanupError) {
+      if (!operationError) throw cleanupError;
+    }
+  }
+}
+
+function sha256Bytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-async function sha256File(filePath: string): Promise<string> {
+async function sha256File(
+  filePath: string,
+  maxBytes = DEFAULT_AIQICHA_LIMITS.maxCompressedBytes,
+): Promise<string> {
   const hash = createHash("sha256");
+  let total = 0;
   for await (const chunk of createReadStream(filePath)) {
-    hash.update(chunk as Buffer);
+    const buffer = chunk as Buffer;
+    total += buffer.length;
+    if (total > maxBytes) {
+      throw new ActionError("企业导入源文件超过允许大小");
+    }
+    hash.update(buffer);
   }
   return hash.digest("hex");
+}
+
+async function writeBufferSnapshot(
+  work: PrivateWorkDirectory,
+  bytes: Uint8Array,
+): Promise<SnapshotFile> {
+  const snapshotPath = path.join(work.path, "source.xlsx");
+  const handle = await open(snapshotPath, "wx", 0o600);
+  try {
+    await handle.writeFile(Buffer.from(bytes));
+    await handle.sync();
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await unlink(snapshotPath).catch(() => undefined);
+    throw error;
+  }
+  try {
+    await handle.close();
+  } catch (error) {
+    await unlink(snapshotPath).catch(() => undefined);
+    throw error;
+  }
+  return {
+    path: snapshotPath,
+    sha256: sha256Bytes(bytes),
+    size: bytes.byteLength,
+  };
+}
+
+async function writeAll(
+  handle: Awaited<ReturnType<typeof open>>,
+  buffer: Buffer,
+): Promise<void> {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const { bytesWritten } = await handle.write(
+      buffer,
+      offset,
+      buffer.length - offset,
+      null,
+    );
+    if (bytesWritten <= 0) {
+      throw new ActionError("企业导入私有快照写入不完整");
+    }
+    offset += bytesWritten;
+  }
+}
+
+async function copyBoundedSourceSnapshot(
+  sourcePath: string,
+  work: PrivateWorkDirectory,
+): Promise<SnapshotFile> {
+  const snapshotPath = path.join(work.path, "source.xlsx");
+  const input = createReadStream(sourcePath, {
+    highWaterMark: 64 * 1024,
+  });
+  let output: Awaited<ReturnType<typeof open>> | undefined;
+  const hash = createHash("sha256");
+  let total = 0;
+  try {
+    output = await open(snapshotPath, "wx", 0o600);
+    for await (const chunk of input) {
+      const buffer = chunk as Buffer;
+      total += buffer.length;
+      if (total > DEFAULT_AIQICHA_LIMITS.maxCompressedBytes) {
+        throw new ActionError("企业导入源文件超过允许大小");
+      }
+      hash.update(buffer);
+      await writeAll(output, buffer);
+    }
+    await output.sync();
+  } catch (error) {
+    input.destroy();
+    await output?.close().catch(() => undefined);
+    await unlink(snapshotPath).catch(() => undefined);
+    throw error;
+  }
+  try {
+    await output!.close();
+  } catch (error) {
+    await unlink(snapshotPath).catch(() => undefined);
+    throw error;
+  }
+  return {
+    path: snapshotPath,
+    sha256: hash.digest("hex"),
+    size: total,
+  };
 }
 
 function sanitizeFileName(fileName: string): string {
@@ -336,90 +504,157 @@ function validateMimeType(mimeType: string): void {
   }
 }
 
-async function writeStoredImportFile(input: {
-  importRoot: string;
-  bytes: Uint8Array;
-  fileSha256: string;
-  now: Date;
-}): Promise<string> {
-  const root = resolveImportRoot(input.importRoot);
-  await ensureImportRoot(root);
-  const scopeDirectory = await ensurePrivateDirectory(
-    path.join(root, IMPORT_SCOPE),
-  );
-  const month = shDayKey(input.now).slice(0, 7).replace("-", "");
-  const monthDirectory = await ensurePrivateDirectory(
-    path.join(scopeDirectory, month),
-  );
-  const target = path.join(monthDirectory, `${input.fileSha256}.xlsx`);
-  const relativePath = path.posix.join(
+function canonicalStoragePath(fileSha256: string, now: Date): string {
+  const month = shDayKey(now).slice(0, 7).replace("-", "");
+  return path.posix.join(
     IMPORT_SCOPE,
     month,
-    `${input.fileSha256}.xlsx`,
+    `${fileSha256}.xlsx`,
   );
-  const metadata = await lstat(target).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (metadata) {
-    if (metadata.isSymbolicLink() || !metadata.isFile()) {
-      throw new ActionError("企业导入源文件不是允许的普通文件");
-    }
-    if ((await sha256File(target)) !== input.fileSha256) {
-      throw new ActionError("企业导入源文件校验失败");
-    }
-    await chmod(target, 0o600);
-    return relativePath;
-  }
+}
 
-  const tempPath = path.join(
-    monthDirectory,
-    `.${input.fileSha256}.${randomUUID()}.tmp`,
-  );
-  const handle = await open(tempPath, "wx", 0o600);
+function storagePathMatchesHash(
+  storagePath: string,
+  fileSha256: string,
+): boolean {
   try {
-    await handle.writeFile(Buffer.from(input.bytes));
-    await handle.sync();
-  } finally {
-    await handle.close();
+    const segments = safeStoragePath(storagePath);
+    return segments[2] === `${fileSha256}.xlsx`;
+  } catch {
+    return false;
   }
+}
 
+async function hardenStoredSourcePermissions(
+  sourcePath: string,
+): Promise<void> {
+  await chmod(path.dirname(sourcePath), 0o700);
+  await chmod(path.dirname(path.dirname(sourcePath)), 0o700);
+  await chmod(sourcePath, 0o600);
+}
+
+async function storedSourceIsValid(input: {
+  importRoot: string;
+  storagePath: string;
+  fileSha256: string;
+}): Promise<boolean> {
+  try {
+    const sourcePath = await resolveEnterpriseImportFile({
+      importRoot: input.importRoot,
+      storagePath: input.storagePath,
+      mustExist: true,
+    });
+    if ((await sha256File(sourcePath)) !== input.fileSha256) return false;
+    await hardenStoredSourcePermissions(sourcePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function publishSnapshot(input: {
+  importRoot: string;
+  storagePath: string;
+  snapshot: SnapshotFile;
+}): Promise<void> {
+  const root = resolveImportRoot(input.importRoot);
+  await ensureImportRoot(root);
+  const segments = safeStoragePath(input.storagePath);
+  const scope = await ensurePrivateDirectory(
+    path.join(root, segments[0]),
+  );
+  const monthDirectory = await ensurePrivateDirectory(
+    path.join(scope, segments[1]),
+  );
+  const target = path.join(monthDirectory, segments[2]);
+  const publishPath = path.join(
+    monthDirectory,
+    `.${input.snapshot.sha256}.${randomUUID()}.publish`,
+  );
+  let published = false;
   try {
     try {
-      try {
-        await link(tempPath, target);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (
-          code !== "EPERM" &&
-          code !== "EACCES" &&
-          code !== "ENOSYS" &&
-          code !== "EBADF"
-        ) {
-          throw error;
-        }
-        await copyFile(tempPath, target, fsConstants.COPYFILE_EXCL);
-      }
+      await link(input.snapshot.path, publishPath);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const concurrentMetadata = await lstat(target);
+      const code = (error as NodeJS.ErrnoException).code;
       if (
-        concurrentMetadata.isSymbolicLink() ||
-        !concurrentMetadata.isFile()
+        code !== "EPERM" &&
+        code !== "EACCES" &&
+        code !== "ENOSYS" &&
+        code !== "EBADF" &&
+        code !== "ENOTSUP" &&
+        code !== "EOPNOTSUPP"
       ) {
-        throw new ActionError("企业导入源文件不是允许的普通文件");
+        throw error;
       }
-      if ((await sha256File(target)) !== input.fileSha256) {
-        throw new ActionError("企业导入源文件校验失败");
-      }
+      await copyFile(
+        input.snapshot.path,
+        publishPath,
+        fsConstants.COPYFILE_EXCL,
+      );
     }
+    await chmod(publishPath, 0o600);
+    try {
+      await rename(publishPath, target);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code !== "EEXIST" &&
+        code !== "EPERM" &&
+        code !== "EACCES" &&
+        code !== "EBADF"
+      ) {
+        throw error;
+      }
+      await unlink(target).catch((unlinkError: NodeJS.ErrnoException) => {
+        if (unlinkError.code !== "ENOENT") throw unlinkError;
+      });
+      await rename(publishPath, target);
+    }
+    published = true;
     await chmod(target, 0o600);
-    return relativePath;
+    if ((await sha256File(target)) !== input.snapshot.sha256) {
+      throw new ActionError("企业导入源文件发布后校验失败");
+    }
+  } catch (error) {
+    if (published) {
+      await unlink(target).catch(() => undefined);
+    }
+    throw error;
   } finally {
-    await unlink(tempPath).catch((error: NodeJS.ErrnoException) => {
+    await unlink(publishPath).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
   }
+}
+
+async function ensureStoredSource(input: {
+  importRoot: string;
+  storagePath: string | null;
+  fileSha256: string;
+  snapshot: SnapshotFile;
+  now: Date;
+}): Promise<{ storagePath: string; repaired: boolean }> {
+  const preferred =
+    input.storagePath &&
+    storagePathMatchesHash(input.storagePath, input.fileSha256)
+      ? input.storagePath
+      : canonicalStoragePath(input.fileSha256, input.now);
+  if (
+    await storedSourceIsValid({
+      importRoot: input.importRoot,
+      storagePath: preferred,
+      fileSha256: input.fileSha256,
+    })
+  ) {
+    return { storagePath: preferred, repaired: false };
+  }
+  await publishSnapshot({
+    importRoot: input.importRoot,
+    storagePath: preferred,
+    snapshot: input.snapshot,
+  });
+  return { storagePath: preferred, repaired: true };
 }
 
 function emptyErrorSummary(): ImportErrorSummary {
@@ -487,18 +722,75 @@ function readErrorSummary(value: unknown): ImportErrorSummary {
   };
 }
 
+const INFRASTRUCTURE_REASONS = new Set([
+  "BATCH_ROLLBACK",
+  "ROW_HASH_MISMATCH",
+  "ROW_RESULT_INCOMPLETE",
+  "LEASE_LOST",
+  "PARSE_FAILED",
+  "SOURCE_FILE_INVALID",
+]);
+
+function issueIdentity(issue: SafeImportIssue): string {
+  return [
+    issue.row,
+    issue.column ?? "",
+    issue.header ?? "",
+    issue.reason,
+  ].join("|");
+}
+
+function prioritizeIssues(
+  issues: readonly SafeImportIssue[],
+): SafeImportIssue[] {
+  return [...issues].sort((left, right) => {
+    const leftInfrastructure = INFRASTRUCTURE_REASONS.has(left.reason);
+    const rightInfrastructure = INFRASTRUCTURE_REASONS.has(right.reason);
+    if (leftInfrastructure !== rightInfrastructure) {
+      return leftInfrastructure ? -1 : 1;
+    }
+    if (
+      left.reason === "BATCH_ROLLBACK" &&
+      right.reason !== "BATCH_ROLLBACK"
+    ) {
+      return -1;
+    }
+    if (
+      right.reason === "BATCH_ROLLBACK" &&
+      left.reason !== "BATCH_ROLLBACK"
+    ) {
+      return 1;
+    }
+    return left.row - right.row;
+  });
+}
+
 function appendIssues(
   current: ImportErrorSummary,
   issues: readonly SafeImportIssue[],
   conflicts: readonly SafeImportConflict[] = [],
   infrastructureFailure = false,
 ): ImportErrorSummary {
-  const combinedIssues = [...current.issues];
+  const combinedIssues = prioritizeIssues(current.issues);
   const combinedConflicts = [...current.conflicts];
+  const knownIssueIdentities = new Set(combinedIssues.map(issueIdentity));
   let omittedIssueCount = current.omittedIssueCount;
+  let appendedIssueCount = 0;
   for (const issue of issues) {
-    if (combinedIssues.length < MAX_PERSISTED_ISSUES) {
-      combinedIssues.push(redactImportIssue(issue));
+    const safe = redactImportIssue(issue);
+    const identity = issueIdentity(safe);
+    if (knownIssueIdentities.has(identity)) continue;
+    knownIssueIdentities.add(identity);
+    appendedIssueCount += 1;
+    if (
+      INFRASTRUCTURE_REASONS.has(safe.reason) &&
+      combinedIssues.length >= MAX_PERSISTED_ISSUES
+    ) {
+      combinedIssues.pop();
+      combinedIssues.push(safe);
+      omittedIssueCount += 1;
+    } else if (combinedIssues.length < MAX_PERSISTED_ISSUES) {
+      combinedIssues.push(safe);
     } else {
       omittedIssueCount += 1;
     }
@@ -511,8 +803,8 @@ function appendIssues(
 
   return {
     version: 1,
-    issueCount: current.issueCount + issues.length,
-    issues: combinedIssues,
+    issueCount: current.issueCount + appendedIssueCount,
+    issues: prioritizeIssues(combinedIssues),
     omittedIssueCount,
     conflictCount: current.conflictCount + conflicts.length,
     conflicts: combinedConflicts,
@@ -574,17 +866,25 @@ function capitalRangeIssues(row: AiqichaParsedRow): SafeImportIssue[] {
   return issues;
 }
 
-type PreparedParsedBatch = {
-  candidates: AiqichaParsedRow[];
-  failedRows: number;
-  skippedRows: number;
-  issues: SafeImportIssue[];
-};
+type ParsedRowPlan =
+  | {
+      kind: "CANDIDATE";
+      row: AiqichaParsedRow;
+      rowHash: string;
+      issues: [];
+    }
+  | {
+      kind: "FAILED" | "SKIPPED";
+      row: AiqichaParsedRow;
+      rowHash: string;
+      issues: SafeImportIssue[];
+      errorCode: string;
+    };
 
-function prepareParsedBatch(
+function planParsedBatch(
   batch: AiqichaParseBatch,
   seenUscc: Set<string>,
-): PreparedParsedBatch {
+): ParsedRowPlan[] {
   const errorsByRow = new Map<number, AiqichaRowError[]>();
   for (const error of batch.errors) {
     const current = errorsByRow.get(error.row) ?? [];
@@ -592,41 +892,66 @@ function prepareParsedBatch(
     errorsByRow.set(error.row, current);
   }
 
-  const candidates: AiqichaParsedRow[] = [];
-  const issues: SafeImportIssue[] = [];
-  let failedRows = 0;
-  let skippedRows = 0;
+  const plans: ParsedRowPlan[] = [];
 
   for (const row of batch.rows) {
     const rowErrors = errorsByRow.get(row.sourceRow) ?? [];
     const rowIdentifierIssues = identifierIssues(row);
     const rowCapitalIssues = capitalRangeIssues(row);
-    issues.push(...rowErrors.map(aiqichaIssue));
-    issues.push(...rowIdentifierIssues);
-    issues.push(...rowCapitalIssues);
+    const validationIssues = [
+      ...rowErrors.map(aiqichaIssue),
+      ...rowIdentifierIssues,
+      ...rowCapitalIssues,
+    ];
+    const rowHash = enterpriseImportRowHash(row);
 
     if (
       !row.normalizedName ||
       !row.unifiedSocialCreditCode ||
-      rowErrors.length > 0 ||
-      rowIdentifierIssues.length > 0 ||
-      rowCapitalIssues.length > 0
+      validationIssues.length > 0
     ) {
-      failedRows += 1;
+      const safeIssues = prioritizeIssues(
+        validationIssues.length > 0
+          ? validationIssues
+          : [
+              columnIssue(
+                row.sourceRow,
+                "name",
+                "ROW_VALIDATION_FAILED",
+              ),
+            ],
+      );
+      plans.push({
+        kind: "FAILED",
+        row,
+        rowHash,
+        issues: safeIssues,
+        errorCode: safeIssues[0]?.reason ?? "ROW_VALIDATION_FAILED",
+      });
       continue;
     }
 
     const uscc = row.unifiedSocialCreditCode!;
     if (seenUscc.has(uscc)) {
-      skippedRows += 1;
-      issues.push(columnIssue(row.sourceRow, "uscc", "DUPLICATE_USCC"));
+      const issue = columnIssue(
+        row.sourceRow,
+        "uscc",
+        "DUPLICATE_USCC",
+      );
+      plans.push({
+        kind: "SKIPPED",
+        row,
+        rowHash,
+        issues: [issue],
+        errorCode: issue.reason,
+      });
       continue;
     }
     seenUscc.add(uscc);
-    candidates.push(row);
+    plans.push({ kind: "CANDIDATE", row, rowHash, issues: [] });
   }
 
-  return { candidates, failedRows, skippedRows, issues };
+  return plans;
 }
 
 function issueResult(summary: ImportErrorSummary): Pick<
@@ -634,7 +959,7 @@ function issueResult(summary: ImportErrorSummary): Pick<
   "issues" | "issueCount" | "conflicts" | "conflictCount"
 > {
   return {
-    issues: summary.issues.slice(0, MAX_RETURNED_ISSUES),
+    issues: prioritizeIssues(summary.issues).slice(0, MAX_RETURNED_ISSUES),
     issueCount: summary.issueCount,
     conflicts: summary.conflicts.slice(0, MAX_RETURNED_ISSUES),
     conflictCount: summary.conflictCount,
@@ -672,6 +997,7 @@ function batchSummary(
     startedAt: batch.startedAt,
     completedAt: batch.completedAt,
     ...issueResult(summary),
+    infrastructureFailure: batch.status === "FAILED",
     reused,
   };
 }
@@ -688,6 +1014,35 @@ function isUniqueConstraintError(error: unknown): boolean {
   );
 }
 
+async function removeUnreferencedStoredSource(
+  db: PrismaClient,
+  input: {
+    importRoot: string;
+    storagePath: string;
+    fileSha256: string;
+  },
+): Promise<void> {
+  if (
+    await db.enterpriseImportBatch.count({
+      where: { fileSha256: input.fileSha256 },
+    })
+  ) {
+    return;
+  }
+  let sourcePath: string;
+  try {
+    sourcePath = await resolveEnterpriseImportFile({
+      importRoot: input.importRoot,
+      storagePath: input.storagePath,
+      mustExist: true,
+    });
+  } catch {
+    return;
+  }
+  if ((await sha256File(sourcePath)) !== input.fileSha256) return;
+  await unlink(sourcePath);
+}
+
 export async function previewEnterpriseImport(
   input: EnterpriseImportPreviewInput,
 ): Promise<EnterpriseImportSummary> {
@@ -700,129 +1055,194 @@ export async function previewEnterpriseImport(
 
   const db = input.db ?? prisma;
   const now = nowFrom(input);
-  const fileSha256 = await sha256Buffer(input.bytes);
-  const existing = await db.enterpriseImportBatch.findUnique({
-    where: { fileSha256 },
-  });
-  if (existing) return batchSummary(existing, true);
-
-  const storagePath = await writeStoredImportFile({
-    importRoot: resolveImportRoot(input.importRoot),
-    bytes: input.bytes,
-    fileSha256,
-    now,
-  });
-  const storedFile = await resolveEnterpriseImportFile({
-    importRoot: resolveImportRoot(input.importRoot),
-    storagePath,
-    mustExist: true,
-  });
-
-  let totalRows = 0;
-  let insertedRows = 0;
-  let updatedRows = 0;
-  let skippedRows = 0;
-  let failedRows = 0;
-  let summary = emptyErrorSummary();
-  const seenUscc = new Set<string>();
-
-  for await (const batch of parseAiqichaWorkbookBatches(storedFile, {
-    fileName,
-    mimeType: input.mimeType,
-    tempDirectory: input.tempDirectory,
-    batchSize: PROCESS_BATCH_SIZE,
-  })) {
-    totalRows += batch.rows.length;
-    const prepared = prepareParsedBatch(batch, seenUscc);
-    failedRows += prepared.failedRows;
-    skippedRows += prepared.skippedRows;
-    summary = appendIssues(summary, prepared.issues);
-    if (prepared.candidates.length === 0) continue;
-
-    const existingRows = await db.enterpriseArchive.findMany({
-      where: {
-        unifiedSocialCreditCodeBlind: {
-          in: prepared.candidates.map((row) =>
-            blindEnterpriseUscc(row.unifiedSocialCreditCode!),
-          ),
-        },
-      },
-      select: { id: true, unifiedSocialCreditCodeBlind: true },
+  const importRoot = resolveImportRoot(input.importRoot);
+  return withPrivateWorkDirectory(importRoot, async (work) => {
+    const snapshot = await writeBufferSnapshot(work, input.bytes);
+    const existing = await db.enterpriseImportBatch.findUnique({
+      where: { fileSha256: snapshot.sha256 },
     });
-    const existingByBlind = new Map(
-      existingRows.map((row) => [row.unifiedSocialCreditCodeBlind, row.id]),
-    );
-    for (const row of prepared.candidates) {
-      if (
-        classifyImportRecord({
-          incomingUscc: row.unifiedSocialCreditCode!,
-          existingEnterpriseId:
-            existingByBlind.get(
-              blindEnterpriseUscc(row.unifiedSocialCreditCode!),
-            ) ?? null,
-        }) === "UPDATE"
-      ) {
-        updatedRows += 1;
-      } else {
-        insertedRows += 1;
-      }
+    if (existing) {
+      const ensured = await ensureStoredSource({
+        importRoot,
+        storagePath: existing.storagePath,
+        fileSha256: snapshot.sha256,
+        snapshot,
+        now,
+      });
+      const current =
+        ensured.storagePath === existing.storagePath
+          ? existing
+          : await db.enterpriseImportBatch.update({
+              where: { id: existing.id },
+              data: { storagePath: ensured.storagePath },
+            });
+      return batchSummary(current, true);
     }
-  }
 
-  try {
-    const created = await db.enterpriseImportBatch.create({
-      data: {
+    let totalRows = 0;
+    let insertedRows = 0;
+    let updatedRows = 0;
+    let skippedRows = 0;
+    let failedRows = 0;
+    let summary = emptyErrorSummary();
+    const seenUscc = new Set<string>();
+    const storagePath = canonicalStoragePath(snapshot.sha256, now);
+
+    try {
+      for await (const batch of parseAiqichaWorkbookBatches(snapshot.path, {
         fileName,
-        fileSha256,
+        mimeType: input.mimeType,
+        tempDirectory: input.tempDirectory,
+        batchSize: PROCESS_BATCH_SIZE,
+      })) {
+        totalRows += batch.rows.length;
+        const plans = planParsedBatch(batch, seenUscc);
+        const candidates = plans.flatMap((plan) =>
+          plan.kind === "CANDIDATE" ? [plan.row] : [],
+        );
+        for (const plan of plans) {
+          summary = appendIssues(summary, plan.issues);
+          if (plan.kind === "FAILED") failedRows += 1;
+          if (plan.kind === "SKIPPED") skippedRows += 1;
+        }
+        if (candidates.length === 0) continue;
+
+        const existingRows = await db.enterpriseArchive.findMany({
+          where: {
+            unifiedSocialCreditCodeBlind: {
+              in: candidates.map((row) =>
+                blindEnterpriseUscc(row.unifiedSocialCreditCode!),
+              ),
+            },
+          },
+          select: { unifiedSocialCreditCodeBlind: true },
+        });
+        const existingBlindIndexes = new Set(
+          existingRows.map((row) => row.unifiedSocialCreditCodeBlind),
+        );
+        for (const row of candidates) {
+          if (
+            existingBlindIndexes.has(
+              blindEnterpriseUscc(row.unifiedSocialCreditCode!),
+            )
+          ) {
+            updatedRows += 1;
+          } else {
+            insertedRows += 1;
+          }
+        }
+      }
+    } catch (error) {
+      await removeUnreferencedStoredSource(db, {
+        importRoot,
         storagePath,
-        importedById: input.importedById,
-        status: "PREVIEW",
-        totalRows,
-        insertedRows,
-        updatedRows,
-        skippedRows,
-        failedRows,
-        errorSummary: summary as Prisma.InputJsonValue,
-      },
-    });
-    return batchSummary(created, false);
-  } catch (error) {
-    if (!isUniqueConstraintError(error)) throw error;
-    const concurrent = await db.enterpriseImportBatch.findUnique({
-      where: { fileSha256 },
-    });
-    if (!concurrent) throw new ActionError("企业导入批次创建冲突");
-    return batchSummary(concurrent, true);
-  }
+        fileSha256: snapshot.sha256,
+      });
+      throw error;
+    }
+
+    await publishSnapshot({ importRoot, storagePath, snapshot });
+    try {
+      const created = await db.enterpriseImportBatch.create({
+        data: {
+          fileName,
+          fileSha256: snapshot.sha256,
+          storagePath,
+          importedById: input.importedById,
+          status: "PREVIEW",
+          totalRows,
+          insertedRows,
+          updatedRows,
+          skippedRows,
+          failedRows,
+          errorSummary: summary as Prisma.InputJsonValue,
+        },
+      });
+      return batchSummary(created, false);
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        const concurrent = await db.enterpriseImportBatch.findUnique({
+          where: { fileSha256: snapshot.sha256 },
+        });
+        if (!concurrent) throw new ActionError("企业导入批次创建冲突");
+        const ensured = await ensureStoredSource({
+          importRoot,
+          storagePath: concurrent.storagePath,
+          fileSha256: snapshot.sha256,
+          snapshot,
+          now,
+        });
+        const current =
+          ensured.storagePath === concurrent.storagePath
+            ? concurrent
+            : await db.enterpriseImportBatch.update({
+                where: { id: concurrent.id },
+                data: { storagePath: ensured.storagePath },
+              });
+        return batchSummary(current, true);
+      }
+      await removeUnreferencedStoredSource(db, {
+        importRoot,
+        storagePath,
+        fileSha256: snapshot.sha256,
+      });
+      throw error;
+    }
+  });
 }
+
+type ClaimedBatch = {
+  summary: EnterpriseImportSummary;
+  processingToken: string | null;
+};
 
 async function claimBatch(
   db: PrismaClient,
   batchId: string,
   now: Date,
-): Promise<EnterpriseImportSummary> {
+  leaseDurationMs: number,
+): Promise<ClaimedBatch> {
+  const processingToken = randomUUID();
+  const leaseUntil = new Date(now.getTime() + leaseDurationMs);
   const claimed = await db.enterpriseImportBatch.updateMany({
     where: {
       id: batchId,
-      status: { in: ["PREVIEW", "FAILED"] },
+      OR: [
+        { status: { in: ["PREVIEW", "FAILED"] } },
+        {
+          status: "RUNNING",
+          OR: [
+            { leaseUntil: null },
+            { leaseUntil: { lt: now } },
+          ],
+        },
+      ],
     },
     data: {
       status: "RUNNING",
+      processingToken,
+      leaseUntil,
+      attempt: { increment: 1 },
       startedAt: now,
       completedAt: null,
-      insertedRows: 0,
-      updatedRows: 0,
-      skippedRows: 0,
-      failedRows: 0,
-      errorSummary: emptyErrorSummary() as Prisma.InputJsonValue,
     },
   });
   const current = await db.enterpriseImportBatch.findUnique({
     where: { id: batchId },
   });
   if (!current) throw new ActionError("企业导入批次不存在");
-  if (claimed.count === 1) return batchSummary(current, false);
-  if (current.status === "COMPLETED") return batchSummary(current, true);
+  if (claimed.count === 1) {
+    return {
+      summary: batchSummary(current, false),
+      processingToken,
+    };
+  }
+  if (current.status === "COMPLETED") {
+    return {
+      summary: batchSummary(current, true),
+      processingToken: null,
+    };
+  }
   if (current.status === "RUNNING") {
     throw new ActionError("企业导入批次正在处理中，请勿重复确认");
   }
@@ -832,29 +1252,44 @@ async function claimBatch(
 async function markBatchFailed(
   db: PrismaClient,
   batchId: string,
-  failedRows: number,
+  processingToken: string,
   issue: SafeImportIssue,
   now: Date,
 ): Promise<void> {
-  const current = await db.enterpriseImportBatch.findUnique({
-    where: { id: batchId },
-    select: { errorSummary: true },
-  });
-  const summary = appendIssues(
-    readErrorSummary(current?.errorSummary),
-    [issue],
-    [],
-    true,
-  );
-  await db.enterpriseImportBatch.updateMany({
-    where: { id: batchId, status: "RUNNING" },
-    data: {
-      status: "FAILED",
-      failedRows: { increment: failedRows },
-      completedAt: now,
-      errorSummary: summary as Prisma.InputJsonValue,
+  await db.$transaction(
+    async (tx) => {
+      const current = await tx.enterpriseImportBatch.findUnique({
+        where: { id: batchId },
+        select: { errorSummary: true },
+      });
+      const summary = appendIssues(
+        readErrorSummary(current?.errorSummary),
+        [issue],
+        [],
+        true,
+      );
+      const progress = await countBatchProgress(tx, batchId);
+      const failed = await tx.enterpriseImportBatch.updateMany({
+        where: {
+          id: batchId,
+          status: "RUNNING",
+          processingToken,
+        },
+        data: {
+          status: "FAILED",
+          processingToken: null,
+          leaseUntil: null,
+          completedAt: now,
+          ...progress,
+          errorSummary: summary as Prisma.InputJsonValue,
+        },
+      });
+      if (failed.count !== 1) {
+        throw new ImportLeaseLostError("企业导入批次租约已失效");
+      }
     },
-  });
+    TRANSACTION_OPTIONS,
+  );
 }
 
 function identifierSpecs(row: AiqichaParsedRow): Array<{
@@ -869,6 +1304,12 @@ function identifierSpecs(row: AiqichaParsedRow): Array<{
   return values.flatMap(([type, raw]) => {
     if (!raw) return [];
     const value = normalizeEnterpriseIdentifierValue(raw);
+    if (
+      type === "TAXPAYER_ID" &&
+      value === row.unifiedSocialCreditCode
+    ) {
+      return [];
+    }
     return value ? [{ type, value }] : [];
   });
 }
@@ -1048,7 +1489,8 @@ async function replaceIdentifiers(
 }
 
 type RowWriteResult = {
-  outcome: Exclude<ImportOutcome, "SKIP">;
+  outcome: ImportOutcome;
+  enterpriseId: string;
   conflicts: SafeImportConflict[];
 };
 
@@ -1150,6 +1592,7 @@ async function writeParsedRow(
 
   return {
     outcome: existing ? "UPDATE" : "INSERT",
+    enterpriseId: archive.id,
     conflicts: [
       ...phoneResult.conflicts,
       ...emailResult.conflicts,
@@ -1157,14 +1600,186 @@ async function writeParsedRow(
   };
 }
 
-async function appendBatchResults(
+class ImportLeaseLostError extends ActionError {}
+class ImportRowHashMismatchError extends ActionError {}
+class ImportRowResultIncompleteError extends ActionError {}
+
+function normalizedLeaseDuration(value: number | undefined): number {
+  const duration = value ?? DEFAULT_LEASE_DURATION_MS;
+  if (!Number.isFinite(duration) || duration < 1_000) {
+    throw new ActionError("企业导入租约时长必须至少为 1000 毫秒");
+  }
+  return Math.floor(duration);
+}
+
+async function renewImportLease(
   tx: Prisma.TransactionClient,
   input: {
     batchId: string;
-    insertedRows: number;
-    updatedRows: number;
-    skippedRows: number;
-    failedRows: number;
+    processingToken: string;
+    now: Date;
+    leaseUntil: Date;
+  },
+): Promise<void> {
+  const renewed = await tx.enterpriseImportBatch.updateMany({
+    where: {
+      id: input.batchId,
+      status: "RUNNING",
+      processingToken: input.processingToken,
+      leaseUntil: { gt: input.now },
+    },
+    data: { leaseUntil: input.leaseUntil },
+  });
+  if (renewed.count !== 1) {
+    throw new ImportLeaseLostError("企业导入批次租约已失效");
+  }
+}
+
+type BatchProgressResult = {
+  insertedRows: number;
+  updatedRows: number;
+  skippedRows: number;
+  failedRows: number;
+};
+
+async function countBatchProgress(
+  tx: Prisma.TransactionClient,
+  batchId: string,
+): Promise<BatchProgressResult> {
+  const grouped = await tx.enterpriseImportRowResult.groupBy({
+    by: ["status"],
+    where: { batchId },
+    _count: { _all: true },
+  });
+  const count = (status: EnterpriseImportRowStatus) =>
+    grouped.find((item) => item.status === status)?._count._all ?? 0;
+  return {
+    insertedRows: count("INSERTED"),
+    updatedRows: count("UPDATED"),
+    skippedRows: count("SKIPPED"),
+    failedRows: count("FAILED"),
+  };
+}
+
+async function syncBatchProgressCounters(
+  db: PrismaClient,
+  input: {
+    batchId: string;
+    processingToken: string;
+    now: Date;
+  },
+): Promise<void> {
+  await db.$transaction(
+    async (tx) => {
+      const progress = await countBatchProgress(tx, input.batchId);
+      const updated = await tx.enterpriseImportBatch.updateMany({
+        where: {
+          id: input.batchId,
+          status: "RUNNING",
+          processingToken: input.processingToken,
+          leaseUntil: { gt: input.now },
+        },
+        data: progress,
+      });
+      if (updated.count !== 1) {
+        throw new ImportLeaseLostError("企业导入批次租约已失效");
+      }
+    },
+    TRANSACTION_OPTIONS,
+  );
+}
+
+async function processParsedPlans(
+  tx: Prisma.TransactionClient,
+  input: {
+    batchId: string;
+    fileSha256: string;
+    plans: ParsedRowPlan[];
+    now: Date;
+  },
+): Promise<{
+  progress: BatchProgressResult;
+  issues: SafeImportIssue[];
+  conflicts: SafeImportConflict[];
+}> {
+  if (input.plans.length === 0) {
+    return {
+      progress: await countBatchProgress(tx, input.batchId),
+      issues: [],
+      conflicts: [],
+    };
+  }
+  const rowNumbers = input.plans.map((plan) => plan.row.sourceRow);
+  const existingRows = await tx.enterpriseImportRowResult.findMany({
+    where: {
+      batchId: input.batchId,
+      rowNumber: { in: rowNumbers },
+    },
+    select: { rowNumber: true, rowHash: true },
+  });
+  const existingByRow = new Map(
+    existingRows.map((row) => [row.rowNumber, row]),
+  );
+  const issues: SafeImportIssue[] = [];
+  const conflicts: SafeImportConflict[] = [];
+
+  for (const plan of input.plans) {
+    const existing = existingByRow.get(plan.row.sourceRow);
+    if (existing) {
+      if (existing.rowHash !== plan.rowHash) {
+        throw new ImportRowHashMismatchError(
+          "企业导入行结果哈希不一致",
+        );
+      }
+      continue;
+    }
+    if (plan.kind === "FAILED" || plan.kind === "SKIPPED") {
+      await tx.enterpriseImportRowResult.create({
+        data: {
+          batchId: input.batchId,
+          rowNumber: plan.row.sourceRow,
+          rowHash: plan.rowHash,
+          status: plan.kind,
+          errorCode: plan.errorCode,
+        },
+      });
+      issues.push(...plan.issues);
+      continue;
+    }
+
+    const result = await writeParsedRow(tx, {
+      row: plan.row,
+      batchId: input.batchId,
+      fileSha256: input.fileSha256,
+      now: input.now,
+    });
+    await tx.enterpriseImportRowResult.create({
+      data: {
+        batchId: input.batchId,
+        rowNumber: plan.row.sourceRow,
+        rowHash: plan.rowHash,
+        status: result.outcome === "INSERT" ? "INSERTED" : "UPDATED",
+        enterpriseId: result.enterpriseId,
+      },
+    });
+    conflicts.push(...result.conflicts);
+  }
+
+  return {
+    progress: await countBatchProgress(tx, input.batchId),
+    issues,
+    conflicts,
+  };
+}
+
+async function persistBatchProgress(
+  tx: Prisma.TransactionClient,
+  input: {
+    batchId: string;
+    processingToken: string;
+    now: Date;
+    leaseUntil: Date;
+    progress: BatchProgressResult;
     issues: SafeImportIssue[];
     conflicts: SafeImportConflict[];
   },
@@ -1178,16 +1793,25 @@ async function appendBatchResults(
     input.issues,
     input.conflicts,
   );
-  await tx.enterpriseImportBatch.update({
-    where: { id: input.batchId },
+  const updated = await tx.enterpriseImportBatch.updateMany({
+    where: {
+      id: input.batchId,
+      status: "RUNNING",
+      processingToken: input.processingToken,
+      leaseUntil: { gt: input.now },
+    },
     data: {
-      insertedRows: { increment: input.insertedRows },
-      updatedRows: { increment: input.updatedRows },
-      skippedRows: { increment: input.skippedRows },
-      failedRows: { increment: input.failedRows },
+      insertedRows: input.progress.insertedRows,
+      updatedRows: input.progress.updatedRows,
+      skippedRows: input.progress.skippedRows,
+      failedRows: input.progress.failedRows,
+      leaseUntil: input.leaseUntil,
       errorSummary: summary as Prisma.InputJsonValue,
     },
   });
+  if (updated.count !== 1) {
+    throw new ImportLeaseLostError("企业导入批次租约已失效");
+  }
 }
 
 export async function applyEnterpriseImport(
@@ -1195,133 +1819,198 @@ export async function applyEnterpriseImport(
 ): Promise<EnterpriseImportSummary> {
   if (!input.batchId) throw new ActionError("请选择企业导入批次");
   const db = input.db ?? prisma;
-  const now = nowFrom(input);
-  const claimed = await claimBatch(db, input.batchId, now);
-  if (claimed.status === "COMPLETED") return claimed;
+  const clock = clockFrom(input);
+  const leaseDurationMs = normalizedLeaseDuration(input.leaseDurationMs);
+  const importRoot = resolveImportRoot(input.importRoot);
+  const claimed = await claimBatch(
+    db,
+    input.batchId,
+    clock(),
+    leaseDurationMs,
+  );
+  if (claimed.summary.status === "COMPLETED") return claimed.summary;
+  const processingToken = claimed.processingToken;
+  if (!processingToken) {
+    throw new ActionError("企业导入批次未取得处理租约");
+  }
+  await syncBatchProgressCounters(db, {
+    batchId: input.batchId,
+    processingToken,
+    now: clock(),
+  });
 
-  let storedFile: string;
-  let storedFileName: string;
-  try {
+  return withPrivateWorkDirectory(importRoot, async (work) => {
     const batch = await db.enterpriseImportBatch.findUniqueOrThrow({
       where: { id: input.batchId },
-      select: { storagePath: true, fileSha256: true, fileName: true },
+      select: {
+        storagePath: true,
+        fileSha256: true,
+        fileName: true,
+        totalRows: true,
+      },
     });
-    storedFileName = batch.fileName;
-    storedFile = await resolveEnterpriseImportFile({
-      importRoot: resolveImportRoot(input.importRoot),
-      storagePath: batch.storagePath,
-      mustExist: true,
-    });
-    if ((await sha256File(storedFile)) !== batch.fileSha256) {
-      throw new ActionError("企业导入源文件哈希不一致");
-    }
-  } catch {
-    await markBatchFailed(
-      db,
-      input.batchId,
-      claimed.totalRows,
-      redactImportIssue({
-        row: 0,
-        column: null,
-        header: null,
-        reason: "SOURCE_FILE_INVALID",
-      }),
-      nowFrom(input),
-    );
-    const failed = await db.enterpriseImportBatch.findUniqueOrThrow({
-      where: { id: input.batchId },
-    });
-    return batchSummary(failed, false);
-  }
+    const fail = async (
+      reason: string,
+      row = 0,
+    ): Promise<EnterpriseImportSummary> => {
+      const failureNow = clock();
+      await markBatchFailed(
+        db,
+        input.batchId,
+        processingToken,
+        redactImportIssue({
+          row,
+          column: null,
+          header: null,
+          reason,
+        }),
+        failureNow,
+      );
+      const failed = await db.enterpriseImportBatch.findUniqueOrThrow({
+        where: { id: input.batchId },
+      });
+      return batchSummary(failed, false);
+    };
 
-  const seenUscc = new Set<string>();
-  try {
-    for await (const batch of parseAiqichaWorkbookBatches(storedFile, {
-      fileName: storedFileName,
-      mimeType: XLSX_MIME_TYPE,
-      tempDirectory: input.tempDirectory,
-      batchSize: PROCESS_BATCH_SIZE,
-    })) {
-      const prepared = prepareParsedBatch(batch, seenUscc);
-      try {
-        await db.$transaction(
-          async (tx) => {
-            let insertedRows = 0;
-            let updatedRows = 0;
-            const conflicts: SafeImportConflict[] = [];
-            for (const row of prepared.candidates) {
-              const result = await writeParsedRow(tx, {
-                row,
-                batchId: input.batchId,
-                fileSha256: claimed.fileSha256,
-                now,
-              });
-              if (result.outcome === "INSERT") insertedRows += 1;
-              else updatedRows += 1;
-              conflicts.push(...result.conflicts);
-            }
-            await appendBatchResults(tx, {
-              batchId: input.batchId,
-              insertedRows,
-              updatedRows,
-              skippedRows: prepared.skippedRows,
-              failedRows: prepared.failedRows,
-              issues: prepared.issues,
-              conflicts,
-            });
-          },
-          TRANSACTION_OPTIONS,
-        );
-      } catch {
-        await markBatchFailed(
-          db,
-          input.batchId,
-          batch.rows.length,
-          redactImportIssue({
-            row: batch.rows[0]?.sourceRow ?? 0,
-            column: null,
-            header: null,
-            reason: "BATCH_ROLLBACK",
-          }),
-          nowFrom(input),
-        );
-        const failed = await db.enterpriseImportBatch.findUniqueOrThrow({
-          where: { id: input.batchId },
-        });
-        return batchSummary(failed, false);
+    let snapshot: SnapshotFile;
+    try {
+      const sourcePath = await resolveEnterpriseImportFile({
+        importRoot,
+        storagePath: batch.storagePath,
+        mustExist: true,
+      });
+      await hardenStoredSourcePermissions(sourcePath);
+      snapshot = await copyBoundedSourceSnapshot(sourcePath, work);
+      if (snapshot.sha256 !== batch.fileSha256) {
+        return fail("SOURCE_FILE_INVALID");
       }
+    } catch {
+      return fail("SOURCE_FILE_INVALID");
     }
-  } catch {
-    await markBatchFailed(
-      db,
-      input.batchId,
-      0,
-      redactImportIssue({
-        row: 0,
-        column: null,
-        header: null,
-        reason: "PARSE_FAILED",
-      }),
-      nowFrom(input),
+
+    const seenUscc = new Set<string>();
+    let parsedBatch: AiqichaParseBatch | null = null;
+    try {
+      for await (const currentBatch of parseAiqichaWorkbookBatches(
+        snapshot.path,
+        {
+          fileName: batch.fileName,
+          mimeType: XLSX_MIME_TYPE,
+          tempDirectory: input.tempDirectory,
+          batchSize: PROCESS_BATCH_SIZE,
+        },
+      )) {
+        parsedBatch = currentBatch;
+        const plans = planParsedBatch(currentBatch, seenUscc);
+        const heartbeatNow = clock();
+        const leaseUntil = new Date(
+          heartbeatNow.getTime() + leaseDurationMs,
+        );
+        try {
+          await db.$transaction(
+            async (tx) => {
+              await renewImportLease(tx, {
+                batchId: input.batchId,
+                processingToken,
+                now: heartbeatNow,
+                leaseUntil,
+              });
+              const processed = await processParsedPlans(tx, {
+                batchId: input.batchId,
+                fileSha256: batch.fileSha256,
+                plans,
+                now: heartbeatNow,
+              });
+              const finishNow = clock();
+              await persistBatchProgress(tx, {
+                batchId: input.batchId,
+                processingToken,
+                now: finishNow,
+                leaseUntil: new Date(
+                  finishNow.getTime() + leaseDurationMs,
+                ),
+                progress: processed.progress,
+                issues: processed.issues,
+                conflicts: processed.conflicts,
+              });
+            },
+            TRANSACTION_OPTIONS,
+          );
+        } catch (error) {
+          if (error instanceof ImportLeaseLostError) throw error;
+          if (error instanceof ImportRowHashMismatchError) {
+            return fail(
+              "ROW_HASH_MISMATCH",
+              currentBatch.rows[0]?.sourceRow ?? 0,
+            );
+          }
+          return fail(
+            "BATCH_ROLLBACK",
+            currentBatch.rows[0]?.sourceRow ?? 0,
+          );
+        }
+      }
+    } catch (error) {
+      if (error instanceof ImportLeaseLostError) throw error;
+      return fail(
+        "PARSE_FAILED",
+        parsedBatch?.rows[0]?.sourceRow ?? 0,
+      );
+    }
+
+    const completionNow = clock();
+    const completionLease = new Date(
+      completionNow.getTime() + leaseDurationMs,
     );
-    const failed = await db.enterpriseImportBatch.findUniqueOrThrow({
+    try {
+      await db.$transaction(
+        async (tx) => {
+          await renewImportLease(tx, {
+            batchId: input.batchId,
+            processingToken,
+            now: completionNow,
+            leaseUntil: completionLease,
+          });
+          const rowResultCount =
+            await tx.enterpriseImportRowResult.count({
+              where: { batchId: input.batchId },
+            });
+          if (rowResultCount !== batch.totalRows) {
+            throw new ImportRowResultIncompleteError(
+              "企业导入行结果不完整",
+            );
+          }
+          const completed = await tx.enterpriseImportBatch.updateMany({
+            where: {
+              id: input.batchId,
+              status: "RUNNING",
+              processingToken,
+              leaseUntil: { gt: completionNow },
+            },
+            data: {
+              status: "COMPLETED",
+              processingToken: null,
+              leaseUntil: null,
+              completedAt: completionNow,
+            },
+          });
+          if (completed.count !== 1) {
+            throw new ImportLeaseLostError("企业导入批次租约已失效");
+          }
+        },
+        TRANSACTION_OPTIONS,
+      );
+    } catch (error) {
+      if (error instanceof ImportLeaseLostError) throw error;
+      if (error instanceof ImportRowResultIncompleteError) {
+        return fail("ROW_RESULT_INCOMPLETE");
+      }
+      return fail("BATCH_ROLLBACK");
+    }
+
+    const finalBatch = await db.enterpriseImportBatch.findUniqueOrThrow({
       where: { id: input.batchId },
     });
-    return batchSummary(failed, false);
-  }
-
-  const completed = await db.enterpriseImportBatch.updateMany({
-    where: { id: input.batchId, status: "RUNNING" },
-    data: {
-      status: "COMPLETED",
-      completedAt: nowFrom(input),
-    },
+    return batchSummary(finalBatch, false);
   });
-  if (completed.count !== 1) {
-    throw new ActionError("企业导入批次状态已变化");
-  }
-  const finalBatch = await db.enterpriseImportBatch.findUniqueOrThrow({
-    where: { id: input.batchId },
-  });
-  return batchSummary(finalBatch, false);
 }

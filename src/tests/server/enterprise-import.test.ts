@@ -1,18 +1,30 @@
 // @vitest-environment node
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PrismaClient } from "@prisma/client";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  classifyImportRecord,
-  importFingerprint,
+  enterpriseImportRowHash,
   previewEnterpriseImport,
   redactImportIssue,
   resolveEnterpriseImportFile,
 } from "@/server/enterprise/importer";
 import { PERMISSIONS } from "@/lib/roles/catalog";
+
+const yaml = require("js-yaml") as {
+  load(input: string): unknown;
+};
 
 const tempDirectories: string[] = [];
 
@@ -25,47 +37,18 @@ afterEach(async () => {
 });
 
 describe("企业导入幂等", () => {
-  it("同一信用代码更新已有企业", () => {
-    expect(
-      classifyImportRecord({
-        incomingUscc: "91440300MA5T000001",
-        existingEnterpriseId: "e1",
-      }),
-    ).toBe("UPDATE");
-  });
-
-  it("新信用代码插入企业", () => {
-    expect(
-      classifyImportRecord({
-        incomingUscc: "91440300MA5T000002",
-        existingEnterpriseId: null,
-      }),
-    ).toBe("INSERT");
-  });
-
-  it("同一企业且行指纹一致时跳过重复写入", () => {
-    expect(
-      classifyImportRecord({
-        incomingUscc: "91440300MA5T000001",
-        existingEnterpriseId: "e1",
-        incomingFingerprint: "same",
-        existingFingerprint: "same",
-      }),
-    ).toBe("SKIP");
-  });
-
   it("行指纹不受字段顺序影响", () => {
-    expect(importFingerprint({ a: 1, b: "x" })).toBe(
-      importFingerprint({ b: "x", a: 1 }),
+    expect(enterpriseImportRowHash({ a: 1, b: "x" })).toBe(
+      enterpriseImportRowHash({ b: "x", a: 1 }),
     );
   });
 
   it("行指纹稳定处理日期和嵌套数组", () => {
-    const first = importFingerprint({
+    const first = enterpriseImportRowHash({
       dates: [new Date("2026-01-02T00:00:00.000Z")],
       nested: { b: true, a: null },
     });
-    const second = importFingerprint({
+    const second = enterpriseImportRowHash({
       nested: { a: null, b: true },
       dates: [new Date("2026-01-02T00:00:00.000Z")],
     });
@@ -99,10 +82,12 @@ describe("企业导入安全摘要", () => {
 
 describe("企业导入入口契约", () => {
   it("权限目录注册企业导入全所权限", () => {
-    expect(
-      PERMISSIONS.find((item) => item.key === "enterprise.import"),
-    ).toMatchObject({
-      group: "客户",
+    const matches = PERMISSIONS.filter(
+      (item) => item.key === "enterprise.import",
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({
+      group: "企业档案",
       scopes: ["ALL"],
     });
   });
@@ -119,7 +104,7 @@ describe("企业导入入口契约", () => {
     ).rejects.toThrow("MIME");
   });
 
-  it("预览先将原始字节安全落盘，再由解析器拒绝损坏内容", async () => {
+  it("预览解析失败时不保留最终源文件或私有快照", async () => {
     const root = await mkdtemp(
       path.join(tmpdir(), "lawlink-enterprise-import-preview-"),
     );
@@ -129,6 +114,7 @@ describe("企业导入入口契约", () => {
     const db = {
       enterpriseImportBatch: {
         findUnique: async () => null,
+        count: async () => 0,
       },
     } as unknown as PrismaClient;
 
@@ -152,12 +138,52 @@ describe("企业导入入口契约", () => {
       "202612",
       `${fileSha256}.xlsx`,
     );
-    await expect(readFile(stored)).resolves.toEqual(bytes);
-    const storedMetadata = await stat(stored);
-    expect(storedMetadata.isFile()).toBe(true);
-    if (process.platform !== "win32") {
-      expect(storedMetadata.mode & 0o777).toBe(0o600);
-    }
+    await expect(stat(stored)).rejects.toMatchObject({ code: "ENOENT" });
+    const workRoot = path.join(root, "enterprise-aiqicha", ".work");
+    await expect(readdir(workRoot)).resolves.toEqual([]);
+  });
+});
+
+describe("企业导入构建上下文", () => {
+  it("imports/ 同时被 Git 与 Docker build context 排除", async () => {
+    const ignored = execFileSync(
+      "git",
+      ["check-ignore", "-v", "imports/enterprise-aiqicha/synthetic.xlsx"],
+      { cwd: process.cwd(), encoding: "utf8" },
+    );
+    expect(ignored).toContain("imports/");
+
+    const dockerignore = await readFile(
+      path.join(process.cwd(), ".dockerignore"),
+      "utf8",
+    );
+    expect(
+      dockerignore
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    ).toEqual(expect.arrayContaining(["imports/"]));
+  });
+
+  it("标准 Compose 为应用注入并持久化 APP_IMPORT_DIR", async () => {
+    const compose = yaml.load(
+      await readFile(path.join(process.cwd(), "docker-compose.yml"), "utf8"),
+    ) as {
+      services: {
+        app: {
+          environment: Record<string, string>;
+          volumes: string[];
+        };
+      };
+      volumes: Record<string, unknown>;
+    };
+    expect(compose.services.app.environment.APP_IMPORT_DIR).toBe(
+      "/app/imports",
+    );
+    expect(compose.services.app.volumes).toContain(
+      "app_imports:/app/imports",
+    );
+    expect(compose.volumes).toHaveProperty("app_imports");
   });
 });
 

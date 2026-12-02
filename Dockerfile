@@ -54,8 +54,8 @@ COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
 
 # backups/deploy 目录预先建好并授权：命名卷首次挂载会继承镜像内目录属主；
 # init overlay 将校验脚本只读挂载到 /app/deploy，以解析 /app/node_modules 中的 zod。
-RUN mkdir -p /app/storage /app/backups /app/deploy && \
-    chown -R nextjs:nodejs /app/storage /app/backups /app/deploy
+RUN mkdir -p /app/storage /app/imports /app/backups /app/deploy && \
+    chown -R nextjs:nodejs /app/storage /app/imports /app/backups /app/deploy
 
 USER nextjs
 EXPOSE 3000
