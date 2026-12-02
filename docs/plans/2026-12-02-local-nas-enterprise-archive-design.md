@@ -262,14 +262,17 @@ Client 1 ── N SalesLead
 
 电话完整号码加密保存；盲索引只用于精确检索。
 每家企业最多一个 `PRIMARY` 电话，迁移使用 partial unique index 约束。
+人工维护的主电话优先；相同 `(enterpriseId, blindIndex)` 合并，不自动把首个导入值提升为主电话。
 
 ### EnterpriseEmail
 
 - 加密值和盲索引。
+- `last4` 用于授权界面的安全识别。
 - 规范化邮箱用于同一企业去重。
 - 主邮箱/其他邮箱类型。
 
 每家企业最多一个 `PRIMARY` 邮箱，迁移使用 partial unique index 约束。
+人工维护的主邮箱优先；source-managed 主邮箱变更时先删除或降级旧 primary，再写入新 primary。
 
 ### EnterpriseFormerName
 
@@ -312,7 +315,15 @@ Client 1 ── N SalesLead
 - 部署前必须查询 `_prisma_migrations`，确认同名迁移不存在或 checksum 与当前文件一致。
 - 一旦迁移已应用，禁止原地修改该文件或 checksum；需要变更时新增后续迁移。
 - 迁移使用 session 级 `lock_timeout`，不显式 `BEGIN/COMMIT`，不得假定整文件失败后必然原子回滚。
+- 成功路径在迁移末尾执行 `RESET lock_timeout`，绝不泄漏到后续迁移；失败路径依赖连接关闭，设置只在当前 migration session 生效。
 - 核心迁移首先安装 `pg_trgm`，其余 DDL 失败时仍保留该可信扩展。
+- `CREATE EXTENSION` 需要迁移角色具备数据库 CREATE 权限；权限不足时由 DBA 审批后预安装扩展，不授予迁移角色超级用户。
+- 后续 DDL 失败后的恢复顺序：
+  1. 查询 `_prisma_migrations` 和 catalog，确认实际已创建对象。
+  2. 按明确名称逐项检查 enum、table、index、constraint、trigger、extension。
+  3. 必要时形成精确清理清单并完成备份、审批和人工执行。
+  4. 确认部分对象已清理后，可使用 `prisma migrate resolve --rolled-back <migration_name>` 标记失败迁移。
+  5. 严禁宽范围 `DROP`、`DROP SCHEMA` 或 `TRUNCATE`，不得实现自动清理脚本。
 
 ## 15. 搜索设计
 

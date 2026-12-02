@@ -765,6 +765,7 @@ model EnterpriseEmail {
   enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
   encryptedValue  String
   blindIndex      String
+  last4           String
   domain          String?
   kind            EnterpriseContactKind @default(OTHER)
   sourceIndex     Int?

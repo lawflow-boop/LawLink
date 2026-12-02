@@ -4,12 +4,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveEnterpriseSchemaPostgresConfig } from "@/tests/integration/enterprise-schema-postgres-config";
 
-// 默认不读取 DATABASE_URL，避免本地误连正式库。CI 可使用专用测试库；
-// 手工执行时优先设置 ENTERPRISE_SCHEMA_TEST_DATABASE_URL。
+const postgresConfig = resolveEnterpriseSchemaPostgresConfig(process.env);
 const testDatabaseUrl =
-  process.env.ENTERPRISE_SCHEMA_TEST_DATABASE_URL ??
-  (process.env.CI ? process.env.DATABASE_URL : undefined);
+  postgresConfig.mode === "run" ? postgresConfig.url : undefined;
 
 const migrationNames = [
   "20261202150000_enterprise_archive",
@@ -47,15 +46,43 @@ const hashMigration = (sql: string, lineEnding: "raw" | "lf" | "crlf") => {
 
 let savepointCounter = 0;
 
+type SqlErrorExpectation = {
+  sqlState: string;
+  constraint?: string;
+  prismaCode?: string;
+  message?: RegExp;
+};
+
 const expectSqlError = async (
   tx: Transaction,
   operation: () => Promise<unknown>,
-  message: RegExp,
+  expected: SqlErrorExpectation,
 ) => {
   const savepoint = `enterprise_schema_expected_error_${++savepointCounter}`;
   await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
   try {
-    await expect(operation()).rejects.toThrow(message);
+    let caught: unknown;
+    try {
+      await operation();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const error = caught as Error & {
+      code?: string;
+      meta?: Record<string, unknown>;
+    };
+    const detail = `${error.code ?? ""}\n${error.message}\n${JSON.stringify(error.meta ?? {})}`;
+    if (expected.prismaCode) {
+      expect(error.code).toBe(expected.prismaCode);
+    }
+    expect(detail).toContain(expected.sqlState);
+    if (expected.constraint) {
+      expect(detail).toContain(expected.constraint);
+    }
+    if (expected.message) {
+      expect(detail).toMatch(expected.message);
+    }
   } finally {
     await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
     await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
@@ -84,7 +111,15 @@ const withRollback = async (run: (tx: Transaction) => Promise<void>) => {
 
 const blind = (character: string) => character.repeat(64);
 
-describe.skipIf(!testDatabaseUrl)(
+if (postgresConfig.mode === "fail") {
+  describe("企业档案 PostgreSQL 测试环境守卫", () => {
+    it("专用测试数据库配置有效", () => {
+      throw new Error(postgresConfig.reason);
+    });
+  });
+}
+
+describe.skipIf(postgresConfig.mode !== "run")(
   "企业档案 PostgreSQL 集成契约",
   () => {
     it("已应用迁移 checksum 与仓库文件一致", async () => {
@@ -144,6 +179,7 @@ describe.skipIf(!testDatabaseUrl)(
           AND (
             ("table_name" = 'EnterpriseArchive' AND "column_name" IN ('establishedAt', 'approvedAt'))
             OR ("table_name" = 'EnterpriseImportBatch' AND "column_name" = 'errorSummary')
+            OR ("table_name" = 'EnterpriseEmail' AND "column_name" = 'last4')
           )
       `;
       expect(columns).toEqual(
@@ -162,6 +198,11 @@ describe.skipIf(!testDatabaseUrl)(
             table_name: "EnterpriseImportBatch",
             column_name: "errorSummary",
             data_type: "jsonb",
+          }),
+          expect.objectContaining({
+            table_name: "EnterpriseEmail",
+            column_name: "last4",
+            data_type: "text",
           }),
         ]),
       );
@@ -340,7 +381,10 @@ describe.skipIf(!testDatabaseUrl)(
               ${"PRIMARY"}, CURRENT_TIMESTAMP
             )
           `,
-          /unique constraint/i,
+          {
+            sqlState: "23505",
+            constraint: "EnterprisePhone_enterpriseId_primary_key",
+          },
         );
         await expectSqlError(
           tx,
@@ -354,7 +398,10 @@ describe.skipIf(!testDatabaseUrl)(
               ${"PRIMARY"}, CURRENT_TIMESTAMP
             )
           `,
-          /unique constraint/i,
+          {
+            sqlState: "23505",
+            constraint: "EnterpriseEmail_enterpriseId_primary_key",
+          },
         );
         await expectSqlError(
           tx,
@@ -363,7 +410,11 @@ describe.skipIf(!testDatabaseUrl)(
             SET "registeredCapitalAmount" = -1, "updatedAt" = CURRENT_TIMESTAMP
             WHERE "id" = ${ids.archive}
           `,
-          /registeredCapitalAmount_nonnegative/i,
+          {
+            sqlState: "23514",
+            constraint:
+              "EnterpriseArchive_registeredCapitalAmount_nonnegative",
+          },
         );
         await expectSqlError(
           tx,
@@ -372,7 +423,10 @@ describe.skipIf(!testDatabaseUrl)(
             SET "paidCapitalAmount" = -1, "updatedAt" = CURRENT_TIMESTAMP
             WHERE "id" = ${ids.archive}
           `,
-          /paidCapitalAmount_nonnegative/i,
+          {
+            sqlState: "23514",
+            constraint: "EnterpriseArchive_paidCapitalAmount_nonnegative",
+          },
         );
         await expectSqlError(
           tx,
@@ -381,7 +435,10 @@ describe.skipIf(!testDatabaseUrl)(
             SET "insuredCount" = -1, "updatedAt" = CURRENT_TIMESTAMP
             WHERE "id" = ${ids.archive}
           `,
-          /insuredCount_nonnegative/i,
+          {
+            sqlState: "23514",
+            constraint: "EnterpriseArchive_insuredCount_nonnegative",
+          },
         );
         await expectSqlError(
           tx,
@@ -394,7 +451,10 @@ describe.skipIf(!testDatabaseUrl)(
               ${"   "}, ${"encrypted-other"}, ${blind("1")}, ${"X123"}
             )
           `,
-          /other_label_required/i,
+          {
+            sqlState: "23514",
+            constraint: "EnterpriseIdentifier_other_label_required",
+          },
         );
 
         const formatViolations = [
@@ -412,7 +472,11 @@ describe.skipIf(!testDatabaseUrl)(
                   ${"MANUAL"}, CURRENT_TIMESTAMP
                 )
               `,
-            error: /unifiedSocialCreditCodeBlind_format/i,
+            error: {
+              sqlState: "23514",
+              constraint:
+                "EnterpriseArchive_unifiedSocialCreditCodeBlind_format",
+            },
           },
           {
             label: "USCC last4",
@@ -428,7 +492,11 @@ describe.skipIf(!testDatabaseUrl)(
                   ${"MANUAL"}, CURRENT_TIMESTAMP
                 )
               `,
-            error: /unifiedSocialCreditCodeLast4_format/i,
+            error: {
+              sqlState: "23514",
+              constraint:
+                "EnterpriseArchive_unifiedSocialCreditCodeLast4_format",
+            },
           },
           {
             label: "identifier blind",
@@ -443,7 +511,10 @@ describe.skipIf(!testDatabaseUrl)(
                   ${"G".repeat(64)}, ${"G123"}
                 )
               `,
-            error: /EnterpriseIdentifier_blindIndex_format/i,
+            error: {
+              sqlState: "23514",
+              constraint: "EnterpriseIdentifier_blindIndex_format",
+            },
           },
           {
             label: "identifier last4",
@@ -458,7 +529,10 @@ describe.skipIf(!testDatabaseUrl)(
                   ${blind("3")}, ${"G12"}
                 )
               `,
-            error: /EnterpriseIdentifier_last4_format/i,
+            error: {
+              sqlState: "23514",
+              constraint: "EnterpriseIdentifier_last4_format",
+            },
           },
           {
             label: "phone blind",
@@ -473,7 +547,10 @@ describe.skipIf(!testDatabaseUrl)(
                   ${"9012"}, ${"OTHER"}, CURRENT_TIMESTAMP
                 )
               `,
-            error: /EnterprisePhone_blindIndex_format/i,
+            error: {
+              sqlState: "23514",
+              constraint: "EnterprisePhone_blindIndex_format",
+            },
           },
           {
             label: "phone last4",
@@ -488,7 +565,10 @@ describe.skipIf(!testDatabaseUrl)(
                   ${"90-2"}, ${"OTHER"}, CURRENT_TIMESTAMP
                 )
               `,
-            error: /EnterprisePhone_last4_format/i,
+            error: {
+              sqlState: "23514",
+              constraint: "EnterprisePhone_last4_format",
+            },
           },
           {
             label: "email blind",
@@ -503,7 +583,10 @@ describe.skipIf(!testDatabaseUrl)(
                   ${"E789"}, ${"OTHER"}, CURRENT_TIMESTAMP
                 )
               `,
-            error: /EnterpriseEmail_blindIndex_format/i,
+            error: {
+              sqlState: "23514",
+              constraint: "EnterpriseEmail_blindIndex_format",
+            },
           },
           {
             label: "email last4",
@@ -518,7 +601,10 @@ describe.skipIf(!testDatabaseUrl)(
                   ${".com"}, ${"OTHER"}, CURRENT_TIMESTAMP
                 )
               `,
-            error: /EnterpriseEmail_last4_format/i,
+            error: {
+              sqlState: "23514",
+              constraint: "EnterpriseEmail_last4_format",
+            },
           },
         ];
         for (const violation of formatViolations) {
@@ -530,14 +616,20 @@ describe.skipIf(!testDatabaseUrl)(
           () => tx.$executeRaw`
             DELETE FROM "EnterpriseImportBatch" WHERE "id" = ${ids.batch}
           `,
-          /sourceBatchId_fkey/i,
+          {
+            sqlState: "23503",
+            constraint: "sourceBatchId_fkey",
+          },
         );
         await expectSqlError(
           tx,
           () => tx.$executeRaw`
             DELETE FROM "EnterpriseArchive" WHERE "id" = ${ids.archive}
           `,
-          /禁止硬删除/,
+          {
+            sqlState: "P0001",
+            message: /EnterpriseArchive 禁止硬删除/,
+          },
         );
 
         const disposablePhoneId = `disposable-phone-${randomUUID()}`;

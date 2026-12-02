@@ -379,7 +379,11 @@ describe("企业档案 Prisma 契约", () => {
 - 两个迁移使用 session 级 `SET lock_timeout`，不显式 `BEGIN/COMMIT`。
 - 核心迁移首先安装 `pg_trgm`。
 - blind index 为 64 位小写 hex，last4 为 4 位 ASCII 字母数字。
+- 静态测试必须确认每个 CHECK 引用的列真实存在。
 - 迁移文件包含 `_prisma_migrations` 前置检查说明；已应用迁移不得原地修改 checksum。
+- 两份迁移成功抵达末尾时执行 `RESET lock_timeout`。
+- PostgreSQL 集成测试只读取 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL`，CI 缺失时失败，不读取通用 `DATABASE_URL`。
+- 约束断言优先使用 SQLSTATE 和 constraint/index 名称。
 
 **Step 2: Add enums and models**
 
@@ -490,6 +494,7 @@ model EnterpriseEmail {
   enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
   encryptedValue  String
   blindIndex      String
+  last4           String
   domain          String?
   kind            EnterpriseContactKind @default(OTHER)
   sourceIndex     Int?
@@ -600,6 +605,14 @@ SET lock_timeout = '5s';
 
 不要显式 `BEGIN/COMMIT`，也不要假定 Prisma 一定把整份迁移放在单一事务中。迁移失败后按实际 catalog 状态检查并人工恢复。
 
+迁移末尾：
+
+```sql
+RESET lock_timeout;
+```
+
+成功路径不得把 `lock_timeout` 泄漏给后续迁移；失败路径依赖当前 migration connection 关闭，不能依赖末尾 `RESET` 已执行。
+
 核心迁移在任何其他对象之前安装：
 
 ```sql
@@ -682,6 +695,14 @@ ON "EnterpriseFormerName" USING GIN ("normalizedName" gin_trgm_ops);
 
 Client 的 `enterpriseArchiveId`、索引和外键放入 `20261202151000_client_enterprise_archive_link`，迁移注释须明确要求先完成一致性备份并在维护窗口执行。
 
+扩展或后续 DDL 失败时：
+
+1. 查询 `_prisma_migrations` 与 catalog，确认 enum、table、index、constraint、trigger、extension 的实际状态。
+2. 需要清理时先备份并审批，只按明确对象名逐项处理。
+3. 精确清理后可执行 `prisma migrate resolve --rolled-back <migration_name>`。
+4. 禁止宽范围 `DROP`、`DROP SCHEMA`、`TRUNCATE`，不实现自动清理脚本。
+5. `pg_trgm` 权限不足时由 DBA 审批预安装，不授予迁移角色超级用户。
+
 **Step 4: Generate, migrate, test**
 
 ```powershell
@@ -699,7 +720,9 @@ $env:ENTERPRISE_SCHEMA_TEST_DATABASE_URL = "postgresql://..."
 npm run test:run -- src/tests/integration/enterprise-schema.postgres.test.ts
 ```
 
-测试须使用事务回滚清理数据，验证 catalog、checksum、约束、trigger 和 `RESTRICT` 行为；本地未配置测试库时报告 skipped，不得用正式库代替。
+测试只读取 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL`，不得回退到通用 `DATABASE_URL`。CI 缺少该变量时必须失败；本地未配置时可 skipped。URL 必须指向库名含 `test`、`ci` 或 `integration` 的 PostgreSQL，并拒绝 production/live/shared 明显标记。
+
+测试须使用事务回滚清理数据，验证 catalog、checksum、约束、trigger 和 `RESTRICT` 行为。约束错误优先断言 SQLSTATE 和 constraint/index 名称，减少对英文错误文本的依赖。
 
 **Step 5: Commit**
 
@@ -892,10 +915,14 @@ Reuse the same `STORAGE_ENCRYPTION_KEY` master key through the existing storage 
 `upsertEnterprisePhones(tx, enterpriseId, values)`:
 
 - Normalize and deduplicate.
-- Upsert by `(enterpriseId, blindIndex)`.
-- First value marked `PRIMARY`.
+- Match by `(enterpriseId, blindIndex)`; merging the same blind index must not create duplicate rows.
+- Existing manual rows are authoritative: preserve manual value, kind and verification state.
+- A manual `PRIMARY` always wins over imported source data.
+- A source-managed `PRIMARY` may be updated only when no manual primary exists.
+- When the incoming source primary differs, first remove or demote the old source-managed `PRIMARY` in the same transaction, then write the new primary.
+- Never automatically promote the first processed value or any upserted row to `PRIMARY`.
 
-`upsertEnterpriseEmails` follows the same pattern.
+`upsertEnterpriseEmails` follows the same merge and primary coordination rules and persists its own `last4`.
 
 **Step 3: Run tests and commit**
 

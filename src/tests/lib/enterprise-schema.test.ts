@@ -87,6 +87,13 @@ describe("企业档案 Prisma 契约", () => {
     });
   });
 
+  it("主邮箱保存独立的 last4", () => {
+    expect(field("EnterpriseEmail", "last4")).toMatchObject({
+      isRequired: true,
+      type: "String",
+    });
+  });
+
   it("EnterpriseIdentifier 仅保存密文和域分离盲索引", () => {
     const identifierFields = model("EnterpriseIdentifier")?.fields.map(
       (item) => item.name,
@@ -149,6 +156,7 @@ describe("企业档案 Prisma 契约", () => {
 
   it("企业编号以盲索引唯一，OTHER 必须有子类型标签", async () => {
     const { sql } = await migrations();
+    expect(tableDdl(sql, "EnterpriseIdentifier")).toContain('"label"');
     expect(sql).toContain(
       'CREATE UNIQUE INDEX "EnterpriseIdentifier_blindIndex_key"',
     );
@@ -184,6 +192,14 @@ describe("企业档案 Prisma 契约", () => {
 
   it("资本金额和参保人数有非负 CHECK", async () => {
     const { sql } = await migrations();
+    const archiveDdl = tableDdl(sql, "EnterpriseArchive");
+    for (const column of [
+      "registeredCapitalAmount",
+      "paidCapitalAmount",
+      "insuredCount",
+    ]) {
+      expect(archiveDdl).toContain(`"${column}"`);
+    }
     expect(sql).toContain(
       'CONSTRAINT "EnterpriseArchive_registeredCapitalAmount_nonnegative" CHECK ("registeredCapitalAmount" >= 0)',
     );
@@ -220,6 +236,14 @@ describe("企业档案 Prisma 契约", () => {
     expect(core).toContain("不得假定整文件原子回滚");
   });
 
+  it("两份迁移末尾 RESET lock_timeout", async () => {
+    const { core, client } = await migrations();
+    expect(core.trimEnd()).toMatch(/RESET lock_timeout;$/);
+    expect(client.trimEnd()).toMatch(/RESET lock_timeout;$/);
+    expect(core).toContain("成功路径绝不泄漏");
+    expect(client).toContain("成功路径绝不泄漏");
+  });
+
   it("pg_trgm 扩展位于核心迁移所有对象之前", async () => {
     const { core } = await migrations();
     const extensionIndex = core.indexOf(
@@ -250,11 +274,13 @@ describe("企业档案 Prisma 契约", () => {
     ] as const;
 
     for (const [table, column] of blindChecks) {
+      expect(tableDdl(core, table)).toContain(`"${column}"`);
       expect(core).toContain(
         `CONSTRAINT "${table}_${column}_format" CHECK ("${column}" ~ '^[0-9a-f]{64}$')`,
       );
     }
     for (const [table, column] of last4Checks) {
+      expect(tableDdl(core, table)).toContain(`"${column}"`);
       expect(core).toContain(
         `CONSTRAINT "${table}_${column}_format" CHECK ("${column}" ~ '^[A-Za-z0-9]{4}$')`,
       );

@@ -90,6 +90,7 @@ CREATE TABLE "EnterpriseEmail" (
     "enterpriseId" TEXT NOT NULL,
     "encryptedValue" TEXT NOT NULL,
     "blindIndex" TEXT NOT NULL,
+    "last4" TEXT NOT NULL,
     "domain" TEXT,
     "kind" "EnterpriseContactKind" NOT NULL DEFAULT 'OTHER',
     "sourceIndex" INTEGER,
@@ -304,3 +305,7 @@ ON "EnterpriseArchive" USING GIN ("normalizedLegalRepresentative" gin_trgm_ops);
 -- CreateIndex
 CREATE INDEX "EnterpriseFormerName_normalizedName_trgm"
 ON "EnterpriseFormerName" USING GIN ("normalizedName" gin_trgm_ops);
+
+-- 成功路径绝不泄漏 lock_timeout 到后续迁移，并在末尾显式恢复 session 配置。
+-- 失败路径依赖连接关闭；RESET 仅在当前 migration session 成功抵达末尾时执行。
+RESET lock_timeout;

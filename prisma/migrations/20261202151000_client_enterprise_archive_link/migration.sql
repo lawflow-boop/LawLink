@@ -15,3 +15,7 @@ CREATE INDEX "Client_enterpriseArchiveId_idx" ON "Client"("enterpriseArchiveId")
 
 -- AddForeignKey
 ALTER TABLE "Client" ADD CONSTRAINT "Client_enterpriseArchiveId_fkey" FOREIGN KEY ("enterpriseArchiveId") REFERENCES "EnterpriseArchive"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- 成功路径绝不泄漏 lock_timeout 到后续迁移，并在末尾显式恢复 session 配置。
+-- 失败路径依赖连接关闭；RESET 仅在当前 migration session 成功抵达末尾时执行。
+RESET lock_timeout;
