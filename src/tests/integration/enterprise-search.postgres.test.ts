@@ -20,6 +20,8 @@ import {
   LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
   searchEnterpriseArchives,
   TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS,
+  TWO_CHARACTER_SEARCH_TRANSACTION_TIMEOUT_MS,
+  type EnterpriseSearchDatabase,
 } from "@/server/enterprise/search";
 import { resolveEnterpriseSchemaPostgresConfig } from "@/tests/integration/enterprise-schema-postgres-config";
 
@@ -288,7 +290,7 @@ async function createLargeSearchCorpus(count = 5_000) {
         ${updatedAt} - (i % 30) * interval '1 minute'
       FROM generate_series(1, ${count}) AS i
     `);
-  }, { timeout: 60_000 });
+  }, { timeout: 120_000 });
 
   fixtureIds.push(...currentIds, ...formerIds, ...legalIds);
   await prisma.$executeRawUnsafe(
@@ -717,7 +719,7 @@ async function destroyFixtures() {
         where: { id: { in: fixtureIds } },
       });
     },
-    { timeout: 60_000 },
+    { timeout: 120_000 },
   );
 }
 
@@ -733,7 +735,7 @@ beforeAll(() => {
 afterAll(async () => {
   await destroyFixtures();
   await prisma?.$disconnect();
-}, 60_000);
+}, 120_000);
 
 if (postgresConfig.mode === "fail") {
   describe("企业检索 PostgreSQL 测试环境守卫", () => {
@@ -1054,6 +1056,35 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).toBeGreaterThan(0);
     });
 
+    it("两字真实 Prisma 交互事务携带 2.5 秒总超时，三字不携带", async () => {
+      const target = await createEnterpriseFixture({
+        label: "华为事务超时企业有限公司",
+      });
+      const transactionOptions: Array<{ timeout: number } | undefined> = [];
+      const database = {
+        enterpriseArchive: prisma.enterpriseArchive,
+        enterpriseIdentifier: prisma.enterpriseIdentifier,
+        enterprisePhone: prisma.enterprisePhone,
+        enterpriseEmail: prisma.enterpriseEmail,
+        $queryRaw: prisma.$queryRaw.bind(prisma),
+        $transaction: (
+          callback: Parameters<typeof prisma.$transaction>[0],
+          options?: { timeout: number },
+        ) => {
+          transactionOptions.push(options);
+          return prisma.$transaction(callback as never, options);
+        },
+      } as unknown as EnterpriseSearchDatabase;
+
+      await searchEnterpriseArchives("华为", {}, database);
+      await searchEnterpriseArchives(target.name, {}, database);
+
+      expect(transactionOptions).toEqual([
+        { timeout: TWO_CHARACTER_SEARCH_TRANSACTION_TIMEOUT_MS },
+        undefined,
+      ]);
+    });
+
     it("固定 700 分前缀层在 LIMIT 前按 updatedAt 和 ID 稳定排序", async () => {
       const corpus = await createPrefixTieCorpus();
 
@@ -1183,7 +1214,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
         ),
         "EnterpriseArchive_legalRepresentative_trgm",
       );
-    }, 120_000);
+    }, 180_000);
 
     it("软删除企业不进入模糊候选和最终结果", async () => {
       const deleted = await createEnterpriseFixture({

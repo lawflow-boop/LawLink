@@ -79,6 +79,7 @@ export const ENTERPRISE_NAME_SIMILARITY_THRESHOLD = 0.22;
 export const LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD = 0.35;
 export const LEGAL_REPRESENTATIVE_RANK_MAX = 400;
 export const TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS = 2_000;
+export const TWO_CHARACTER_SEARCH_TRANSACTION_TIMEOUT_MS = 2_500;
 export { MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH };
 const STANDARD_IDENTIFIER_TYPES: readonly EnterpriseIdentifierType[] = [
   "TAXPAYER_ID",
@@ -740,6 +741,7 @@ async function searchText(
     normalized,
     filters,
   );
+  // statement_timeout bounds each SQL; Prisma timeout bounds both statements.
   const candidateRows = await db.$transaction(async (tx) => {
     if (queryLength === 2) {
       await tx.$queryRaw(Prisma.sql`
@@ -761,9 +763,11 @@ async function searchText(
     const nameRows = await tx.$queryRaw<FuzzySearchRow[]>(nameQuery);
     const legalRows = await tx.$queryRaw<LegalCandidateRow[]>(legalQuery);
     return { legalRows, nameRows };
-  });
+  }, queryLength === 2
+    ? { timeout: TWO_CHARACTER_SEARCH_TRANSACTION_TIMEOUT_MS }
+    : undefined);
 
-  return mergeEnterpriseSearchResults([
+  const mergedCandidates = [
     ...candidateRows.nameRows.map((row) => ({
       id: row.id,
       name: row.name,
@@ -795,7 +799,15 @@ async function searchText(
           ? legalRepresentativeFallbackRank(Number(row.similarity))
           : legalRepresentativeRank(Number(row.similarity)),
     })),
-  ]);
+  ].sort((left, right) => {
+    if (left.rank !== right.rank) return right.rank - left.rank;
+    const updatedDifference =
+      right.updatedAt.getTime() - left.updatedAt.getTime();
+    if (updatedDifference !== 0) return updatedDifference;
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+  });
+
+  return mergeEnterpriseSearchResults(mergedCandidates);
 }
 
 async function executeEnterpriseSearch(

@@ -371,8 +371,10 @@ PostgreSQL 启用 `pg_trgm`，建立 GIN 索引：
 
 两字查询保留 exact/prefix/contains 的业务可用性，作为明确的受限扫描
 fallback：不宣称 `ILIKE '%xx%'` 有可靠的 pg_trgm 索引，事务内设置
-`statement_timeout = 2000ms`，各分支仍独立限 50。当前 9,119 条本地样本
-可按此口径使用；大库必须改用 `pg_bigm` 或专用 bigram/生成列索引。
+`statement_timeout = 2000ms`（每条 SQL），并使用 Prisma interactive
+transaction `timeout = 2500ms`（整个名称+法人 fallback 事务）；二者不是
+单一总超时。各分支仍独立限 50。当前 9,119 条本地样本可按此口径使用；
+大库必须改用 `pg_bigm` 或专用 bigram/生成列索引。
 pg_trgm 对两字字符串的 similarity 为 0，因此两字 fallback 使用显式权重：
 名称/曾用名 contains 为 500；法人 exact/prefix/contains 分别为
 400/300/200。该权重只适用于受限 fallback，不改变三字以上 trigram 与
@@ -383,9 +385,11 @@ PostgreSQL 自然计划验证必须使用专用测试库，执行 `VACUUM (ANALY
 GIN fastupdate pending list）与
 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`，同时断言具体 GIN 索引名及
 不存在 `Seq Scan`/`Parallel Seq Scan`。2026-12-03 已在临时本地
-PostgreSQL 18 ICU zh-CN 库实际跑通 Task9 PG 套件 14/14；CI 的 PostgreSQL
+PostgreSQL 18 ICU zh-CN 库实际跑通 Task9 PG 套件 15/15；CI 的 PostgreSQL
 16 验证仍待执行，不能以本地 PG18 结果代替。未配置专用测试 URL 时只能记为
-skipped，不得写成通过。
+skipped，不得写成通过。当前自然计划语料实际插入 15,000 条企业主档和
+5,000 条曾用名；大型语料创建/清理及 `afterAll` 超时为 120 秒，EXPLAIN
+用例超时为 180 秒。
 
 ## 16. 权限
 

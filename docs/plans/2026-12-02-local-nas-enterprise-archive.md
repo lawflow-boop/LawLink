@@ -1437,7 +1437,7 @@ await prisma.$transaction(async (tx) => {
     /* self-contained bounded legalRepresentative builder */
   );
   return [...names, ...legalRepresentatives];
-});
+}, queryLength === 2 ? { timeout: 2500 } : undefined);
 ```
 
 For three-or-more-character queries the legal builder is self-contained:
@@ -1452,10 +1452,12 @@ representative support exact, prefix and contains matching as a limited
 fallback. PostgreSQL has no reliable 2-character trigram index for
 `ILIKE '%xx%'`; this path may scan and is explicitly **not** claimed as an
 indexed trigram match. The search transaction sets a transaction-local
-`statement_timeout` of 2,000 ms, and every fallback branch remains separately
-limited to 50. The documented 9,119-row sample archive is expected to tolerate
-this fallback. Larger archives must move to a dedicated bigram solution such
-as `pg_bigm` or a generated bigram index rather than increasing this timeout.
+`statement_timeout` of 2,000 ms for each statement and a Prisma interactive
+transaction timeout of 2,500 ms for the whole two-statement fallback; these are
+not one single total timeout. Every fallback branch remains separately limited
+to 50. The documented 9,119-row sample archive is expected to tolerate this
+fallback. Larger archives must move to a dedicated bigram solution such as
+`pg_bigm` or a generated bigram index rather than increasing these timeouts.
 Because pg_trgm returns zero similarity for two-character strings, the
 two-character fallback uses explicit branch weights: name/former-name contains
 is 500; legal exact/prefix/contains is 400/300/200. These weights are only for
@@ -1470,7 +1472,8 @@ Fuzzy filters (status/industry/province/city/district) apply inside every raw
 candidate branch. PostgreSQL integration tests must run only against the
 dedicated test database and are skipped locally when
 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL` is absent. CI is required to seed at
-least 3,000 distribution-varied synthetic rows, run `VACUUM (ANALYZE)` to
+The current performance corpus inserts 15,000 distribution-varied enterprise
+rows and 5,000 former-name rows, runs `VACUUM (ANALYZE)` to
 flush the GIN fastupdate pending list, and verify natural
 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` plans separately for current
 name middle substring, former name middle substring and legal representative.
@@ -1479,10 +1482,11 @@ The assertions require the concrete trigram GIN index name and no full-table
 `Parallel Seq Scan`. A forced `enable_seqscan = off` plan may remain only as a
 supplementary diagnostic, not as the primary proof. On 2026-12-03 the Task9 PG
 suite was actually run against a temporary local PostgreSQL 18 ICU zh-CN
-database after all migrations: 14/14 passed. CI PostgreSQL 16 validation is
+database after all migrations: 15/15 passed. CI PostgreSQL 16 validation is
 still pending and must not be inferred from the local PG18 result. When
 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL` is absent, these tests are skipped, not
-passed.
+passed. The large performance/cleanup transaction and `afterAll` hooks use
+120-second timeouts, and the EXPLAIN test uses 180 seconds.
 
 Phone/email exact candidates use a deterministic order:
 

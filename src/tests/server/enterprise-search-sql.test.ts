@@ -14,6 +14,7 @@ import {
   escapeEnterpriseLikePattern,
   searchEnterpriseArchives,
   TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS,
+  TWO_CHARACTER_SEARCH_TRANSACTION_TIMEOUT_MS,
   type EnterpriseSearchDatabase,
 } from "@/server/enterprise/search";
 
@@ -53,7 +54,11 @@ function createSearchDb() {
     $transaction: vi.fn(
       async (
         callback: (tx: { $queryRaw: typeof transactionRaw }) => Promise<unknown>,
-      ) => callback({ $queryRaw: transactionRaw }),
+        options?: { timeout: number },
+      ) => {
+        void options;
+        return callback({ $queryRaw: transactionRaw });
+      },
     ),
   };
 
@@ -425,6 +430,7 @@ describe("企业精确检索路径", () => {
     expect(mocks.enterpriseArchive.findMany).not.toHaveBeenCalled();
     expect(mocks.$queryRaw).not.toHaveBeenCalled();
     expect(mocks.$transaction).toHaveBeenCalledOnce();
+    expect(mocks.$transaction.mock.calls[0]?.[1]).toBeUndefined();
     const thresholdCall = mocks.transactionRaw.mock.calls[0]?.[0] as
       | { strings?: string[]; values?: unknown[] }
       | undefined;
@@ -471,6 +477,9 @@ describe("企业精确检索路径", () => {
     const results = await searchEnterpriseArchives("上海", {}, db);
 
     expect(mocks.$transaction).toHaveBeenCalledOnce();
+    expect(mocks.$transaction.mock.calls[0]?.[1]).toEqual({
+      timeout: TWO_CHARACTER_SEARCH_TRANSACTION_TIMEOUT_MS,
+    });
     expect(mocks.transactionRaw).toHaveBeenCalledTimes(3);
     const timeoutCall = mocks.transactionRaw.mock.calls[0]?.[0] as
       | { strings?: string[]; values?: unknown[] }
@@ -487,6 +496,59 @@ describe("企业精确检索路径", () => {
     expect(results.map((item) => [item.id, item.rank])).toEqual([
       ["enterprise-1", 800],
       ["legal-exact", 400],
+    ]);
+  });
+
+  it("名称与法人同分时统一按 updatedAt DESC、id ASC 稳定排序", async () => {
+    const { db, mocks } = createSearchDb();
+    const at = (minute: number) =>
+      new Date(`2026-12-01T10:${String(minute).padStart(2, "0")}:00.000Z`);
+    mocks.transactionRaw
+      .mockResolvedValueOnce([{ setConfig: "0.22" }])
+      .mockResolvedValueOnce([
+        {
+          ...summary,
+          id: "name-z",
+          name: "名称旧结果",
+          score: 300,
+          updatedAt: at(0),
+        },
+        {
+          ...summary,
+          id: "name-b",
+          name: "名称同刻结果",
+          score: 300,
+          updatedAt: at(1),
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          ...summary,
+          id: "legal-z",
+          name: "法人新结果",
+          similarity: 0.75,
+          updatedAt: at(2),
+        },
+        {
+          ...summary,
+          id: "legal-a",
+          name: "法人同刻结果",
+          similarity: 0.75,
+          updatedAt: at(1),
+        },
+      ]);
+
+    const results = await searchEnterpriseArchives(
+      "同分稳定排序企业",
+      {},
+      db,
+    );
+
+    expect(results.map((item) => item.id)).toEqual([
+      "legal-z",
+      "legal-a",
+      "name-b",
+      "name-z",
     ]);
   });
 
