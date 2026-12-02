@@ -21,20 +21,17 @@ export type EnterpriseContactUpsertValue =
 export type EnterpriseContactUpsertOptions = {
   /** 本次输入是否为导入源管理；默认为 true。 */
   isSourceManaged?: boolean;
-  /** `isSourceManaged` 的兼容别名。 */
-  sourceManaged?: boolean;
-  /** 是否移除本次未出现的旧 source-managed 记录；默认为 true。 */
+  /**
+   * 只允许完整全量导入显式开启。默认 false，仅更新本次提供的行，
+   * 不清理本次未出现的 source-managed 记录。
+   */
   replaceSourceManaged?: boolean;
   /** 本次导入声明的主联系方式。 */
   primary?: string | null;
-  /** `primary` 的兼容别名。 */
-  primaryValue?: string | null;
   /** 来源行号，可被单个 value 覆盖。 */
   sourceRowNumber?: number | null;
   /** 首个值的 sourceIndex；默认从 0 开始。 */
   sourceIndexStart?: number;
-  /** 人工主值冲突时，将源主值保存为 OTHER，或直接跳过该源值。 */
-  primaryConflictStrategy?: "STORE_OTHER" | "SKIP";
 };
 
 export type EnterpriseContactConflict = {
@@ -42,21 +39,21 @@ export type EnterpriseContactConflict = {
   reason: "MANUAL_PRIMARY_WINS" | "MANUAL_RECORD_PRESERVED";
   blindIndex: string;
   last4: string;
-  storedAs: "OTHER" | "SKIPPED";
+  storedAs: "OTHER";
 };
 
 export type EnterpriseContactPrimaryResult =
   | "NO_PRIMARY"
   | "SOURCE_PRIMARY_WRITTEN"
   | "MANUAL_PRIMARY_WRITTEN"
-  | "MANUAL_PRIMARY_RETAINED";
+  | "MANUAL_PRIMARY_PRESERVED"
+  | "MANUAL_RECORD_PRESERVED";
 
 export type EnterpriseContactUpsertResult = {
   processed: number;
   created: number;
   updated: number;
   merged: number;
-  skipped: number;
   deleted: number;
   primaryResult: EnterpriseContactPrimaryResult;
   conflicts: EnterpriseContactConflict[];
@@ -88,25 +85,27 @@ type ContactWriteData = PreparedContact & {
 type ContactOperations = {
   entity: "PHONE" | "EMAIL";
   seal: (value: string) => SealedEnterpriseContact;
+  lockEnterprise: () => Promise<number>;
   findMany: () => Promise<ExistingContactRow[]>;
   create: (data: ContactWriteData) => Promise<unknown>;
-  update: (id: string, data: Partial<ContactWriteData>) => Promise<unknown>;
-  demoteSourcePrimary: () => Promise<unknown>;
-  deleteByIds: (ids: string[]) => Promise<unknown>;
+  updateSource: (
+    id: string,
+    data: Partial<ContactWriteData>,
+  ) => Promise<number>;
+  demoteSourcePrimary: (id: string) => Promise<number>;
+  deleteSource: (id: string) => Promise<number>;
 };
 
-function normalizedOptions(options: EnterpriseContactUpsertOptions) {
-  const isSourceManaged =
-    options.sourceManaged ?? options.isSourceManaged ?? true;
-  const primary = options.primary ?? options.primaryValue ?? null;
+const CONTACT_CHANGED_MESSAGE =
+  "企业联系方式已被修改，请重试";
 
+function normalizedOptions(options: EnterpriseContactUpsertOptions) {
   return {
-    isSourceManaged,
-    replaceSourceManaged: options.replaceSourceManaged ?? true,
-    primary,
+    isSourceManaged: options.isSourceManaged ?? true,
+    replaceSourceManaged: options.replaceSourceManaged ?? false,
+    primary: options.primary ?? null,
     sourceRowNumber: options.sourceRowNumber ?? null,
     sourceIndexStart: options.sourceIndexStart ?? 0,
-    primaryConflictStrategy: options.primaryConflictStrategy ?? "STORE_OTHER",
   };
 }
 
@@ -124,8 +123,6 @@ function prepareValues(
   for (const [index, input] of values.entries()) {
     const item = typeof input === "string" ? { value: input } : input;
     const sealed = seal(item.value);
-    const isSourceManaged =
-      item.isSourceManaged ?? options.isSourceManaged;
     const kind = item.kind === "PRIMARY" ? "PRIMARY" : "OTHER";
 
     if (kind === "PRIMARY") primaryKeys.add(sealed.blindIndex);
@@ -135,7 +132,8 @@ function prepareValues(
       encryptedValue: sealed.encryptedValue,
       last4: sealed.last4,
       kind,
-      isSourceManaged,
+      isSourceManaged:
+        item.isSourceManaged ?? options.isSourceManaged,
       sourceIndex: item.sourceIndex ?? options.sourceIndexStart + index,
       sourceRowNumber:
         item.sourceRowNumber ?? options.sourceRowNumber,
@@ -187,6 +185,96 @@ function prepareValues(
   };
 }
 
+function primaryPlan(input: {
+  entity: "PHONE" | "EMAIL";
+  primaryKey: string | null;
+  prepared: PreparedContact[];
+  existingByBlindIndex: Map<string, ExistingContactRow>;
+  existingManualPrimary?: ExistingContactRow;
+}): {
+  effectivePrimaryKey: string | null;
+  primaryResult: EnterpriseContactPrimaryResult;
+  conflicts: EnterpriseContactConflict[];
+} {
+  const {
+    entity,
+    primaryKey,
+    prepared,
+    existingByBlindIndex,
+    existingManualPrimary,
+  } = input;
+  const conflicts: EnterpriseContactConflict[] = [];
+
+  if (!primaryKey) {
+    return {
+      effectivePrimaryKey: null,
+      primaryResult: "NO_PRIMARY",
+      conflicts,
+    };
+  }
+
+  const primaryItem = prepared.find(
+    (item) => item.blindIndex === primaryKey,
+  );
+  if (!primaryItem) {
+    throw new ActionError("声明的主联系方式不在待写入列表中");
+  }
+
+  if (existingManualPrimary) {
+    if (existingManualPrimary.blindIndex !== primaryKey) {
+      conflicts.push({
+        entity,
+        reason: "MANUAL_PRIMARY_WINS",
+        blindIndex: primaryItem.blindIndex,
+        last4: primaryItem.last4,
+        storedAs: "OTHER",
+      });
+    }
+    return {
+      effectivePrimaryKey: null,
+      primaryResult: "MANUAL_PRIMARY_PRESERVED",
+      conflicts,
+    };
+  }
+
+  const existingManual = existingByBlindIndex.get(primaryKey);
+  if (existingManual && !existingManual.isSourceManaged) {
+    conflicts.push({
+      entity,
+      reason: "MANUAL_RECORD_PRESERVED",
+      blindIndex: primaryItem.blindIndex,
+      last4: primaryItem.last4,
+      storedAs: "OTHER",
+    });
+    return {
+      effectivePrimaryKey: null,
+      primaryResult: "MANUAL_RECORD_PRESERVED",
+      conflicts,
+    };
+  }
+
+  return {
+    effectivePrimaryKey: primaryKey,
+    primaryResult: primaryItem.isSourceManaged
+      ? "SOURCE_PRIMARY_WRITTEN"
+      : "MANUAL_PRIMARY_WRITTEN",
+    conflicts,
+  };
+}
+
+async function lockEnterpriseRow(
+  tx: Prisma.TransactionClient,
+  enterpriseId: string,
+): Promise<number> {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id"
+    FROM "EnterpriseArchive"
+    WHERE "id" = ${enterpriseId}
+    FOR UPDATE
+  `;
+  return rows.length;
+}
+
 async function writeContacts(
   enterpriseId: string,
   values: readonly EnterpriseContactUpsertValue[],
@@ -199,114 +287,68 @@ async function writeContacts(
     options,
     operations.seal,
   );
+
+  const lockedRows = await operations.lockEnterprise();
+  if (lockedRows !== 1) {
+    throw new ActionError("企业档案不存在");
+  }
+
   const existingRows = await operations.findMany();
   const existingByBlindIndex = new Map(
     existingRows.map((row) => [row.blindIndex, row]),
   );
-  const existingManualPrimary = existingRows.find(
-    (row) => row.kind === "PRIMARY" && !row.isSourceManaged,
-  );
-  const conflicts: EnterpriseContactConflict[] = [];
-  let effectivePrimaryKey = primaryKey;
-  let skippedPrimaryKey: string | null = null;
-  let primaryResult: EnterpriseContactPrimaryResult = primaryKey
-    ? "SOURCE_PRIMARY_WRITTEN"
-    : "NO_PRIMARY";
-
-  if (
-    primaryKey &&
-    existingManualPrimary &&
-    existingManualPrimary.blindIndex !== primaryKey
-  ) {
-    const primaryItem = prepared.find(
-      (item) => item.blindIndex === primaryKey,
-    );
-    if (primaryItem) {
-      if (options.primaryConflictStrategy === "SKIP") {
-        skippedPrimaryKey = primaryKey;
-      }
-      conflicts.push({
-        entity: operations.entity,
-        reason: "MANUAL_PRIMARY_WINS",
-        blindIndex: primaryItem.blindIndex,
-        last4: primaryItem.last4,
-        storedAs:
-          options.primaryConflictStrategy === "SKIP" ? "SKIPPED" : "OTHER",
-      });
-      effectivePrimaryKey = null;
-      primaryResult = "MANUAL_PRIMARY_RETAINED";
-    }
-  } else if (primaryKey && existingManualPrimary) {
-    const primaryItem = prepared.find(
-      (item) => item.blindIndex === primaryKey,
-    );
-    if (primaryItem?.isSourceManaged) {
-      primaryResult = "MANUAL_PRIMARY_RETAINED";
-    }
-  }
-
-  if (effectivePrimaryKey) {
-    const primaryItem = prepared.find(
-      (item) => item.blindIndex === effectivePrimaryKey,
-    );
-    const existingManual = existingByBlindIndex.get(effectivePrimaryKey);
-    if (primaryItem && existingManual && !existingManual.isSourceManaged) {
-      conflicts.push({
-        entity: operations.entity,
-        reason: "MANUAL_RECORD_PRESERVED",
-        blindIndex: primaryItem.blindIndex,
-        last4: primaryItem.last4,
-        storedAs: "OTHER",
-      });
-      effectivePrimaryKey = null;
-      primaryResult = "NO_PRIMARY";
-    } else if (primaryItem && !primaryItem.isSourceManaged) {
-      primaryResult = "MANUAL_PRIMARY_WRITTEN";
-    }
-  }
+  const plan = primaryPlan({
+    entity: operations.entity,
+    primaryKey,
+    prepared,
+    existingByBlindIndex,
+    existingManualPrimary: existingRows.find(
+      (row) => row.kind === "PRIMARY" && !row.isSourceManaged,
+    ),
+  });
 
   const incomingBlindIndexes = new Set(
-    prepared
-      .filter((item) => {
-        if (item.blindIndex !== skippedPrimaryKey) return true;
-        return !existingByBlindIndex.get(item.blindIndex)?.isSourceManaged;
-      })
-      .map((item) => item.blindIndex),
+    prepared.map((item) => item.blindIndex),
   );
-  const staleSourceIds = options.replaceSourceManaged
-    ? existingRows
-        .filter(
-          (row) =>
-            row.isSourceManaged &&
-            !incomingBlindIndexes.has(row.blindIndex),
-        )
-        .map((row) => row.id)
+  const staleSourceRows = options.replaceSourceManaged
+    ? existingRows.filter(
+        (row) =>
+          row.isSourceManaged &&
+          !incomingBlindIndexes.has(row.blindIndex),
+      )
     : [];
+  const staleSourceIds = new Set(staleSourceRows.map((row) => row.id));
+  let deleted = 0;
 
-  // 删除或降级旧 source PRIMARY 必须先于写新 PRIMARY，避开 partial unique。
-  if (staleSourceIds.length > 0) {
-    await operations.deleteByIds(staleSourceIds);
+  for (const row of staleSourceRows) {
+    const count = await operations.deleteSource(row.id);
+    if (count !== 1) {
+      throw new ActionError(CONTACT_CHANGED_MESSAGE);
+    }
+    deleted += count;
   }
-  const shouldDemoteSourcePrimary =
-    effectivePrimaryKey &&
-    existingRows.some(
-      (row) => row.kind === "PRIMARY" && row.isSourceManaged,
-    );
-  if (shouldDemoteSourcePrimary) {
-    await operations.demoteSourcePrimary();
+
+  if (plan.effectivePrimaryKey) {
+    for (const row of existingRows) {
+      if (
+        row.kind !== "PRIMARY" ||
+        !row.isSourceManaged ||
+        staleSourceIds.has(row.id)
+      ) {
+        continue;
+      }
+      const count = await operations.demoteSourcePrimary(row.id);
+      if (count !== 1) {
+        throw new ActionError(CONTACT_CHANGED_MESSAGE);
+      }
+    }
   }
 
   let created = 0;
   let updated = 0;
   let merged = 0;
-  let skipped = 0;
 
   for (const item of prepared) {
-    if (item.blindIndex === skippedPrimaryKey) {
-      skipped += 1;
-      continue;
-    }
-
     const existing = existingByBlindIndex.get(item.blindIndex);
     if (existing && !existing.isSourceManaged) {
       // 人工记录的值、kind、验证状态和来源属性均保持不动。
@@ -315,7 +357,9 @@ async function writeContacts(
     }
 
     const kind: EnterpriseContactKind =
-      item.blindIndex === effectivePrimaryKey ? "PRIMARY" : "OTHER";
+      item.blindIndex === plan.effectivePrimaryKey
+        ? "PRIMARY"
+        : "OTHER";
     const data: ContactWriteData = {
       enterpriseId,
       encryptedValue: item.encryptedValue,
@@ -330,7 +374,10 @@ async function writeContacts(
     };
 
     if (existing) {
-      await operations.update(existing.id, data);
+      const count = await operations.updateSource(existing.id, data);
+      if (count !== 1) {
+        throw new ActionError(CONTACT_CHANGED_MESSAGE);
+      }
       updated += 1;
     } else {
       await operations.create(data);
@@ -343,10 +390,9 @@ async function writeContacts(
     created,
     updated,
     merged,
-    skipped,
-    deleted: staleSourceIds.length,
-    primaryResult,
-    conflicts,
+    deleted,
+    primaryResult: plan.primaryResult,
+    conflicts: plan.conflicts,
   };
 }
 
@@ -359,6 +405,7 @@ export async function upsertEnterprisePhones(
   return writeContacts(enterpriseId, values, options, {
     entity: "PHONE",
     seal: (value) => sealEnterpriseContact("PHONE", value),
+    lockEnterprise: () => lockEnterpriseRow(tx, enterpriseId),
     findMany: () =>
       tx.enterprisePhone.findMany({
         where: { enterpriseId },
@@ -373,24 +420,39 @@ export async function upsertEnterprisePhones(
       tx.enterprisePhone.create({
         data,
       }),
-    update: (id, data) =>
-      tx.enterprisePhone.update({
-        where: { id },
-        data,
-      }),
-    demoteSourcePrimary: () =>
-      tx.enterprisePhone.updateMany({
+    updateSource: async (id, data) => {
+      const result = await tx.enterprisePhone.updateMany({
         where: {
+          id,
           enterpriseId,
-          kind: "PRIMARY",
           isSourceManaged: true,
         },
+        data,
+      });
+      return result.count;
+    },
+    demoteSourcePrimary: async (id) => {
+      const result = await tx.enterprisePhone.updateMany({
+        where: {
+          id,
+          enterpriseId,
+          isSourceManaged: true,
+          kind: "PRIMARY",
+        },
         data: { kind: "OTHER" },
-      }),
-    deleteByIds: (ids) =>
-      tx.enterprisePhone.deleteMany({
-        where: { id: { in: ids } },
-      }),
+      });
+      return result.count;
+    },
+    deleteSource: async (id) => {
+      const result = await tx.enterprisePhone.deleteMany({
+        where: {
+          id,
+          enterpriseId,
+          isSourceManaged: true,
+        },
+      });
+      return result.count;
+    },
   });
 }
 
@@ -403,6 +465,7 @@ export async function upsertEnterpriseEmails(
   return writeContacts(enterpriseId, values, options, {
     entity: "EMAIL",
     seal: (value) => sealEnterpriseContact("EMAIL", value),
+    lockEnterprise: () => lockEnterpriseRow(tx, enterpriseId),
     findMany: () =>
       tx.enterpriseEmail.findMany({
         where: { enterpriseId },
@@ -417,23 +480,38 @@ export async function upsertEnterpriseEmails(
       tx.enterpriseEmail.create({
         data,
       }),
-    update: (id, data) =>
-      tx.enterpriseEmail.update({
-        where: { id },
-        data,
-      }),
-    demoteSourcePrimary: () =>
-      tx.enterpriseEmail.updateMany({
+    updateSource: async (id, data) => {
+      const result = await tx.enterpriseEmail.updateMany({
         where: {
+          id,
           enterpriseId,
-          kind: "PRIMARY",
           isSourceManaged: true,
         },
+        data,
+      });
+      return result.count;
+    },
+    demoteSourcePrimary: async (id) => {
+      const result = await tx.enterpriseEmail.updateMany({
+        where: {
+          id,
+          enterpriseId,
+          isSourceManaged: true,
+          kind: "PRIMARY",
+        },
         data: { kind: "OTHER" },
-      }),
-    deleteByIds: (ids) =>
-      tx.enterpriseEmail.deleteMany({
-        where: { id: { in: ids } },
-      }),
+      });
+      return result.count;
+    },
+    deleteSource: async (id) => {
+      const result = await tx.enterpriseEmail.deleteMany({
+        where: {
+          id,
+          enterpriseId,
+          isSourceManaged: true,
+        },
+      });
+      return result.count;
+    },
   });
 }

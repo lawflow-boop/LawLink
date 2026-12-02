@@ -15,6 +15,8 @@ import {
   enterpriseUsccLast4,
   normalizeEnterpriseEmail,
   normalizeEnterpriseIdentifierLabel,
+  sealEnterpriseContact,
+  sealEnterpriseIdentifier,
 } from "@/lib/enterprise/contact-crypto";
 
 describe("企业联系方式加密", () => {
@@ -28,8 +30,8 @@ describe("企业联系方式加密", () => {
 
     expect(first).not.toBe(second);
     expect(first).not.toContain("13800000000");
-    expect(decryptEnterpriseContact(first)).toBe("13800000000");
-    expect(decryptEnterpriseContact(second)).toBe("13800000000");
+    expect(decryptEnterpriseContact("PHONE", first)).toBe("13800000000");
+    expect(decryptEnterpriseContact("PHONE", second)).toBe("13800000000");
   });
 
   it("盲索引稳定、为 64 位小写 hex，且联系类型使用不同域", () => {
@@ -80,26 +82,27 @@ describe("企业联系方式加密", () => {
     expect(uscc).not.toContain("91440300MA5T000001");
     expect(identifier).not.toContain("91440300MA5T000001");
     expect(decryptEnterpriseUscc(uscc)).toBe("91440300MA5T000001");
-    expect(decryptEnterpriseIdentifier(identifier)).toBe("91440300MA5T000001");
-  });
-
-  it("电话 last4 取规范化号码末四位，邮箱 last4 取 SHA256 前四位", () => {
-    expect(enterpriseContactLast4("PHONE", "+86 138-0000-0000")).toBe("0000");
-    expect(enterpriseContactLast4("EMAIL", " ＡＤＭＩＮ@EXAMPLE.COM ")).toMatch(
-      /^[0-9a-f]{4}$/,
+    expect(decryptEnterpriseIdentifier("TAXPAYER_ID", identifier)).toBe(
+      "91440300MA5T000001",
     );
   });
 
-  it("邮箱按 NFKC 和小写规范化，非 ASCII 尾部仍生成安全 last4", () => {
+  it("电话和邮箱 last4 均取规范化值的 ASCII 字母数字末四位", () => {
+    expect(enterpriseContactLast4("PHONE", "+86 138-0000-0000")).toBe("0000");
+    expect(
+      enterpriseContactLast4("EMAIL", " ＡＤＭＩＮ@EXAMPLE.COM "),
+    ).toBe("ecom");
+    expect(() => enterpriseContactLast4("EMAIL", "a@b.c")).toThrow("四位");
+  });
+
+  it("邮箱按 NFKC 和小写规范化后生成稳定 last4", () => {
     const normalized = normalizeEnterpriseEmail(" ＡＤＭＩＮ@例子.公司 ");
 
     expect(normalized).toBe("admin@例子.公司");
     expect(enterpriseContactLast4("EMAIL", "admin@例子.公司")).toBe(
       enterpriseContactLast4("EMAIL", "ADMIN@例子.公司"),
     );
-    expect(enterpriseContactLast4("EMAIL", "admin@例子.公司")).toMatch(
-      /^[0-9a-f]{4}$/,
-    );
+    expect(enterpriseContactLast4("EMAIL", "admin@例子.公司")).toBe("dmin");
   });
 
   it("USCC 与编号 last4 只取 ASCII 字母数字，不足四位拒绝", () => {
@@ -118,7 +121,7 @@ describe("企业联系方式加密", () => {
   });
 
   it("损坏密文以通用错误拒绝，不回退为明文", () => {
-    expect(() => decryptEnterpriseContact("not-ciphertext")).toThrow(
+    expect(() => decryptEnterpriseContact("PHONE", "not-ciphertext")).toThrow(
       "无法解密",
     );
     expect(() =>
@@ -126,5 +129,45 @@ describe("企业联系方式加密", () => {
         "AAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBBBBB",
       ),
     ).toThrow("无法解密");
+  });
+
+  it("密文版本化并绑定字段域，跨字段或跨编号类型解密失败", () => {
+    const phone = encryptEnterpriseContact("PHONE", "13800000000");
+    const identifier = encryptEnterpriseIdentifier(
+      "TAXPAYER_ID",
+      "91440300MA5T000001",
+    );
+
+    expect(phone).toMatch(/^v1\./);
+    expect(() => decryptEnterpriseContact("EMAIL", phone)).toThrow("无法解密");
+    expect(() => decryptEnterpriseUscc(phone)).toThrow("无法解密");
+    expect(() =>
+      decryptEnterpriseIdentifier("REGISTRATION_NUMBER", identifier),
+    ).toThrow("无法解密");
+    expect(() => decryptEnterpriseUscc("v2.invalid")).toThrow("不支持");
+  });
+
+  it("sealed 对象只返回密文、盲索引和安全 last4", () => {
+    const phone = "13800000000";
+    const identifier = "91440300MA5T000001";
+    const sealedContact = sealEnterpriseContact("PHONE", phone);
+    const sealedIdentifier = sealEnterpriseIdentifier(
+      "OTHER",
+      identifier,
+      "CUSTOM_A",
+    );
+
+    expect(Object.keys(sealedContact).sort()).toEqual([
+      "blindIndex",
+      "encryptedValue",
+      "last4",
+    ]);
+    expect(Object.keys(sealedIdentifier).sort()).toEqual([
+      "blindIndex",
+      "encryptedValue",
+      "last4",
+    ]);
+    expect(JSON.stringify(sealedContact)).not.toContain(phone);
+    expect(JSON.stringify(sealedIdentifier)).not.toContain(identifier);
   });
 });

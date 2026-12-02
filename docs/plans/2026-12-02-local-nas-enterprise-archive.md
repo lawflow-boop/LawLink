@@ -892,6 +892,8 @@ git commit -m "feat: normalize imported enterprise data"
 - Create: `src/lib/enterprise/contact-crypto.ts`
 - Create: `src/server/enterprise/contact-storage.ts`
 - Create: `src/tests/lib/enterprise-contact-crypto.test.ts`
+- Create: `src/tests/server/enterprise-contact-storage.test.ts`
+- Create: `src/tests/integration/enterprise-contact-storage.postgres.test.ts`
 
 **Step 1: Write failing crypto test**
 
@@ -946,41 +948,65 @@ describe("企业联系方式加密", () => {
 
 **Step 2: Implement**
 
-Reuse the same `STORAGE_ENCRYPTION_KEY` master key through the existing storage crypto utilities.
+Reuse the same `STORAGE_ENCRYPTION_KEY` master key, but derive independent
+encryption and HMAC keys for every logical domain.
 
-- HKDF/HMAC domain separation:
+- HKDF domain separation for both AES key and HMAC key:
   - `lawlink:enterprise:phone:v1`
   - `lawlink:enterprise:email:v1`
   - `lawlink:enterprise:uscc:v1`
   - `lawlink:enterprise:identifier:<TYPE>:v1`
   - `lawlink:enterprise:identifier:OTHER:<NORMALIZED_LABEL>:v1`
+- AES-256-GCM 密文使用域派生密钥，并把版本、域和类型放入 AAD。密文格式为
+  `v1.<iv>.<authTag>.<ciphertext>`，解密必须声明期望域；跨 phone/email/
+  USCC/identifier 或跨编号类型解密必须认证失败。版本前缀保留未来 `v2`
+  的分支空间。
 - Store encrypted contact value and HMAC blind index.
-- Phone last4 stored separately for safe display.
+- Sealed 结果只返回 `encryptedValue`、`blindIndex`、`last4`，不得返回任何完整
+  规范化明文。
+- Phone last4 取规范化号码数字末 4 位；email、USCC 和 identifier 统一从
+  规范化值的 ASCII 字母数字序列取末 4 位（`admin@example.com -> ecom`），
+  不足 4 位时拒绝，不自行补位。
 - 企业编号与 USCC 同样只保存密文、域分离 HMAC 盲索引和末四位。
 - `OTHER` 编号的 HMAC 域必须包含规范化后的 `label`。
 - 导出 `blindEnterpriseUscc`、`blindEnterpriseIdentifier` 及对应的加密/解密 helper，供导入和精确检索复用。
 - 所有 HMAC helper 输出 64 位小写 hex，数据库 CHECK 按该格式验证。
-- 所有 `last4` 统一从规范化值的 ASCII 字母数字序列取末 4 位；不足 4 位时拒绝导入，不自行补位。
+- `OTHER` 等潜在高基数域不得使用无界进程内缓存；域密钥按需派生。
 - Plaintext is never logged.
 
 `upsertEnterprisePhones(tx, enterpriseId, values)`:
 
 - Normalize and deduplicate.
 - Match by `(enterpriseId, blindIndex)`; merging the same blind index must not create duplicate rows.
+- 调用前必须 `SELECT ... FROM "EnterpriseArchive" WHERE id = $1 FOR UPDATE`，
+  取得企业行锁后再读取和协调子表。
 - Existing manual rows are authoritative: preserve manual value, kind and verification state.
 - A manual `PRIMARY` always wins over imported source data.
 - A source-managed `PRIMARY` may be updated only when no manual primary exists.
 - When the incoming source primary differs, first remove or demote the old source-managed `PRIMARY` in the same transaction, then write the new primary.
 - Never automatically promote the first processed value or any upserted row to `PRIMARY`.
+- `replaceSourceManaged` 默认 false；只有完整全量导入显式传 true 才清理本次未出现的
+  source-managed 行。
+- 所有 source 行 `update/delete/demote` 必须同时带
+  `{ id, enterpriseId, isSourceManaged: true }` 条件并核对 count；并发人工转换导致
+  count 不符时整笔事务失败。
+- source 与人工主记录冲突时固定把 source 主值保存为 `OTHER` 并返回安全冲突摘要；
+  不提供跳过分支。已有同一人工主记录再次 upsert 返回
+  `MANUAL_PRIMARY_PRESERVED`。
+- 不保留 `sourceManaged`、`primaryValue` 等兼容别名。
 
 `upsertEnterpriseEmails` follows the same merge and primary coordination rules and persists its own `last4`.
+
+PostgreSQL 集成测试覆盖：人工主记录与 source 并发、两个导入并发、人工保护/行锁、
+partial unique 冲突整笔回滚。本地无专用测试库时 skip；CI 设置
+`ENTERPRISE_SCHEMA_TEST_DATABASE_URL` 后必须执行。
 
 **Step 3: Run tests and commit**
 
 ```powershell
-npm run test:run -- src/tests/lib/enterprise-contact-crypto.test.ts
-git add src/lib/enterprise/contact-crypto.ts src/server/enterprise/contact-storage.ts src/tests/lib/enterprise-contact-crypto.test.ts
-git commit -m "feat: encrypt enterprise contact details"
+npm run test:run -- src/tests/lib/enterprise-contact-crypto.test.ts src/tests/server/enterprise-contact-storage.test.ts
+git add src/lib/enterprise/contact-crypto.ts src/server/enterprise/contact-storage.ts src/tests/lib/enterprise-contact-crypto.test.ts src/tests/server/enterprise-contact-storage.test.ts src/tests/integration/enterprise-contact-storage.postgres.test.ts
+git commit -m "fix: harden enterprise contact storage"
 ```
 
 ## Task 7: Parse the fixed Aiqicha export format

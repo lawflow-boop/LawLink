@@ -5,15 +5,16 @@
  * 再计算 HMAC-SHA256。不同联系类型和编号类型必须使用不同域，避免相同
  * 明文在不同字段之间产生可关联的盲索引。
  */
-import { createHmac, hkdfSync } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  hkdfSync,
+  randomBytes,
+} from "node:crypto";
 import { ActionError } from "@/lib/action-error";
 import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
-import {
-  decryptBuffer,
-  encryptBuffer,
-  getStorageEncryptionKey,
-  sha256,
-} from "@/lib/storage/crypto";
+import { getStorageEncryptionKey } from "@/lib/storage/crypto";
 
 export type EnterpriseContactType = "PHONE" | "EMAIL";
 export type EnterpriseIdentifierType =
@@ -26,7 +27,11 @@ const KEY_DERIVATION_SALT = Buffer.from(
   "lawlink:enterprise-contact:key-root:v1",
   "utf8",
 );
-const derivedKeys = new Map<string, Buffer>();
+const CIPHER_VERSION = "v1";
+const CIPHER_ALGORITHM = "aes-256-gcm";
+const IV_LENGTH = 12;
+const AUTH_TAG_LENGTH = 16;
+const AAD_PREFIX = "lawlink:enterprise:contact-envelope:v1";
 
 function cleanUnicode(value: string): string {
   return value
@@ -64,51 +69,82 @@ function asciiAlphanumericLast4(
   return ascii.slice(-4).join("");
 }
 
-function domainKey(domain: string): Buffer {
-  const cached = derivedKeys.get(domain);
-  if (cached) return cached;
-
-  const key = Buffer.from(
+function deriveDomainKey(
+  domain: string,
+  purpose: "blind" | "encryption",
+): Buffer {
+  return Buffer.from(
     hkdfSync(
       "sha256",
       getStorageEncryptionKey(),
       KEY_DERIVATION_SALT,
-      Buffer.from(domain, "utf8"),
+      Buffer.from(`${domain}:${purpose}`, "utf8"),
       32,
     ),
   );
-  derivedKeys.set(domain, key);
-  return key;
 }
 
 function blind(domain: string, normalized: string): string {
-  return createHmac("sha256", domainKey(domain))
+  return createHmac("sha256", deriveDomainKey(domain, "blind"))
     .update(normalized, "utf8")
     .digest("hex");
 }
 
-function encryptValue(normalized: string): string {
-  const encrypted = encryptBuffer(Buffer.from(normalized, "utf8"));
+function encryptionAad(domain: string): Buffer {
+  return Buffer.from(`${AAD_PREFIX}:${domain}`, "utf8");
+}
+
+function encryptValue(domain: string, normalized: string): string {
+  const iv = randomBytes(IV_LENGTH);
+  const cipher = createCipheriv(
+    CIPHER_ALGORITHM,
+    deriveDomainKey(domain, "encryption"),
+    iv,
+    { authTagLength: AUTH_TAG_LENGTH },
+  );
+  cipher.setAAD(encryptionAad(domain));
+  const ciphertext = Buffer.concat([
+    cipher.update(normalized, "utf8"),
+    cipher.final(),
+  ]);
+
   return [
-    encrypted.iv.toString("base64"),
-    encrypted.authTag.toString("base64"),
-    encrypted.ciphertext.toString("base64"),
+    CIPHER_VERSION,
+    iv.toString("base64"),
+    cipher.getAuthTag().toString("base64"),
+    ciphertext.toString("base64"),
   ].join(".");
 }
 
-function decryptValue(stored: string): string {
+function decryptValue(domain: string, stored: string): string {
   const parts = stored.split(".");
-  if (parts.length !== 3 || parts.some((part) => !part)) {
+  const [version, iv, authTag, ciphertext] = parts;
+  if (/^v\d+$/.test(version) && version !== CIPHER_VERSION) {
+    throw new ActionError("企业敏感信息密文版本不支持");
+  }
+  if (
+    version !== CIPHER_VERSION ||
+    parts.length !== 4 ||
+    !iv ||
+    !authTag ||
+    !ciphertext
+  ) {
     throw new ActionError("企业敏感信息密文格式无效，无法解密");
   }
 
-  const [iv, authTag, ciphertext] = parts;
   try {
-    return decryptBuffer(
-      Buffer.from(ciphertext, "base64"),
-      iv,
-      authTag,
-    ).toString("utf8");
+    const decipher = createDecipheriv(
+      CIPHER_ALGORITHM,
+      deriveDomainKey(domain, "encryption"),
+      Buffer.from(iv, "base64"),
+      { authTagLength: AUTH_TAG_LENGTH },
+    );
+    decipher.setAAD(encryptionAad(domain));
+    decipher.setAuthTag(Buffer.from(authTag, "base64"));
+    return Buffer.concat([
+      decipher.update(Buffer.from(ciphertext, "base64")),
+      decipher.final(),
+    ]).toString("utf8");
   } catch {
     throw new ActionError("企业敏感信息密文校验失败，无法解密");
   }
@@ -162,6 +198,8 @@ function contactDomain(type: EnterpriseContactType): string {
   return `lawlink:enterprise:${type.toLowerCase()}:v1`;
 }
 
+const USCC_DOMAIN = "lawlink:enterprise:uscc:v1";
+
 function identifierDomain(
   type: EnterpriseIdentifierType,
   label?: string | null,
@@ -203,7 +241,7 @@ export function blindEnterpriseContact(
 }
 
 export function blindEnterpriseUscc(value: string): string {
-  return blind("lawlink:enterprise:uscc:v1", usccBlindInput(value));
+  return blind(USCC_DOMAIN, usccBlindInput(value));
 }
 
 export function blindEnterpriseIdentifier(
@@ -223,6 +261,7 @@ export function encryptEnterpriseContact(
       ? normalizeEnterprisePhone(value)
       : normalizeEnterpriseEmail(value);
   return encryptValue(
+    contactDomain(type),
     requireValue(
       normalized,
       type === "PHONE" ? "企业电话号码无效" : "企业邮箱地址无效",
@@ -230,18 +269,22 @@ export function encryptEnterpriseContact(
   );
 }
 
-export function decryptEnterpriseContact(stored: string): string {
-  return decryptValue(stored);
+export function decryptEnterpriseContact(
+  type: EnterpriseContactType,
+  stored: string,
+): string {
+  return decryptValue(contactDomain(type), stored);
 }
 
 export function encryptEnterpriseUscc(value: string): string {
   return encryptValue(
+    USCC_DOMAIN,
     requireValue(normalizeEnterpriseUscc(value), "统一社会信用代码无效"),
   );
 }
 
 export function decryptEnterpriseUscc(stored: string): string {
-  return decryptValue(stored);
+  return decryptValue(USCC_DOMAIN, stored);
 }
 
 export function encryptEnterpriseIdentifier(
@@ -249,8 +292,8 @@ export function encryptEnterpriseIdentifier(
   value: string,
   label?: string | null,
 ): string {
-  identifierDomain(type, label);
   return encryptValue(
+    identifierDomain(type, label),
     requireValue(
       normalizeEnterpriseIdentifierValue(value),
       "企业编号至少需要四位 ASCII 字母或数字",
@@ -258,8 +301,12 @@ export function encryptEnterpriseIdentifier(
   );
 }
 
-export function decryptEnterpriseIdentifier(stored: string): string {
-  return decryptValue(stored);
+export function decryptEnterpriseIdentifier(
+  type: EnterpriseIdentifierType,
+  stored: string,
+  label?: string | null,
+): string {
+  return decryptValue(identifierDomain(type, label), stored);
 }
 
 export function enterpriseContactLast4(
@@ -271,7 +318,10 @@ export function enterpriseContactLast4(
       normalizeEnterpriseEmail(value),
       "企业邮箱地址无效",
     );
-    return sha256(Buffer.from(normalized, "utf8")).slice(0, 4);
+    return asciiAlphanumericLast4(
+      normalized,
+      "企业邮箱至少需要四位 ASCII 字母或数字才能生成展示末四位",
+    );
   }
 
   const normalized = requireValue(
@@ -305,7 +355,6 @@ export type SealedEnterpriseContact = {
   encryptedValue: string;
   blindIndex: string;
   last4: string;
-  normalizedValue: string;
 };
 
 export function sealEnterpriseContact(
@@ -322,20 +371,13 @@ export function sealEnterpriseContact(
   );
 
   return {
-    encryptedValue: encryptValue(normalizedValue),
+    encryptedValue: encryptValue(contactDomain(type), normalizedValue),
     blindIndex: blind(contactDomain(type), normalizedValue),
     last4: enterpriseContactLast4(type, normalizedValue),
-    normalizedValue,
   };
 }
 
-export type SealedEnterpriseIdentifier = {
-  encryptedValue: string;
-  blindIndex: string;
-  last4: string;
-  normalizedValue: string;
-  normalizedLabel: string | null;
-};
+export type SealedEnterpriseIdentifier = SealedEnterpriseContact;
 
 export function sealEnterpriseUscc(value: string): SealedEnterpriseIdentifier {
   const normalizedValue = requireValue(
@@ -343,11 +385,9 @@ export function sealEnterpriseUscc(value: string): SealedEnterpriseIdentifier {
     "统一社会信用代码无效",
   );
   return {
-    encryptedValue: encryptValue(normalizedValue),
+    encryptedValue: encryptValue(USCC_DOMAIN, normalizedValue),
     blindIndex: blindEnterpriseUscc(normalizedValue),
     last4: enterpriseUsccLast4(normalizedValue),
-    normalizedValue,
-    normalizedLabel: null,
   };
 }
 
@@ -369,13 +409,14 @@ export function sealEnterpriseIdentifier(
       : normalizeEnterpriseIdentifierLabel(label);
 
   return {
-    encryptedValue: encryptValue(normalizedValue),
+    encryptedValue: encryptValue(
+      identifierDomain(type, normalizedLabel),
+      normalizedValue,
+    ),
     blindIndex: blind(
       identifierDomain(type, normalizedLabel),
       identifierBlindInput(normalizedValue),
     ),
     last4: enterpriseIdentifierLast4(normalizedValue),
-    normalizedValue,
-    normalizedLabel,
   };
 }
