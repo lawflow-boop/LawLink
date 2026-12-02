@@ -4,6 +4,7 @@
 # 默认备份到 ./backups/
 
 set -euo pipefail
+umask 077
 
 BACKUP_DIR="${1:-./backups}"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
@@ -37,7 +38,62 @@ DB_NAME=$(echo "$DB_URL" | sed -E 's/.*\/([^?]+).*/\1/')
 DB_USER=$(echo "$DB_URL" | sed -E 's/.*:\/\/([^:]+):.*/\1/')
 DB_PASS=$(echo "$DB_URL" | sed -E 's/.*:\/\/[^:]+:([^@]+)@.*/\1/')
 
-mkdir -p "$BACKUP_PATH"
+mkdir -p "$BACKUP_DIR"
+BACKUP_BASE_REAL=$(cd "$BACKUP_DIR" && pwd -P)
+if [ "$BACKUP_BASE_REAL" = "/" ]; then
+  echo "BACKUP_ERROR=UNSAFE_BACKUP_DIR" >&2
+  exit 1
+fi
+if [ -e "$BACKUP_PATH" ] || [ -L "$BACKUP_PATH" ]; then
+  echo "BACKUP_ERROR=BACKUP_PATH_EXISTS" >&2
+  exit 1
+fi
+mkdir "$BACKUP_PATH"
+chmod 700 "$BACKUP_PATH"
+
+BACKUP_SUCCESS=false
+BACKUP_ERROR_EMITTED=false
+BACKUP_STAGE="setup"
+cleanup_incomplete_backup() {
+  local status=$?
+  local cleanup_failed=false
+  if [ "$BACKUP_SUCCESS" != "true" ]; then
+    if [ -n "${BACKUP_PATH:-}" ] &&
+      [ "$BACKUP_PATH" != "/" ] &&
+      [ "$BACKUP_PATH" != "$BACKUP_BASE_REAL" ] &&
+      [ -d "$BACKUP_PATH" ]; then
+      local current_real
+      current_real=$(cd "$BACKUP_PATH" && pwd -P)
+      if [ "$(dirname "$current_real")" = "$BACKUP_BASE_REAL" ] &&
+        [ "$(basename "$current_real")" = "$(basename "$BACKUP_PATH")" ]; then
+        if ! rm -rf -- "$current_real"; then
+          echo "BACKUP_ERROR=INCOMPLETE_CLEANUP_FAILED" >&2
+          cleanup_failed=true
+        fi
+      else
+        echo "BACKUP_ERROR=UNSAFE_CLEANUP_PATH" >&2
+        cleanup_failed=true
+      fi
+    fi
+    if [ "$BACKUP_ERROR_EMITTED" != "true" ]; then
+      case "$BACKUP_STAGE" in
+        pg_dump) echo "BACKUP_ERROR=PG_DUMP_FAILED" >&2 ;;
+        storage_archive) echo "BACKUP_ERROR=STORAGE_ARCHIVE_FAILED" >&2 ;;
+        imports_archive) echo "BACKUP_ERROR=IMPORTS_ARCHIVE_FAILED" >&2 ;;
+        manifest) echo "BACKUP_ERROR=MANIFEST_WRITE_FAILED" >&2 ;;
+        checksums) echo "BACKUP_ERROR=CHECKSUM_FAILED" >&2 ;;
+        *) echo "BACKUP_ERROR=UNEXPECTED_EXIT" >&2 ;;
+      esac
+    fi
+  fi
+  if [ "$status" -eq 0 ]; then
+    if [ "$BACKUP_SUCCESS" != "true" ] || [ "$cleanup_failed" = "true" ]; then
+      status=1
+    fi
+  fi
+  exit "$status"
+}
+trap cleanup_incomplete_backup EXIT
 
 echo "=== LawLink 备份 ${TIMESTAMP} ==="
 echo "数据库: ${DB_NAME}@${DB_HOST}:${DB_PORT}"
@@ -47,6 +103,7 @@ echo ""
 
 # 1. pg_dump（设置了 BACKUP_PASSPHRASE 时产物整体加密，见第 4 步）
 echo "[1/4] 导出数据库..."
+BACKUP_STAGE="pg_dump"
 PGPASSWORD="$DB_PASS" pg_dump \
   -h "$DB_HOST" \
   -p "$DB_PORT" \
@@ -59,6 +116,7 @@ echo "  数据库备份完成: $(du -sh "${BACKUP_PATH}/database.dump" | cut -f1
 
 # 2. 文件存储
 echo "[2/4] 打包文件存储..."
+BACKUP_STAGE="storage_archive"
 if [ -d "$STORAGE_DIR" ]; then
   tar czf "${BACKUP_PATH}/storage.tar.gz" -C "$(dirname "$STORAGE_DIR")" "$(basename "$STORAGE_DIR")"
   echo "  文件存储备份完成: $(du -sh "${BACKUP_PATH}/storage.tar.gz" | cut -f1)"
@@ -68,6 +126,7 @@ fi
 
 # 3. 企业导入源文件（只备份正式 xlsx，排除私有 .work 快照）
 echo "[3/4] 打包企业导入源文件..."
+BACKUP_STAGE="imports_archive"
 if [ -d "${IMPORT_DIR}/enterprise-aiqicha" ]; then
   IMPORT_LIST="$(cd "$BACKUP_PATH" && pwd)/imports.list"
   (
@@ -90,6 +149,7 @@ fi
 
 # 4. 元信息
 echo "[4/4] 写入元信息..."
+BACKUP_STAGE="manifest"
 ENCRYPTED="false"
 if [ -n "${BACKUP_PASSPHRASE:-}" ]; then
   ENCRYPTED="true"
@@ -144,11 +204,13 @@ if [ -n "${BACKUP_PASSPHRASE:-}" ]; then
         else
           echo "BACKUP_ERROR=ENCRYPTION_CLEANUP_FAILED" >&2
         fi
+        BACKUP_ERROR_EMITTED=true
         exit 1
       fi
       if ! rm -f "${BACKUP_PATH}/${f}"; then
         cleanup_backup_artifacts || true
         echo "BACKUP_ERROR=ENCRYPTION_CLEANUP_FAILED" >&2
+        BACKUP_ERROR_EMITTED=true
         exit 1
       fi
       echo "  已加密: ${f}.enc"
@@ -161,6 +223,7 @@ else
   echo "警告: 已显式允许明文备份（BACKUP_ALLOW_PLAINTEXT=true）。"
 fi
 
+BACKUP_STAGE="checksums"
 CHECKSUM_FILES="manifest.json"
 for f in database.dump storage.tar.gz imports.tar.gz; do
   if [ -f "${BACKUP_PATH}/${f}.enc" ]; then
@@ -173,6 +236,9 @@ done
   cd "$BACKUP_PATH"
   sha256sum $CHECKSUM_FILES > SHA256SUMS
 )
+
+BACKUP_SUCCESS=true
+trap - EXIT
 
 echo ""
 echo "=== 备份完成 ==="

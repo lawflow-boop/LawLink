@@ -4,6 +4,7 @@
 # 加密备份需设置 BACKUP_PASSPHRASE；BACKUP_RESTORE_DRY_RUN=1 只做预检与 staging。
 
 set -euo pipefail
+umask 077
 
 BACKUP_PATH="${1:?用法: $0 <备份目录路径>}"
 
@@ -24,6 +25,8 @@ MANIFEST_FILE="${BACKUP_PATH}/manifest.json"
 CHECKSUM_FILE="${BACKUP_PATH}/SHA256SUMS"
 STAGING_BASE="${TMPDIR:-/tmp}"
 STAGING_MAX_AGE_MINUTES="${BACKUP_RESTORE_STAGING_MAX_AGE_MINUTES:-360}"
+STAGING_META=".lawlink-restore-meta"
+LOCK_FILE="${BACKUP_RESTORE_LOCK_FILE:-${STAGING_BASE}/lawlink-restore.lock}"
 STAGING_DIR=""
 
 if ! [[ "$STAGING_MAX_AGE_MINUTES" =~ ^[1-9][0-9]*$ ]]; then
@@ -54,6 +57,22 @@ cleanup_expired_staging() {
       return 1
     fi
     if [ -n "$(find "$dir" -maxdepth 0 -mmin +"$STAGING_MAX_AGE_MINUTES" -print -quit)" ]; then
+      local meta_file="${dir}/${STAGING_META}"
+      if [ -L "$meta_file" ] || [ ! -f "$meta_file" ]; then
+        echo "RESTORE_ERROR=STAGING_METADATA_INVALID" >&2
+        return 1
+      fi
+      local pid
+      local started_at
+      pid=$(sed -n '1p' "$meta_file")
+      started_at=$(sed -n '2p' "$meta_file")
+      if ! [[ "$pid" =~ ^[1-9][0-9]*$ ]] || [ -z "$started_at" ]; then
+        echo "RESTORE_ERROR=STAGING_METADATA_INVALID" >&2
+        return 1
+      fi
+      if kill -0 "$pid" 2>/dev/null; then
+        continue
+      fi
       if ! rm -rf "$dir"; then
         echo "错误: 过期恢复 staging 清理失败，拒绝继续" >&2
         return 1
@@ -67,6 +86,13 @@ trap cleanup_current_staging EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+
+exec 9>"$LOCK_FILE"
+chmod 600 "$LOCK_FILE"
+if ! flock -n 9; then
+  echo "RESTORE_ERROR=RESTORE_LOCKED" >&2
+  exit 1
+fi
 
 if ! cleanup_expired_staging; then
   exit 1
@@ -138,6 +164,8 @@ fi
 
 STAGING_DIR=$(mktemp -d "${STAGING_BASE}/lawlink-restore.XXXXXX")
 chmod 700 "$STAGING_DIR"
+printf '%s\n%s\n' "$$" "$(date -Iseconds)" > "${STAGING_DIR}/${STAGING_META}"
+chmod 600 "${STAGING_DIR}/${STAGING_META}"
 
 stage_artifact() {
   local name="$1"

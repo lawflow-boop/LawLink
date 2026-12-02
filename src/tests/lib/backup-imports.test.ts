@@ -22,6 +22,16 @@ describe("企业导入源文件备份与恢复契约", () => {
     expect(backup.indexOf("PLAINTEXT_NOT_ALLOWED")).toBeLessThan(
       backup.indexOf('pg_dump \\'),
     );
+    expect(backup).toContain("umask 077");
+    expect(backup).toContain("trap cleanup_incomplete_backup EXIT");
+    expect(backup).toContain("trap - EXIT");
+    expect(backup).toContain("BACKUP_ERROR=PG_DUMP_FAILED");
+    expect(backup).toContain("BACKUP_ERROR=STORAGE_ARCHIVE_FAILED");
+    expect(backup).toContain("BACKUP_ERROR=IMPORTS_ARCHIVE_FAILED");
+    expect(backup).toContain(
+      '[ "$BACKUP_PATH" != "/" ]',
+    );
+    expect(backup).not.toContain('rm -rf "$BACKUP_DIR"');
   });
 
   it("restore.sh 使用 APP_IMPORT_DIR 并恢复 imports 归档", async () => {
@@ -46,5 +56,11 @@ describe("企业导入源文件备份与恢复契约", () => {
       'BACKUP_RESTORE_STAGING_MAX_AGE_MINUTES:-360',
     );
     expect(restore).toContain("RESTORE_ERROR=STAGING_CLEANUP_FAILED");
+    expect(restore).toContain("umask 077");
+    expect(restore).toContain("RESTORE_ERROR=RESTORE_LOCKED");
+    expect(restore).toContain("flock -n 9");
+    expect(restore).toContain(".lawlink-restore-meta");
+    expect(restore).toContain("started_at=$(sed -n '2p'");
+    expect(restore).toContain('kill -0 "$pid"');
   });
 });
