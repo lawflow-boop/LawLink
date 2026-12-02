@@ -4,11 +4,16 @@ import { describe, expect, it, vi } from "vitest";
 import type { RoleGrant } from "@/lib/roles/catalog";
 import {
   enterpriseArchiveRevealLockQuery,
+  enterpriseEmailInitialLookupQuery,
+  enterpriseEmailRevealValueLockQuery,
   enterprisePhoneInitialLookupQuery,
   enterprisePhoneRevealValueLockQuery,
   getEnterpriseSession,
   requireEnterpriseSession,
+  revealEnterpriseEmail,
   revealEnterprisePhone,
+  type EnterpriseEmailRevealAuditParams,
+  type EnterpriseEmailRevealDeps,
   type EnterpriseOwnRevealDecision,
   type EnterprisePhoneRevealAuditParams,
   type EnterprisePhoneRevealDatabase,
@@ -16,7 +21,9 @@ import {
 } from "@/server/enterprise/access";
 
 const PII_PHONE = "13800000000";
+const PII_EMAIL = "contact@example.test";
 const CIPHERTEXT = "v1.encrypted-phone-ciphertext";
+const EMAIL_CIPHERTEXT = "v1.encrypted-email-ciphertext";
 const PHONE_ID = "phone-1";
 const ENTERPRISE_ID = "enterprise-1";
 const SALES_LEAD_ID = "lead-1";
@@ -30,6 +37,9 @@ type EnterprisePhoneRow = {
 
 type OwnInput = Parameters<
   NonNullable<EnterprisePhoneRevealDeps["canRevealOwn"]>
+>[0];
+type EmailOwnInput = Parameters<
+  NonNullable<EnterpriseEmailRevealDeps["canRevealOwn"]>
 >[0];
 
 function session(
@@ -159,6 +169,100 @@ function createRevealDeps(input: {
     get queryCount() {
       return queryIndex;
     },
+  };
+}
+
+function createEmailRevealDeps(input: {
+  session?: ReturnType<typeof session>;
+  missing?: "email-initial" | "enterprise" | "email-lock";
+  deletedAt?: Date | null;
+  canRevealOwn?: EnterpriseEmailRevealDeps["canRevealOwn"];
+  auditFailure?: boolean;
+} = {}) {
+  const events: string[] = [];
+  let queryIndex = 0;
+  const tx = {
+    $queryRaw: vi.fn(async () => {
+      const index = queryIndex++;
+      if (index === 0) {
+        events.push("query:email-id");
+        return input.missing === "email-initial"
+          ? []
+          : [{ enterpriseId: ENTERPRISE_ID }];
+      }
+      if (index === 1) {
+        events.push("query:enterprise-lock");
+        return input.missing === "enterprise"
+          ? []
+          : [{ id: ENTERPRISE_ID, deletedAt: input.deletedAt ?? null }];
+      }
+      if (index === 2) {
+        events.push("query:email-lock");
+        return input.missing === "email-lock"
+          ? []
+          : [
+              {
+                enterpriseId: ENTERPRISE_ID,
+                encryptedValue: EMAIL_CIPHERTEXT,
+                deletedAt: input.deletedAt ?? null,
+              },
+            ];
+      }
+      throw new Error("意外查询次数");
+    }),
+  } as unknown as Prisma.TransactionClient;
+  const transaction = vi.fn(
+    async (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => {
+      events.push("tx:start");
+      try {
+        const result = await callback(tx);
+        events.push("tx:commit");
+        return result;
+      } catch (error) {
+        events.push("tx:rollback");
+        throw error;
+      }
+    },
+  );
+  const decrypt = vi.fn(() => {
+    events.push("decrypt");
+    return PII_EMAIL;
+  });
+  const auditTx = vi.fn(
+    async (
+      auditTxClient: Prisma.TransactionClient,
+      params: EnterpriseEmailRevealAuditParams,
+    ) => {
+      void auditTxClient;
+      void params;
+      events.push("audit");
+      if (input.auditFailure) throw new Error("审计写入失败");
+    },
+  );
+  const canRevealOwn = input.canRevealOwn
+    ? vi.fn(async (ownInput: EmailOwnInput) => {
+        events.push("own");
+        return input.canRevealOwn!(ownInput);
+      })
+    : undefined;
+  const deps: EnterpriseEmailRevealDeps = {
+    requireEnterpriseSession: vi.fn(
+      async () => input.session ?? session("PRINCIPAL_LAWYER"),
+    ),
+    db: { $transaction: transaction } as unknown as EnterpriseEmailRevealDeps["db"],
+    decrypt,
+    auditTx,
+    canRevealOwn,
+  };
+  return {
+    auditTx,
+    canRevealOwn,
+    decrypt,
+    deps,
+    events,
+    queryCount: () => queryIndex,
+    transaction,
+    tx,
   };
 }
 
@@ -517,5 +621,144 @@ describe("企业电话揭明文事务契约", () => {
     expect(missing.auditTx).not.toHaveBeenCalled();
     expect(missingEnterprise.auditTx).not.toHaveBeenCalled();
     expect(deleted.auditTx).not.toHaveBeenCalled();
+  });
+});
+
+describe("企业邮箱揭明文事务契约", () => {
+  it("初查只读 enterpriseId，随后企业锁、email 锁参数化且只取三列", () => {
+    const initial = renderSql(enterpriseEmailInitialLookupQuery("email-1"));
+    const email = renderSql(
+      enterpriseEmailRevealValueLockQuery("email-1", ENTERPRISE_ID),
+    );
+
+    expect(initial.values).toEqual(["email-1"]);
+    expect(initial.text).toContain(
+      'SELECT "enterpriseId" FROM "EnterpriseEmail"',
+    );
+    expect(initial.text).not.toContain("FOR SHARE");
+    expect(email.values).toEqual(["email-1", ENTERPRISE_ID]);
+    expect(email.text).toContain(
+      'SELECT p."enterpriseId", p."encryptedValue", e."deletedAt"',
+    );
+    expect(email.text).toContain(
+      'WHERE p."id" = ? AND p."enterpriseId" = ?',
+    );
+    expect(email.text).toContain("FOR SHARE OF p");
+    expect(email.text).not.toContain("FOR SHARE OF p, e");
+  });
+
+  it("OWN 成功时在同一事务内授权、解密并写 email 审计", async () => {
+    const canRevealOwn = vi.fn(async () => ({
+      allowed: true as const,
+      salesLeadId: SALES_LEAD_ID,
+    }));
+    const setup = createEmailRevealDeps({
+      session: session("CLIENT_ADVISOR"),
+      canRevealOwn,
+    });
+
+    await expect(revealEnterpriseEmail("email-1", setup.deps)).resolves.toBe(
+      PII_EMAIL,
+    );
+
+    expect(setup.events).toEqual([
+      "tx:start",
+      "query:email-id",
+      "query:enterprise-lock",
+      "query:email-lock",
+      "own",
+      "decrypt",
+      "audit",
+      "tx:commit",
+    ]);
+    expect(setup.auditTx).toHaveBeenCalledWith(setup.tx, {
+      userId: "user-1",
+      action: "ENTERPRISE_EMAIL_REVEAL",
+      targetType: "EnterpriseEmail",
+      targetId: "email-1",
+      detail: {
+        enterpriseId: ENTERPRISE_ID,
+        salesLeadId: SALES_LEAD_ID,
+      },
+    });
+    expect(setup.decrypt).toHaveBeenCalledWith(
+      "EMAIL",
+      EMAIL_CIPHERTEXT,
+    );
+    const auditPayload = JSON.stringify(
+      (setup.auditTx.mock.calls as unknown as Array<[unknown, unknown]>)[0]?.[1],
+    );
+    expect(auditPayload).not.toContain(PII_EMAIL);
+    expect(auditPayload).not.toContain(EMAIL_CIPHERTEXT);
+  });
+
+  it("OWN 缺失、软删、拒绝统一为同一条错误", async () => {
+    const collectError = async (
+      setup: ReturnType<typeof createEmailRevealDeps>,
+    ) => {
+      const error = await revealEnterpriseEmail("email-1", setup.deps).catch(
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(Error);
+      return (error as Error).message;
+    };
+
+    const missing = createEmailRevealDeps({
+      session: session("CLIENT_ADVISOR"),
+      missing: "email-initial",
+      canRevealOwn: vi.fn(async () => ({
+        allowed: true as const,
+        salesLeadId: SALES_LEAD_ID,
+      })),
+    });
+    const deleted = createEmailRevealDeps({
+      session: session("CLIENT_ADVISOR"),
+      deletedAt: new Date("2026-12-03T00:00:00.000Z"),
+      canRevealOwn: vi.fn(async () => ({
+        allowed: true as const,
+        salesLeadId: SALES_LEAD_ID,
+      })),
+    });
+    const rejected = createEmailRevealDeps({
+      session: session("CLIENT_ADVISOR"),
+      canRevealOwn: vi.fn(async () => ({ allowed: false as const })),
+    });
+
+    expect(
+      await Promise.all([
+        collectError(missing),
+        collectError(deleted),
+        collectError(rejected),
+      ]),
+    ).toEqual([
+      DENIED_MESSAGE,
+      DENIED_MESSAGE,
+      DENIED_MESSAGE,
+    ]);
+  });
+
+  it("ALL 审计仅含 enterpriseId，auditTx 失败不返回明文", async () => {
+    const allowed = createEmailRevealDeps();
+    await expect(
+      revealEnterpriseEmail("email-1", allowed.deps),
+    ).resolves.toBe(PII_EMAIL);
+    expect(allowed.auditTx).toHaveBeenCalledWith(allowed.tx, {
+      userId: "user-1",
+      action: "ENTERPRISE_EMAIL_REVEAL",
+      targetType: "EnterpriseEmail",
+      targetId: "email-1",
+      detail: { enterpriseId: ENTERPRISE_ID },
+    });
+
+    const failed = createEmailRevealDeps({ auditFailure: true });
+    const failure = await revealEnterpriseEmail(
+      "email-1",
+      failed.deps,
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe("审计写入失败");
+    expect(failed.events.at(-1)).toBe("tx:rollback");
+    expect((failure as Error).message).not.toContain(PII_EMAIL);
+    expect((failure as Error).message).not.toContain(EMAIL_CIPHERTEXT);
   });
 });

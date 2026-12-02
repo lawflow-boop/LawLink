@@ -11,7 +11,7 @@ const targetLabels: Record<string, string> = {
   SmsMessage: "法院短信", StageTemplate: "阶段模板", SystemSetting: "系统设置", Task: "事项",
   Team: "律师团队", User: "用户", BuiltinRole: "内置角色", RoleDefinition: "自定义角色",
   Engagement: "委托", EvidenceItem: "证据项", EnterpriseImportBatch: "企业导入批次",
-  EnterprisePhone: "企业电话", EnterpriseArchive: "企业档案",
+  EnterprisePhone: "企业电话", EnterpriseEmail: "企业邮箱", EnterpriseArchive: "企业档案",
   // 第七轮体检：补齐缺失对象标签（缺失时审计页显示「其他对象」）
   ArchiveBorrowRequest: "案卷借阅申请", CommissionSettlement: "分成结算", DeadlineRule: "期限规则",
   FeeEntryList: "收付记录列表", FinanceCorrection: "财务更正", Holiday: "放假安排",
@@ -62,7 +62,7 @@ const words: Record<string, string> = {
   REBIND: "重新绑定", RECEIVABLE: "应收", RECIPIENT: "接收人", RENDER: "渲染", RESET: "重置",
   RETURN: "归还", REVEAL: "查看明文", RULE: "规则", SAVED: "已保存", SCHEDULE: "日程",
   SIGN: "签署", TEXT: "正文", TOTP: "二次验证", VERSION: "版本", JANITOR: "清理",
-  EXACT: "精确", OPEN: "打开"
+  EXACT: "精确", OPEN: "打开", EMAIL: "邮箱"
 };
 export function auditActionLabel(code: string): string {
   const parts = code.split("_");

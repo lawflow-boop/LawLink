@@ -1,7 +1,9 @@
 // @vitest-environment node
+import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
 import {
+  enterpriseDetailLockQuery,
   getEnterpriseArchive,
   type EnterpriseDetailRow,
   type EnterpriseDetailDeps,
@@ -27,6 +29,17 @@ function requireFor(role: string) {
       requireSession: async () => session(role),
     }),
   );
+}
+
+function renderSql(query: Prisma.Sql) {
+  const sql = query as unknown as {
+    strings: readonly string[];
+    values: readonly unknown[];
+  };
+  return {
+    text: sql.strings.join("?").replace(/\s+/g, " ").trim(),
+    values: sql.values,
+  };
 }
 
 function detailRow() {
@@ -57,7 +70,6 @@ function detailRow() {
     insuredCount: 18,
     website: "https://example.test",
     businessScope: "软件开发与技术服务",
-    notes: "人工备注",
     updatedAt: NOW,
     formerNames: [
       { id: "former-1", name: "测试科技旧名有限公司" },
@@ -99,25 +111,64 @@ function detailRow() {
 function createDetailHarness(input: {
   role?: string;
   row?: ReturnType<typeof detailRow> | null;
+  locked?: boolean;
   auditFailure?: boolean;
 } = {}) {
+  const events: string[] = [];
+  const rawLock = vi.fn(async () => {
+    events.push("lock");
+    return input.locked === false
+      ? []
+      : [{ id: "enterprise-1", deletedAt: null }];
+  });
   const findFirst = vi.fn(
-    async (): Promise<EnterpriseDetailRow | null> =>
-      Object.hasOwn(input, "row") ? input.row ?? null : detailRow(),
+    async (_args: unknown): Promise<EnterpriseDetailRow | null> => {
+      void _args;
+      events.push("detail");
+      return Object.hasOwn(input, "row") ? input.row ?? null : detailRow();
+    },
+  );
+  const tx = {
+    $queryRaw: rawLock,
+    enterpriseArchive: { findFirst },
+  } as unknown as Prisma.TransactionClient;
+  const transaction = vi.fn(
+    async (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => {
+      events.push("tx:start");
+      try {
+        const result = await callback(tx);
+        events.push("tx:commit");
+        return result;
+      } catch (error) {
+        events.push("tx:rollback");
+        throw error;
+      }
+    },
   );
   const decryptUscc = vi.fn(() => FULL_USCC);
-  const auditStrict = vi.fn(async () => {
-    if (input.auditFailure) throw new Error("raw database path");
-  });
+  const auditTx = vi.fn(
+    async (auditTxClient: Prisma.TransactionClient) => {
+      void auditTxClient;
+      events.push("audit");
+      if (input.auditFailure) throw new Error("raw database path");
+    },
+  );
   const deps: EnterpriseDetailDeps = {
     requireEnterpriseSession: requireFor(input.role ?? "PRINCIPAL_LAWYER"),
-    db: {
-      enterpriseArchive: { findFirst },
-    },
+    db: { $transaction: transaction } as EnterpriseDetailDeps["db"],
     decryptUscc,
-    auditStrict,
+    auditTx,
   };
-  return { auditStrict, decryptUscc, deps, findFirst };
+  return {
+    auditTx,
+    decryptUscc,
+    deps,
+    events,
+    findFirst,
+    rawLock,
+    transaction,
+    tx,
+  };
 }
 
 describe("企业档案详情", () => {
@@ -139,20 +190,29 @@ describe("企业档案详情", () => {
     await expect(
       getEnterpriseArchive("enterprise-1", harness.deps),
     ).rejects.toThrow("无权访问企业档案");
+    expect(harness.transaction).not.toHaveBeenCalled();
     expect(harness.findFirst).not.toHaveBeenCalled();
   });
 
   it("软删除和不存在统一返回不存在", async () => {
-    const harness = createDetailHarness({ row: null });
+    const harness = createDetailHarness({ locked: false });
 
     await expect(
       getEnterpriseArchive("enterprise-1", harness.deps),
     ).rejects.toThrow("企业档案不存在");
-    expect(harness.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "enterprise-1", deletedAt: null },
-      }),
+    expect(harness.rawLock).toHaveBeenCalledOnce();
+    expect(harness.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("详情锁定 SQL 参数化 id，仅取 id/deletedAt 并 FOR SHARE", () => {
+    const rendered = renderSql(enterpriseDetailLockQuery("enterprise-1"));
+
+    expect(rendered.values).toEqual(["enterprise-1"]);
+    expect(rendered.text).not.toContain("enterprise-1");
+    expect(rendered.text).toContain(
+      'SELECT "id", "deletedAt" FROM "EnterpriseArchive"',
     );
+    expect(rendered.text).toContain('"deletedAt" IS NULL FOR SHARE');
   });
 
   it("返回完整解密 USCC 和业务字段，但不返回密文/盲索引/联系明文", async () => {
@@ -182,7 +242,6 @@ describe("企业档案详情", () => {
       registeredAddress: "注册地址",
       annualReportAddress: "年报地址",
       businessScope: "软件开发与技术服务",
-      notes: "人工备注",
       identifiers: [
         {
           type: "TAXPAYER_ID",
@@ -212,12 +271,29 @@ describe("企业档案详情", () => {
       ],
       salesLeads: [],
     });
+    expect(detail).not.toHaveProperty("notes");
+    expect("notes" in detail).toBe(false);
     const serialized = JSON.stringify(detail);
     expect(serialized).not.toContain(CIPHERTEXT);
     expect(serialized).not.toContain("encryptedValue");
     expect(serialized).not.toContain("blindIndex");
     expect(serialized).not.toContain("domain");
     expect(serialized).not.toContain("13800000000");
+    const select = (
+      harness.findFirst.mock.calls[0]?.[0] as {
+        select: Record<string, unknown>;
+      }
+    ).select;
+    expect(select).not.toHaveProperty("notes");
+    for (const relation of [
+      "formerNames",
+      "identifiers",
+      "phones",
+      "emails",
+      "clients",
+    ]) {
+      expect(select[relation]).toMatchObject({ take: 100 });
+    }
   });
 
   it("详情严格审计使用空对象 detail，且不写 PII", async () => {
@@ -225,8 +301,8 @@ describe("企业档案详情", () => {
 
     await getEnterpriseArchive("enterprise-1", harness.deps);
 
-    expect(harness.auditStrict).toHaveBeenCalledOnce();
-    expect(harness.auditStrict).toHaveBeenCalledWith({
+    expect(harness.auditTx).toHaveBeenCalledOnce();
+    expect(harness.auditTx).toHaveBeenCalledWith(harness.tx, {
       userId: "user-1",
       action: "ENTERPRISE_DETAIL_OPEN",
       targetType: "EnterpriseArchive",
@@ -234,11 +310,18 @@ describe("企业档案详情", () => {
       detail: {},
     });
     const payload = JSON.stringify(
-      (harness.auditStrict.mock.calls as unknown as Array<[unknown]>)[0]?.[0],
+      (harness.auditTx.mock.calls as unknown as Array<[unknown, unknown]>)[0]?.[1],
     );
     expect(payload).not.toContain(FULL_USCC);
     expect(payload).not.toContain(CIPHERTEXT);
     expect(payload).not.toContain("13800000000");
+    expect(harness.events).toEqual([
+      "tx:start",
+      "lock",
+      "detail",
+      "audit",
+      "tx:commit",
+    ]);
   });
 
   it("严格审计失败时不返回详情，也不泄露底层错误", async () => {
@@ -253,6 +336,25 @@ describe("企业档案详情", () => {
     expect((failure as Error).message).toBe("企业档案读取失败");
     expect((failure as Error).message).not.toContain("raw database");
     expect((failure as Error).message).not.toContain(FULL_USCC);
+    expect(harness.events).toEqual([
+      "tx:start",
+      "lock",
+      "detail",
+      "audit",
+      "tx:rollback",
+    ]);
+  });
+
+  it("最终 detail schema 校验失败时不写审计", async () => {
+    const malformed = detailRow();
+    malformed.phones[0].kind = 1 as unknown as string;
+    const harness = createDetailHarness({ row: malformed });
+
+    await expect(
+      getEnterpriseArchive("enterprise-1", harness.deps),
+    ).rejects.toThrow("企业档案读取失败");
+    expect(harness.auditTx).not.toHaveBeenCalled();
+    expect(harness.events.at(-1)).toBe("tx:rollback");
   });
 
   it("id 经 NFKC trim，空值和超长值被 Zod 拒绝", async () => {
@@ -264,10 +366,11 @@ describe("企业档案详情", () => {
     );
     await expect(
       getEnterpriseArchive("   ", harness.deps),
-    ).rejects.toBeInstanceOf(Error);
+    ).rejects.toThrow("企业档案编号无效");
     await expect(
       getEnterpriseArchive("x".repeat(101), harness.deps),
-    ).rejects.toBeInstanceOf(Error);
+    ).rejects.toThrow("企业档案编号无效");
+    expect(harness.transaction).toHaveBeenCalledOnce();
   });
 
   it("详情首查数据库异常返回通用错误", async () => {

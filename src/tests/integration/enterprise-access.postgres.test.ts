@@ -16,6 +16,7 @@ import {
 } from "@/lib/enterprise/contact-crypto";
 import {
   revealEnterprisePhone,
+  revealEnterpriseEmail,
   type EnterprisePhoneRevealAuditParams,
   type EnterprisePhoneRevealDatabase,
   type EnterprisePhoneRevealDeps,
@@ -27,11 +28,13 @@ const postgresConfig = resolveEnterpriseSchemaPostgresConfig(process.env);
 const testDatabaseUrl =
   postgresConfig.mode === "run" ? postgresConfig.url : undefined;
 const PII_PHONE = "13800000000";
+const PII_EMAIL = "enterprise-reveal@example.test";
 
 let prisma: PrismaClient;
 let actorId: string;
 const enterpriseIds: string[] = [];
 const phoneIds: string[] = [];
+const emailIds: string[] = [];
 
 type Deferred = {
   promise: Promise<void>;
@@ -65,7 +68,7 @@ async function waitFor(signal: Promise<void>, label: string) {
 
 function baseDeps(
   role: "PRINCIPAL_LAWYER" | "CLIENT_ADVISOR",
-): EnterprisePhoneRevealDeps {
+) {
   return {
     requireEnterpriseSession: async () => ({
       user: { id: actorId, role },
@@ -83,6 +86,7 @@ async function createPhoneFixture(options: {
     `91440300${suffix.replace(/-/g, "").slice(0, 10).toUpperCase()}`,
   );
   const sealedPhone = sealEnterpriseContact("PHONE", PII_PHONE);
+  const sealedEmail = sealEnterpriseContact("EMAIL", PII_EMAIL);
   const enterprise = await prisma.enterpriseArchive.create({
     data: {
       name: `企业审计事务测试${suffix}`,
@@ -108,8 +112,22 @@ async function createPhoneFixture(options: {
     select: { id: true },
   });
   phoneIds.push(phone.id);
+  const email = await prisma.enterpriseEmail.create({
+    data: {
+      enterpriseId: enterprise.id,
+      encryptedValue: sealedEmail.encryptedValue,
+      blindIndex: sealedEmail.blindIndex,
+      last4: sealedEmail.last4,
+      kind: "PRIMARY",
+      isSourceManaged: false,
+    },
+    select: { id: true },
+  });
+  emailIds.push(email.id);
   return {
+    emailId: email.id,
     enterpriseId: enterprise.id,
+    encryptedEmail: sealedEmail.encryptedValue,
     phoneId: phone.id,
     encryptedValue: sealedPhone.encryptedValue,
   };
@@ -129,6 +147,14 @@ async function destroyFixtures() {
         where: { id: { in: phoneIds } },
       });
     }
+    if (emailIds.length > 0) {
+      await tx.auditLog.deleteMany({
+        where: { targetId: { in: emailIds } },
+      });
+      await tx.enterpriseEmail.deleteMany({
+        where: { id: { in: emailIds } },
+      });
+    }
     if (enterpriseIds.length > 0) {
       await tx.enterpriseArchive.deleteMany({
         where: { id: { in: enterpriseIds } },
@@ -137,6 +163,7 @@ async function destroyFixtures() {
   });
   enterpriseIds.length = 0;
   phoneIds.length = 0;
+  emailIds.length = 0;
 }
 
 beforeAll(async () => {
@@ -267,6 +294,36 @@ describe.skipIf(postgresConfig.mode !== "run")(
         deletedAt: new Date("2026-12-03T01:00:00.000Z"),
       });
     }, 20_000);
+
+    it("企业邮箱揭明文写入严格审计，软删除后拒绝", async () => {
+      const fixture = await createPhoneFixture();
+
+      await expect(
+        revealEnterpriseEmail(fixture.emailId, baseDeps("PRINCIPAL_LAWYER")),
+      ).resolves.toBe(PII_EMAIL);
+      const audit = await prisma.auditLog.findFirstOrThrow({
+        where: {
+          action: "ENTERPRISE_EMAIL_REVEAL",
+          targetId: fixture.emailId,
+        },
+      });
+      expect(audit).toMatchObject({
+        userId: actorId,
+        targetType: "EnterpriseEmail",
+        detail: { enterpriseId: fixture.enterpriseId },
+      });
+      const auditText = JSON.stringify(audit);
+      expect(auditText).not.toContain(PII_EMAIL);
+      expect(auditText).not.toContain(fixture.encryptedEmail);
+
+      await prisma.enterpriseArchive.update({
+        where: { id: fixture.enterpriseId },
+        data: { deletedAt: new Date("2026-12-03T02:30:00.000Z") },
+      });
+      await expect(
+        revealEnterpriseEmail(fixture.emailId, baseDeps("PRINCIPAL_LAWYER")),
+      ).rejects.toThrow("企业档案已删除");
+    });
 
     it("揭明文锁顺序与联系写入一致，等待而非产生 40P01 死锁", async () => {
       const fixture = await createPhoneFixture();

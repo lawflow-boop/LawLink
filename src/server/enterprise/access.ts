@@ -60,6 +60,16 @@ export type EnterprisePhoneRevealAuditParams = {
     | { enterpriseId: string; salesLeadId?: never };
 };
 
+export type EnterpriseEmailRevealAuditParams = {
+  userId: string;
+  action: "ENTERPRISE_EMAIL_REVEAL";
+  targetType: "EnterpriseEmail";
+  targetId: string;
+  detail:
+    | { enterpriseId: string; salesLeadId: string }
+    | { enterpriseId: string; salesLeadId?: never };
+};
+
 export type EnterprisePhoneRevealDeps = {
   requireEnterpriseSession?: (
     permission: EnterprisePermissionKey,
@@ -75,6 +85,26 @@ export type EnterprisePhoneRevealDeps = {
     enterpriseId: string;
     tx: Prisma.TransactionClient;
     deps: EnterprisePhoneRevealDeps;
+  }) =>
+    | EnterpriseOwnRevealDecision
+    | Promise<EnterpriseOwnRevealDecision>;
+};
+
+export type EnterpriseEmailRevealDeps = {
+  requireEnterpriseSession?: (
+    permission: EnterprisePermissionKey,
+  ) => Promise<EnterpriseSession>;
+  db?: EnterprisePhoneRevealDatabase;
+  decrypt?: typeof decryptEnterpriseContact;
+  auditTx?: (
+    tx: Prisma.TransactionClient,
+    params: EnterpriseEmailRevealAuditParams,
+  ) => Promise<void>;
+  canRevealOwn?: (input: {
+    userId: string;
+    enterpriseId: string;
+    tx: Prisma.TransactionClient;
+    deps: EnterpriseEmailRevealDeps;
   }) =>
     | EnterpriseOwnRevealDecision
     | Promise<EnterpriseOwnRevealDecision>;
@@ -158,6 +188,30 @@ export function enterprisePhoneRevealValueLockQuery(
     FROM "EnterprisePhone" p
     JOIN "EnterpriseArchive" e ON e."id" = p."enterpriseId"
     WHERE p."id" = ${phoneId}
+      AND p."enterpriseId" = ${enterpriseId}
+    FOR SHARE OF p
+  `;
+}
+
+export function enterpriseEmailInitialLookupQuery(
+  emailId: string,
+): Prisma.Sql {
+  return Prisma.sql`
+    SELECT "enterpriseId"
+    FROM "EnterpriseEmail"
+    WHERE "id" = ${emailId}
+  `;
+}
+
+export function enterpriseEmailRevealValueLockQuery(
+  emailId: string,
+  enterpriseId: string,
+): Prisma.Sql {
+  return Prisma.sql`
+    SELECT p."enterpriseId", p."encryptedValue", e."deletedAt"
+    FROM "EnterpriseEmail" p
+    JOIN "EnterpriseArchive" e ON e."id" = p."enterpriseId"
+    WHERE p."id" = ${emailId}
       AND p."enterpriseId" = ${enterpriseId}
     FOR SHARE OF p
   `;
@@ -265,6 +319,104 @@ export async function revealEnterprisePhone(
         scope === "OWN"
           ? { enterpriseId: phone.enterpriseId, salesLeadId: salesLeadId! }
           : { enterpriseId: phone.enterpriseId },
+    });
+    return plaintext;
+  });
+}
+
+/**
+ * 企业邮箱揭明文使用与电话相同的固定锁序和 OWN/ALL 规则。
+ */
+export async function revealEnterpriseEmail(
+  emailId: string,
+  deps: EnterpriseEmailRevealDeps = {},
+): Promise<string> {
+  const session = await (
+    deps.requireEnterpriseSession ?? requireEnterpriseSession
+  )("enterprise.sensitive.reveal");
+  const db =
+    deps.db ?? (prisma as unknown as EnterprisePhoneRevealDatabase);
+  const decrypt = deps.decrypt ?? decryptEnterpriseContact;
+  const writeAudit = deps.auditTx ?? auditTx;
+
+  return db.$transaction(async (tx) => {
+    const scope = enterpriseScopeFor(
+      session.user,
+      "enterprise.sensitive.reveal",
+    );
+    if (scope !== "OWN" && scope !== "ALL") {
+      throw new ActionError(ENTERPRISE_REVEAL_DENIED);
+    }
+    if (scope === "OWN" && !deps.canRevealOwn) {
+      throw new ActionError(ENTERPRISE_REVEAL_DENIED);
+    }
+
+    const initialRows = await tx.$queryRaw<EnterprisePhoneIdentityRow[]>(
+      enterpriseEmailInitialLookupQuery(emailId),
+    );
+    const initial = initialRows[0];
+    if (!initial) {
+      if (scope === "OWN") {
+        throw new ActionError(ENTERPRISE_REVEAL_DENIED);
+      }
+      throw new ActionError("企业邮箱不存在");
+    }
+
+    const enterpriseRows = await tx.$queryRaw<EnterpriseArchiveLockRow[]>(
+      enterpriseArchiveRevealLockQuery(initial.enterpriseId),
+    );
+    const enterprise = enterpriseRows[0];
+    if (!enterprise) {
+      if (scope === "OWN") {
+        throw new ActionError(ENTERPRISE_REVEAL_DENIED);
+      }
+      throw new ActionError("企业档案不存在");
+    }
+
+    const emailRows = await tx.$queryRaw<EnterprisePhoneLockRow[]>(
+      enterpriseEmailRevealValueLockQuery(
+        emailId,
+        initial.enterpriseId,
+      ),
+    );
+    const email = emailRows[0];
+    if (!email || email.enterpriseId !== initial.enterpriseId) {
+      if (scope === "OWN") {
+        throw new ActionError(ENTERPRISE_REVEAL_DENIED);
+      }
+      throw new ActionError("企业邮箱不存在");
+    }
+    if (enterprise.deletedAt !== null || email.deletedAt !== null) {
+      if (scope === "OWN") {
+        throw new ActionError(ENTERPRISE_REVEAL_DENIED);
+      }
+      throw new ActionError("企业档案已删除，不能查看联系方式");
+    }
+
+    let salesLeadId: string | undefined;
+    if (scope === "OWN") {
+      const decision = await deps.canRevealOwn!({
+        userId: session.user.id,
+        enterpriseId: email.enterpriseId,
+        tx,
+        deps,
+      });
+      if (!decision.allowed || !decision.salesLeadId.trim()) {
+        throw new ActionError(ENTERPRISE_REVEAL_DENIED);
+      }
+      salesLeadId = decision.salesLeadId.trim();
+    }
+
+    const plaintext = decrypt("EMAIL", email.encryptedValue);
+    await writeAudit(tx, {
+      userId: session.user.id,
+      action: "ENTERPRISE_EMAIL_REVEAL",
+      targetType: "EnterpriseEmail",
+      targetId: emailId,
+      detail:
+        scope === "OWN"
+          ? { enterpriseId: email.enterpriseId, salesLeadId: salesLeadId! }
+          : { enterpriseId: email.enterpriseId },
     });
     return plaintext;
   });

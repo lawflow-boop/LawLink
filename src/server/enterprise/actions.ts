@@ -1,10 +1,11 @@
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 import {
   decryptEnterpriseUscc,
 } from "@/lib/enterprise/contact-crypto";
 import { prisma } from "@/lib/prisma";
-import { auditStrict } from "@/server/audit";
+import { auditTx } from "@/server/audit";
 import {
   classifyEnterpriseQuery,
   MAX_ENTERPRISE_SEARCH_QUERY_LENGTH,
@@ -22,6 +23,8 @@ import {
 export const ENTERPRISE_SEARCH_PAGE_SIZE = 30;
 const ENTERPRISE_SEARCH_FAILED = "企业档案检索失败";
 const ENTERPRISE_IMPORT_BATCH_FAILED = "企业导入批次读取失败";
+const ENTERPRISE_SEARCH_INPUT_INVALID = "企业档案查询条件无效";
+const ENTERPRISE_IMPORT_BATCH_INPUT_INVALID = "企业导入批次参数无效";
 const FILTER_MAX_LENGTH = 100;
 
 const normalizedText = (max: number) =>
@@ -33,7 +36,7 @@ const normalizedText = (max: number) =>
 const searchInputSchema = z
   .object({
     query: normalizedText(MAX_ENTERPRISE_SEARCH_QUERY_LENGTH),
-    page: z.number().int().min(1).default(1),
+    page: z.literal(1).default(1),
     filters: z
       .object({
         status: normalizedText(FILTER_MAX_LENGTH).optional(),
@@ -70,46 +73,16 @@ const enterpriseSearchResponseSchema = z
   .object({
     items: z.array(enterpriseSearchItemSchema),
     total: z.number().int().nonnegative(),
-    page: z.number().int().min(1),
+    page: z.literal(1),
     pageSize: z.literal(ENTERPRISE_SEARCH_PAGE_SIZE),
+    truncated: z.boolean(),
   })
   .strict();
 
-type EnterpriseSearchArchiveRow = {
-  id: string;
-  unifiedSocialCreditCodeEncrypted: string;
-};
-
-type EnterpriseSearchPhoneRow = {
-  enterpriseId: string;
-  last4: string;
-};
-
 export type EnterpriseSearchActionDatabase = {
-  enterpriseArchive: {
-    findMany: (args: {
-      where: {
-        id: { in: string[] };
-        deletedAt: null;
-      };
-      select: {
-        id: true;
-        unifiedSocialCreditCodeEncrypted: true;
-      };
-    }) => Promise<EnterpriseSearchArchiveRow[]>;
-  };
-  enterprisePhone: {
-    findMany: (args: {
-      where: {
-        enterpriseId: { in: string[] };
-        kind: "PRIMARY";
-      };
-      select: {
-        enterpriseId: true;
-        last4: true;
-      };
-    }) => Promise<EnterpriseSearchPhoneRow[]>;
-  };
+  $transaction: <T>(
+    callback: (tx: Prisma.TransactionClient) => Promise<T>,
+  ) => Promise<T>;
 };
 
 export type EnterpriseSearchActionDeps = {
@@ -123,7 +96,7 @@ export type EnterpriseSearchActionDeps = {
   ) => Promise<EnterpriseSearchResult[]>;
   db?: EnterpriseSearchActionDatabase;
   decryptUscc?: typeof decryptEnterpriseUscc;
-  auditStrict?: typeof auditStrict;
+  auditTx?: typeof auditTx;
 };
 
 export type SearchEnterprisesInput = z.input<typeof searchInputSchema>;
@@ -148,6 +121,19 @@ function maskedValue(last4: string): string {
   return `***${last4}`;
 }
 
+export function enterpriseSearchResultLockQuery(
+  ids: readonly string[],
+): Prisma.Sql {
+  return Prisma.sql`
+    SELECT "id"
+    FROM "EnterpriseArchive"
+    WHERE "id" IN (${Prisma.join(ids)})
+      AND "deletedAt" IS NULL
+    ORDER BY "id"
+    FOR SHARE
+  `;
+}
+
 export async function searchEnterprises(
   input: SearchEnterprisesInput,
   deps: EnterpriseSearchActionDeps = {},
@@ -155,13 +141,18 @@ export async function searchEnterprises(
   const session = await (
     deps.requireEnterpriseSession ?? requireEnterpriseSession
   )("enterprise.read");
-  const parsed = searchInputSchema.parse(input);
+  const parsedResult = searchInputSchema.safeParse(input);
+  if (!parsedResult.success) {
+    throw new ActionError(ENTERPRISE_SEARCH_INPUT_INVALID);
+  }
+  const parsed = parsedResult.data;
   if (!parsed.query) {
     return enterpriseSearchResponseSchema.parse({
       items: [],
       total: 0,
       page: parsed.page,
       pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+      truncated: false,
     });
   }
 
@@ -180,7 +171,7 @@ export async function searchEnterprises(
         searchDb as unknown as EnterpriseSearchDatabase,
       ));
   const decryptUscc = deps.decryptUscc ?? decryptEnterpriseUscc;
-  const writeAudit = deps.auditStrict ?? auditStrict;
+  const writeAudit = deps.auditTx ?? auditTx;
 
   try {
     const results = await search(
@@ -188,6 +179,7 @@ export async function searchEnterprises(
       { filters: mappedFilters(parsed.filters) },
       db,
     );
+    const truncated = results.length >= ENTERPRISE_SEARCH_PAGE_SIZE;
     const resultIds = [...new Set(results.map((result) => result.id))];
     if (resultIds.length === 0) {
       return enterpriseSearchResponseSchema.parse({
@@ -195,95 +187,94 @@ export async function searchEnterprises(
         total: 0,
         page: parsed.page,
         pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+        truncated,
       });
     }
 
-    const archiveRows = await db.enterpriseArchive.findMany({
-      where: { id: { in: resultIds }, deletedAt: null },
-      select: {
-        id: true,
-        unifiedSocialCreditCodeEncrypted: true,
-      },
-    });
-    const archivesById = new Map(
-      archiveRows.map((row) => [row.id, row]),
-    );
-    const visibleResults = results.filter((result) =>
-      archivesById.has(result.id),
-    );
-    const total = visibleResults.length;
-    const start = (parsed.page - 1) * ENTERPRISE_SEARCH_PAGE_SIZE;
-    const pageResults = visibleResults.slice(
-      start,
-      start + ENTERPRISE_SEARCH_PAGE_SIZE,
-    );
-    if (pageResults.length === 0) {
-      return enterpriseSearchResponseSchema.parse({
-        items: [],
-        total,
+    return await db.$transaction(async (tx) => {
+      const lockRows = await tx.$queryRaw<Array<{ id: string }>>(
+        enterpriseSearchResultLockQuery(resultIds),
+      );
+      const visibleIds = new Set(lockRows.map((row) => row.id));
+      const visibleResults = results.filter((result) =>
+        visibleIds.has(result.id),
+      );
+      if (visibleResults.length === 0) {
+        return enterpriseSearchResponseSchema.parse({
+          items: [],
+          total: 0,
+          page: parsed.page,
+          pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+          truncated,
+        });
+      }
+
+      const visibleIdList = visibleResults.map((result) => result.id);
+      const archiveRows = await tx.enterpriseArchive.findMany({
+        where: { id: { in: visibleIdList }, deletedAt: null },
+        select: {
+          id: true,
+          unifiedSocialCreditCodeEncrypted: true,
+        },
+      });
+      const phoneRows = await tx.enterprisePhone.findMany({
+        where: { enterpriseId: { in: visibleIdList }, kind: "PRIMARY" },
+        select: { enterpriseId: true, last4: true },
+      });
+      const archivesById = new Map(
+        archiveRows.map((row) => [row.id, row]),
+      );
+      const primaryPhoneByEnterprise = new Map(
+        phoneRows.map((row) => [row.enterpriseId, row.last4]),
+      );
+      const items = results.flatMap((result): EnterpriseSearchItem[] => {
+        const archive = archivesById.get(result.id);
+        if (!archive || !visibleIds.has(result.id)) return [];
+        const last4 = primaryPhoneByEnterprise.get(result.id);
+        return [{
+          id: result.id,
+          name: result.name,
+          unifiedSocialCreditCode: decryptUscc(
+            archive.unifiedSocialCreditCodeEncrypted,
+          ),
+          legalRepresentative: result.legalRepresentative,
+          registrationStatus: result.registrationStatus,
+          province: result.province,
+          city: result.city,
+          district: result.district,
+          industry: result.industry,
+          maskedPrimaryPhone: last4 ? maskedValue(last4) : null,
+          rank: result.rank,
+          updatedAt: result.updatedAt,
+        }];
+      });
+      const response = enterpriseSearchResponseSchema.parse({
+        items,
+        total: items.length,
         page: parsed.page,
         pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+        truncated,
       });
-    }
 
-    const pageIds = pageResults.map((result) => result.id);
-    const phoneRows = await db.enterprisePhone.findMany({
-      where: { enterpriseId: { in: pageIds }, kind: "PRIMARY" },
-      select: { enterpriseId: true, last4: true },
-    });
-    const primaryPhoneByEnterprise = new Map(
-      phoneRows.map((row) => [row.enterpriseId, row.last4]),
-    );
-    const items = pageResults.map((result): EnterpriseSearchItem => {
-      const archive = archivesById.get(result.id)!;
-      const last4 = primaryPhoneByEnterprise.get(result.id);
-      return {
-        id: result.id,
-        name: result.name,
-        unifiedSocialCreditCode: decryptUscc(
-          archive.unifiedSocialCreditCodeEncrypted,
-        ),
-        legalRepresentative: result.legalRepresentative,
-        registrationStatus: result.registrationStatus,
-        province: result.province,
-        city: result.city,
-        district: result.district,
-        industry: result.industry,
-        maskedPrimaryPhone: last4 ? maskedValue(last4) : null,
-        rank: result.rank,
-        updatedAt: result.updatedAt,
-      };
-    });
-
-    const classification = classifyEnterpriseQuery(parsed.query);
-    const matchType =
-      classification.kind === "USCC" || classification.kind === "PHONE"
-        ? classification.kind
-        : null;
-    if (
-      matchType &&
-      parsed.page === 1 &&
-      total === 1 &&
-      items.length === 1
-    ) {
-      try {
-        await writeAudit({
-          userId: session.user.id,
-          action: "ENTERPRISE_SEARCH_EXACT",
-          targetType: "EnterpriseArchive",
-          targetId: items[0].id,
-          detail: { matchType },
-        });
-      } catch {
-        throw new ActionError(ENTERPRISE_SEARCH_FAILED);
+      const classification = classifyEnterpriseQuery(parsed.query);
+      const matchType =
+        classification.kind === "USCC" || classification.kind === "PHONE"
+          ? classification.kind
+          : null;
+      if (matchType && response.total === 1 && response.items.length === 1) {
+        try {
+          await writeAudit(tx, {
+            userId: session.user.id,
+            action: "ENTERPRISE_SEARCH_EXACT",
+            targetType: "EnterpriseArchive",
+            targetId: response.items[0].id,
+            detail: { matchType },
+          });
+        } catch {
+          throw new ActionError(ENTERPRISE_SEARCH_FAILED);
+        }
       }
-    }
-
-    return enterpriseSearchResponseSchema.parse({
-      items,
-      total,
-      page: parsed.page,
-      pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+      return response;
     });
   } catch (error) {
     if (
@@ -404,12 +395,16 @@ export async function listEnterpriseImportBatches(
   await (
     deps.requireEnterpriseSession ?? requireEnterpriseSession
   )("enterprise.import");
-  const { take } = z
+  const parsedTake = z
     .object({
       take: z.number().int().min(1).max(100).default(50),
     })
     .strict()
-    .parse({ take: deps.take });
+    .safeParse({ take: deps.take });
+  if (!parsedTake.success) {
+    throw new ActionError(ENTERPRISE_IMPORT_BATCH_INPUT_INVALID);
+  }
+  const { take } = parsedTake.data;
   const db =
     deps.db ?? (prisma as unknown as EnterpriseImportBatchDatabase);
   try {

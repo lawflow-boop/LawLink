@@ -36,6 +36,36 @@ let actorId: string;
 const enterpriseIds: string[] = [];
 const clientIds: string[] = [];
 
+type Deferred = {
+  promise: Promise<void>;
+  resolve: () => void;
+};
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function waitFor(signal: Promise<void>, label: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      signal,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`等待并发屏障超时：${label}`)),
+          10_000,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function actorSession() {
   return {
     user: {
@@ -45,8 +75,11 @@ function actorSession() {
   };
 }
 
-async function auditWith(params: AuditParams) {
-  await prisma.auditLog.create({
+async function auditWith(
+  tx: Prisma.TransactionClient,
+  params: AuditParams,
+) {
+  await tx.auditLog.create({
     data: {
       userId: params.userId,
       action: params.action,
@@ -242,7 +275,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
         {
           requireEnterpriseSession: async () => actorSession(),
           db: prisma as unknown as EnterpriseSearchActionDatabase,
-          auditStrict: auditWith,
+          auditTx: auditWith,
         },
       );
 
@@ -273,7 +306,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
         {
           requireEnterpriseSession: async () => actorSession(),
           db: prisma as unknown as EnterpriseDetailDatabase,
-          auditStrict: auditWith,
+          auditTx: auditWith,
         },
       );
 
@@ -317,7 +350,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
         {
           requireEnterpriseSession: async () => actorSession(),
           db: prisma as unknown as EnterpriseSearchActionDatabase,
-          auditStrict: auditWith,
+          auditTx: auditWith,
         },
       );
       expect(search.items).toEqual([]);
@@ -326,7 +359,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
         getEnterpriseArchive(fixture.enterpriseId, {
           requireEnterpriseSession: async () => actorSession(),
           db: prisma as unknown as EnterpriseDetailDatabase,
-          auditStrict: auditWith,
+          auditTx: auditWith,
         }),
       ).rejects.toThrow("企业档案不存在");
       expect(
@@ -335,5 +368,74 @@ describe.skipIf(postgresConfig.mode !== "run")(
         }),
       ).toBe(0);
     });
+
+    it("搜索投影持有企业锁时并发软删除等待事务提交", async () => {
+      const fixture = await createFixture();
+      const locked = deferred();
+      const release = deferred();
+      const searchPromise = searchEnterprises(
+        { query: FULL_USCC },
+        {
+          requireEnterpriseSession: async () => actorSession(),
+          db: prisma as unknown as EnterpriseSearchActionDatabase,
+          auditTx: async (tx, params) => {
+            locked.resolve();
+            await release.promise;
+            await auditWith(tx, params);
+          },
+        },
+      );
+      await waitFor(locked.promise, "搜索投影持锁");
+
+      let settled = false;
+      const softDelete = prisma.enterpriseArchive
+        .update({
+          where: { id: fixture.enterpriseId },
+          data: { deletedAt: new Date("2026-12-03T02:00:00.000Z") },
+        })
+        .then(() => {
+          settled = true;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(settled).toBe(false);
+
+      release.resolve();
+      await expect(searchPromise).resolves.toMatchObject({ total: 1 });
+      await softDelete;
+    }, 20_000);
+
+    it("详情持有企业锁时并发软删除等待事务提交", async () => {
+      const fixture = await createFixture();
+      const locked = deferred();
+      const release = deferred();
+      const detailPromise = getEnterpriseArchive(fixture.enterpriseId, {
+        requireEnterpriseSession: async () => actorSession(),
+        db: prisma as unknown as EnterpriseDetailDatabase,
+        auditTx: async (tx, params) => {
+          locked.resolve();
+          await release.promise;
+          await auditWith(tx, params);
+        },
+      });
+      await waitFor(locked.promise, "详情持锁");
+
+      let settled = false;
+      const softDelete = prisma.enterpriseArchive
+        .update({
+          where: { id: fixture.enterpriseId },
+          data: { deletedAt: new Date("2026-12-03T03:00:00.000Z") },
+        })
+        .then(() => {
+          settled = true;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(settled).toBe(false);
+
+      release.resolve();
+      await expect(detailPromise).resolves.toMatchObject({
+        id: fixture.enterpriseId,
+      });
+      await softDelete;
+    }, 20_000);
   },
 );

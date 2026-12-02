@@ -1652,13 +1652,25 @@ Cover:
 - `searchEnterprises({ query, page, filters })`
 - `getEnterpriseArchive(id)`
 - `listEnterpriseImportBatches()`
+- `revealEnterpriseEmail(emailId)`
 
 All actions:
 
 - Use `requireEnterpriseSession`.
 - Return server-filtered fields.
 - Validate input with Zod.
+- Search is a single Top30 page: `page` only accepts `1`; response returns
+  `page=1`, `pageSize=30`, visible `total`, and `truncated`.
 - Audit search only when the query matches a unique USCC/phone or a detail is opened; do not log ordinary search text.
+- Search projection runs in a second interactive transaction: lock visible result
+  IDs with `FOR SHARE`, then batch archive/PRIMARY-phone reads, DTO/schema
+  construction and `auditTx` in the same transaction.
+- Detail uses a raw `EnterpriseArchive FOR SHARE` lock, then same-transaction
+  detail reads, DTO/schema construction and `auditTx`.
+- Detail does not expose internal `notes`. Former names, identifiers, phones,
+  emails and linked clients are capped at 100 rows each.
+- Email reveal follows phone OWN/ALL and lock semantics and is audited as
+  `ENTERPRISE_EMAIL_REVEAL`.
 
 **Step 3: Add result projection**
 
@@ -1666,17 +1678,24 @@ Public result:
 
 ```ts
 {
-  id,
-  name,
-  unifiedSocialCreditCode,
-  legalRepresentative,
-  registrationStatus,
-  province,
-  city,
-  district,
-  industry,
-  maskedPrimaryPhone,
-  updatedAt,
+  items: [{
+    id,
+    name,
+    unifiedSocialCreditCode,
+    legalRepresentative,
+    registrationStatus,
+    province,
+    city,
+    district,
+    industry,
+    maskedPrimaryPhone,
+    rank,
+    updatedAt,
+  }],
+  total,
+  page: 1,
+  pageSize: 30,
+  truncated,
 }
 ```
 
@@ -1699,8 +1718,10 @@ git commit -m "feat: expose enterprise archive queries"
   不逐企业查询。
 - `getEnterpriseSession` 提供 API-safe 判权：未登录返回 `null`，无企业权限抛
   `ActionError`；现有 `requireEnterpriseSession` 的 redirect 行为保持不变。
-- 新增 `enterprise-actions.postgres.test.ts` 3 例，已在隔离 PostgreSQL 18.1
-  临时库实际通过：唯一 USCC 搜索审计、详情解密与 Client 关联、软删除剔除。
+- 新增 `enterprise-actions.postgres.test.ts` 5 例、更新
+  `enterprise-access.postgres.test.ts` 为 6 例，共 11 例已在隔离 PostgreSQL
+  18.1 临时库实际通过：唯一 USCC 搜索审计、详情解密与 Client 关联、软删除剔除、
+  search/detail 并发软删除等待、email reveal 审计与软删除拒绝。
 - CI 目标 PostgreSQL 16 尚未执行；未设置 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL`
   时集成测试 skipped，不能表述为 PostgreSQL 通过。
 - `SalesLead` 仍未建模，详情固定返回 `salesLeads: []`；CLIENT_ADVISOR 真实
@@ -1735,6 +1756,7 @@ vi.mock("@/server/enterprise/actions", () => ({
     total: 0,
     page: 1,
     pageSize: 30,
+    truncated: false,
   })),
 }));
 
@@ -1757,6 +1779,7 @@ describe("企业搜索", () => {
 
 - Search is primary; no dashboard before the search box.
 - Search delay 300ms after typing; explicit Enter search.
+- When `truncated=true`, show “最多返回30条，请补充条件”; do not offer page 2.
 - Exact match group appears before fuzzy results.
 - Desktop uses a dense table; mobile uses cards.
 - No horizontal page scroll.

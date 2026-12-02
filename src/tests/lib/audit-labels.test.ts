@@ -66,6 +66,9 @@ describe("审计动作标签", () => {
     expect(auditActionLabel("ENTERPRISE_PHONE_REVEAL")).toBe(
       "企业 · 电话 · 查看明文",
     );
+    expect(auditActionLabel("ENTERPRISE_EMAIL_REVEAL")).toBe(
+      "企业 · 邮箱 · 查看明文",
+    );
     expect(auditActionLabel("ENTERPRISE_SEARCH_EXACT")).toBe(
       "企业 · 检索 · 精确",
     );
@@ -73,6 +76,7 @@ describe("审计动作标签", () => {
       "企业 · 详情 · 打开",
     );
     expect(auditTargetLabel("EnterprisePhone")).toBe("企业电话");
+    expect(auditTargetLabel("EnterpriseEmail")).toBe("企业邮箱");
     expect(auditTargetLabel("EnterpriseArchive")).toBe("企业档案");
   });
 });

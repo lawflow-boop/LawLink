@@ -1,8 +1,10 @@
 // @vitest-environment node
+import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
 import type { EnterpriseSearchResult } from "@/server/enterprise/search";
 import {
+  enterpriseSearchResultLockQuery,
   listEnterpriseImportBatches,
   searchEnterprises,
   type EnterpriseSearchActionDeps,
@@ -50,6 +52,17 @@ function searchResult(
   };
 }
 
+function renderSql(query: Prisma.Sql) {
+  const sql = query as unknown as {
+    strings: readonly string[];
+    values: readonly unknown[];
+  };
+  return {
+    text: sql.strings.join("?").replace(/\s+/g, " ").trim(),
+    values: sql.values,
+  };
+}
+
 function createSearchHarness(input: {
   role?: string;
   results?: EnterpriseSearchResult[];
@@ -68,8 +81,39 @@ function createSearchHarness(input: {
       unifiedSocialCreditCodeEncrypted: `cipher-${result.id}`,
     }));
   const phoneRows = input.phoneRows ?? [];
-  const archiveFindMany = vi.fn(async () => archiveRows);
-  const phoneFindMany = vi.fn(async () => phoneRows);
+  const events: string[] = [];
+  const rawLock = vi.fn(async () => {
+    events.push("lock");
+    return [...archiveRows]
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map((row) => ({ id: row.id }));
+  });
+  const archiveFindMany = vi.fn(async () => {
+    events.push("archive");
+    return archiveRows;
+  });
+  const phoneFindMany = vi.fn(async () => {
+    events.push("phone");
+    return phoneRows;
+  });
+  const tx = {
+    $queryRaw: rawLock,
+    enterpriseArchive: { findMany: archiveFindMany },
+    enterprisePhone: { findMany: phoneFindMany },
+  } as unknown as Prisma.TransactionClient;
+  const transaction = vi.fn(
+    async (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => {
+      events.push("tx:start");
+      try {
+        const result = await callback(tx);
+        events.push("tx:commit");
+        return result;
+      } catch (error) {
+        events.push("tx:rollback");
+        throw error;
+      }
+    },
+  );
   const search = vi.fn(async () => results);
   const decryptUscc = vi.fn(
     (ciphertext: string) =>
@@ -77,26 +121,37 @@ function createSearchHarness(input: {
         ? "91440300MA5T000001"
         : `USCC-${ciphertext.replace("cipher-", "")}`,
   );
-  const auditStrict = vi.fn(async () => {
-    if (input.auditFailure) throw new Error("raw sql audit failure");
-  });
+  const auditTx = vi.fn(
+    async (
+      auditTxClient: Prisma.TransactionClient,
+      _params: unknown,
+    ) => {
+      void auditTxClient;
+      void _params;
+      events.push("audit");
+      if (input.auditFailure) throw new Error("raw sql audit failure");
+    },
+  );
   const deps: EnterpriseSearchActionDeps = {
     requireEnterpriseSession: requireFor(input.role ?? "PRINCIPAL_LAWYER"),
     searchEnterpriseArchives: search,
     db: {
-      enterpriseArchive: { findMany: archiveFindMany },
-      enterprisePhone: { findMany: phoneFindMany },
-    },
+      $transaction: transaction,
+    } as EnterpriseSearchActionDeps["db"],
     decryptUscc,
-    auditStrict,
+    auditTx,
   };
   return {
     archiveFindMany,
-    auditStrict,
+    auditTx,
     decryptUscc,
     deps,
+    events,
     phoneFindMany,
+    rawLock,
     search,
+    transaction,
+    tx,
   };
 }
 
@@ -135,10 +190,12 @@ describe("企业搜索服务", () => {
       total: 0,
       page: 1,
       pageSize: 30,
+      truncated: false,
     });
     expect(harness.search).not.toHaveBeenCalled();
+    expect(harness.transaction).not.toHaveBeenCalled();
     expect(harness.archiveFindMany).not.toHaveBeenCalled();
-    expect(harness.auditStrict).not.toHaveBeenCalled();
+    expect(harness.auditTx).not.toHaveBeenCalled();
   });
 
   it("query 与过滤器先 NFKC trim，status 映射为 registrationStatus", async () => {
@@ -176,12 +233,15 @@ describe("企业搜索服务", () => {
     );
   });
 
-  it("拒绝非法 page、未知过滤器与超长过滤值", async () => {
+  it("拒绝 page>1、未知过滤器与超长过滤值，并映射稳定 ActionError", async () => {
     const harness = createSearchHarness();
 
     await expect(
-      searchEnterprises({ query: "测试", page: 0 }, harness.deps),
-    ).rejects.toBeInstanceOf(Error);
+      searchEnterprises(
+        { query: "测试", page: 2 } as never,
+        harness.deps,
+      ),
+    ).rejects.toThrow("企业档案查询条件无效");
     await expect(
       searchEnterprises(
         {
@@ -190,7 +250,7 @@ describe("企业搜索服务", () => {
         },
         harness.deps,
       ),
-    ).rejects.toBeInstanceOf(Error);
+    ).rejects.toThrow("企业档案查询条件无效");
     await expect(
       searchEnterprises(
         {
@@ -199,27 +259,28 @@ describe("企业搜索服务", () => {
         },
         harness.deps,
       ),
-    ).rejects.toBeInstanceOf(Error);
+    ).rejects.toThrow("企业档案查询条件无效");
     expect(harness.search).not.toHaveBeenCalled();
   });
 
-  it("只切当前 Top30，page 2 自然为空但 total 保持真实", async () => {
+  it("底层返回达到 30 条时标记 truncated，total 始终是本次可见返回数", async () => {
     const results = Array.from({ length: 30 }, (_, index) =>
       searchResult(`e${index + 1}`, 1000 - index),
     );
     const harness = createSearchHarness({ results });
 
-    const page2 = await searchEnterprises(
-      { query: "测试企业", page: 2 },
+    const response = await searchEnterprises(
+      { query: "测试企业" },
       harness.deps,
     );
 
-    expect(page2).toMatchObject({
-      items: [],
+    expect(response).toMatchObject({
       total: 30,
-      page: 2,
+      page: 1,
       pageSize: 30,
+      truncated: true,
     });
+    expect(response.items).toHaveLength(30);
   });
 
   it("批量查询一次 archive 与一次 PRIMARY phone，并按 rank 投影最小 DTO", async () => {
@@ -248,6 +309,14 @@ describe("企业搜索服务", () => {
 
     expect(harness.archiveFindMany).toHaveBeenCalledOnce();
     expect(harness.phoneFindMany).toHaveBeenCalledOnce();
+    expect(harness.events).toEqual([
+      "tx:start",
+      "lock",
+      "archive",
+      "phone",
+      "tx:commit",
+    ]);
+    expect(response.truncated).toBe(false);
     expect(response.items.map((item) => item.id)).toEqual(["e2", "e1"]);
     expect(response.items[1].maskedPrimaryPhone).toBe("***0000");
     const serialized = JSON.stringify(response);
@@ -282,9 +351,20 @@ describe("企业搜索服务", () => {
     expect(response.total).toBe(1);
     expect(harness.archiveFindMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: { in: ["e2", "e1"] }, deletedAt: null },
+        where: { id: { in: ["e1"] }, deletedAt: null },
       }),
     );
+  });
+
+  it("投影前在同一事务中参数化锁定可见 result IDs", () => {
+    const rendered = renderSql(
+      enterpriseSearchResultLockQuery(["e2", "e1"]),
+    );
+
+    expect(rendered.values).toEqual(["e2", "e1"]);
+    expect(rendered.text).not.toContain("e2");
+    expect(rendered.text).toContain('WHERE "id" IN (?,?) AND "deletedAt" IS NULL');
+    expect(rendered.text).toContain('ORDER BY "id" FOR SHARE');
   });
 
   it.each([
@@ -295,8 +375,8 @@ describe("企业搜索服务", () => {
 
     await searchEnterprises({ query }, harness.deps);
 
-    expect(harness.auditStrict).toHaveBeenCalledOnce();
-    expect(harness.auditStrict).toHaveBeenCalledWith({
+    expect(harness.auditTx).toHaveBeenCalledOnce();
+    expect(harness.auditTx).toHaveBeenCalledWith(harness.tx, {
       userId: "user-1",
       action: "ENTERPRISE_SEARCH_EXACT",
       targetType: "EnterpriseArchive",
@@ -304,9 +384,17 @@ describe("企业搜索服务", () => {
       detail: { matchType },
     });
     const auditPayload = JSON.stringify(
-      (harness.auditStrict.mock.calls as unknown as Array<[unknown]>)[0]?.[0],
+      (harness.auditTx.mock.calls as unknown as Array<[unknown, unknown]>)[0]?.[1],
     );
     expect(auditPayload).not.toContain(query);
+    expect(harness.events).toEqual([
+      "tx:start",
+      "lock",
+      "archive",
+      "phone",
+      "audit",
+      "tx:commit",
+    ]);
   });
 
   it("普通名称检索不写敏感精确审计", async () => {
@@ -314,7 +402,7 @@ describe("企业搜索服务", () => {
 
     await searchEnterprises({ query: "测试企业" }, harness.deps);
 
-    expect(harness.auditStrict).not.toHaveBeenCalled();
+    expect(harness.auditTx).not.toHaveBeenCalled();
   });
 
   it("精确审计失败时不返回唯一敏感结果且错误不含查询值", async () => {
@@ -330,6 +418,33 @@ describe("企业搜索服务", () => {
     expect((failure as Error).message).toBe("企业档案检索失败");
     expect((failure as Error).message).not.toContain(query);
     expect((failure as Error).message).not.toContain("raw sql");
+    expect(harness.events).toEqual([
+      "tx:start",
+      "lock",
+      "archive",
+      "phone",
+      "audit",
+      "tx:rollback",
+    ]);
+  });
+
+  it("最终 response schema 校验失败时不写审计并回滚", async () => {
+    const harness = createSearchHarness({
+      results: [
+        searchResult("e1", 1000, {
+          updatedAt: "not-a-date" as unknown as Date,
+        }),
+      ],
+    });
+
+    await expect(
+      searchEnterprises(
+        { query: "91440300MA5T000001" },
+        harness.deps,
+      ),
+    ).rejects.toThrow("企业档案检索失败");
+    expect(harness.auditTx).not.toHaveBeenCalled();
+    expect(harness.events.at(-1)).toBe("tx:rollback");
   });
 });
 
@@ -436,13 +551,13 @@ describe("企业导入批次服务", () => {
     await listEnterpriseImportBatches({ ...harness.deps, take: 100 });
     await expect(
       listEnterpriseImportBatches({ ...harness.deps, take: 0 }),
-    ).rejects.toBeInstanceOf(Error);
+    ).rejects.toThrow("企业导入批次参数无效");
     await expect(
       listEnterpriseImportBatches({ ...harness.deps, take: 101 }),
-    ).rejects.toBeInstanceOf(Error);
+    ).rejects.toThrow("企业导入批次参数无效");
     await expect(
       listEnterpriseImportBatches({ ...harness.deps, take: 1.5 }),
-    ).rejects.toBeInstanceOf(Error);
+    ).rejects.toThrow("企业导入批次参数无效");
     expect(harness.findMany.mock.calls[0]?.[0]).toMatchObject({ take: 50 });
     expect(harness.findMany.mock.calls[1]?.[0]).toMatchObject({ take: 100 });
   });

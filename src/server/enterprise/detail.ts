@@ -1,11 +1,11 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 import {
   decryptEnterpriseUscc,
 } from "@/lib/enterprise/contact-crypto";
 import { prisma } from "@/lib/prisma";
-import { auditStrict } from "@/server/audit";
+import { auditTx } from "@/server/audit";
 import {
   requireEnterpriseSession,
   type EnterpriseSession,
@@ -13,6 +13,7 @@ import {
 
 const ENTERPRISE_NOT_FOUND = "企业档案不存在";
 const ENTERPRISE_DETAIL_FAILED = "企业档案读取失败";
+const ENTERPRISE_DETAIL_INPUT_INVALID = "企业档案编号无效";
 
 const enterpriseIdSchema = z
   .string()
@@ -46,11 +47,11 @@ const detailSelect = {
   insuredCount: true,
   website: true,
   businessScope: true,
-  notes: true,
   updatedAt: true,
   formerNames: {
     select: { id: true, name: true },
     orderBy: [{ name: "asc" }, { id: "asc" }],
+    take: 100,
   },
   identifiers: {
     select: {
@@ -59,6 +60,7 @@ const detailSelect = {
       last4: true,
     },
     orderBy: [{ type: "asc" }, { label: "asc" }, { last4: "asc" }],
+    take: 100,
   },
   phones: {
     select: {
@@ -69,6 +71,7 @@ const detailSelect = {
       isSourceManaged: true,
     },
     orderBy: [{ kind: "asc" }, { id: "asc" }],
+    take: 100,
   },
   emails: {
     select: {
@@ -79,11 +82,13 @@ const detailSelect = {
       isSourceManaged: true,
     },
     orderBy: [{ kind: "asc" }, { id: "asc" }],
+    take: 100,
   },
   clients: {
     where: { deletedAt: null },
     select: { id: true, name: true },
     orderBy: [{ name: "asc" }, { id: "asc" }],
+    take: 100,
   },
 } satisfies Prisma.EnterpriseArchiveSelect;
 
@@ -118,7 +123,6 @@ export type EnterpriseDetailRow = {
   insuredCount: number | null;
   website: string | null;
   businessScope: string | null;
-  notes: string | null;
   updatedAt: Date;
   formerNames: Array<{ id: string; name: string }>;
   identifiers: Array<{
@@ -144,12 +148,9 @@ export type EnterpriseDetailRow = {
 };
 
 export type EnterpriseDetailDatabase = {
-  enterpriseArchive: {
-    findFirst: (args: {
-      where: { id: string; deletedAt: null };
-      select: typeof detailSelect;
-    }) => Promise<EnterpriseDetailRow | null>;
-  };
+  $transaction: <T>(
+    callback: (tx: Prisma.TransactionClient) => Promise<T>,
+  ) => Promise<T>;
 };
 
 export type EnterpriseDetailDeps = {
@@ -158,7 +159,7 @@ export type EnterpriseDetailDeps = {
   ) => Promise<EnterpriseSession>;
   db?: EnterpriseDetailDatabase;
   decryptUscc?: typeof decryptEnterpriseUscc;
-  auditStrict?: typeof auditStrict;
+  auditTx?: typeof auditTx;
 };
 
 const nullableString = z.string().nullable();
@@ -203,7 +204,6 @@ const enterpriseDetailSchema = z
     insuredCount: z.number().int().nullable(),
     website: nullableString,
     businessScope: nullableString,
-    notes: nullableString,
     updatedAt: z.date(),
     formerNames: z.array(
       z.object({ id: z.string(), name: z.string() }).strict(),
@@ -235,6 +235,16 @@ function maskedValue(last4: string): string {
   return `***${last4}`;
 }
 
+export function enterpriseDetailLockQuery(id: string): Prisma.Sql {
+  return Prisma.sql`
+    SELECT "id", "deletedAt"
+    FROM "EnterpriseArchive"
+    WHERE "id" = ${id}
+      AND "deletedAt" IS NULL
+    FOR SHARE
+  `;
+}
+
 export async function getEnterpriseArchive(
   id: string,
   deps: EnterpriseDetailDeps = {},
@@ -242,93 +252,104 @@ export async function getEnterpriseArchive(
   const session = await (
     deps.requireEnterpriseSession ?? requireEnterpriseSession
   )("enterprise.read");
-  const enterpriseId = enterpriseIdSchema.parse(id);
+  const parsedId = enterpriseIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    throw new ActionError(ENTERPRISE_DETAIL_INPUT_INVALID);
+  }
+  const enterpriseId = parsedId.data;
   const db =
     deps.db ?? (prisma as unknown as EnterpriseDetailDatabase);
-  let row: EnterpriseDetailRow | null;
   try {
-    row = await db.enterpriseArchive.findFirst({
-      where: { id: enterpriseId, deletedAt: null },
-      select: detailSelect,
-    });
-  } catch {
-    throw new ActionError(ENTERPRISE_DETAIL_FAILED);
-  }
-  if (!row) throw new ActionError(ENTERPRISE_NOT_FOUND);
+    return await db.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{ id: string; deletedAt: Date | null }>
+      >(enterpriseDetailLockQuery(enterpriseId));
+      if (!locked[0]) throw new ActionError(ENTERPRISE_NOT_FOUND);
 
-  try {
-    const detail = enterpriseDetailSchema.parse({
-      id: row.id,
-      name: row.name,
-      unifiedSocialCreditCode: (
-        deps.decryptUscc ?? decryptEnterpriseUscc
-      )(row.unifiedSocialCreditCodeEncrypted),
-      legalRepresentative: row.legalRepresentative,
-      registrationStatus: row.registrationStatus,
-      enterpriseType: row.enterpriseType,
-      registeredCapital: {
-        raw: row.registeredCapitalRaw,
-        amount: row.registeredCapitalAmount?.toString() ?? null,
-        currency: row.registeredCapitalCurrency,
-        unit: row.registeredCapitalUnit,
-      },
-      paidCapital: {
-        raw: row.paidCapitalRaw,
-        amount: row.paidCapitalAmount?.toString() ?? null,
-        currency: row.paidCapitalCurrency,
-        unit: row.paidCapitalUnit,
-      },
-      establishedAt: row.establishedAt,
-      approvedAt: row.approvedAt,
-      businessTermRaw: row.businessTermRaw,
-      province: row.province,
-      city: row.city,
-      district: row.district,
-      registeredAddress: row.registeredAddress,
-      annualReportAddress: row.annualReportAddress,
-      industry: row.industry,
-      insuredCount: row.insuredCount,
-      website: row.website,
-      businessScope: row.businessScope,
-      notes: row.notes,
-      updatedAt: row.updatedAt,
-      formerNames: row.formerNames.map(({ id, name }) => ({ id, name })),
-      identifiers: row.identifiers.map((identifier) => ({
-        type: identifier.type,
-        label: identifier.label,
-        last4: identifier.last4,
-        maskedValue: maskedValue(identifier.last4),
-      })),
-      phones: row.phones.map((phone) => ({
-        id: phone.id,
-        kind: phone.kind,
-        maskedValue: maskedValue(phone.last4),
-        last4: phone.last4,
-        verifiedAt: phone.verifiedAt,
-        isSourceManaged: phone.isSourceManaged,
-      })),
-      emails: row.emails.map((email) => ({
-        id: email.id,
-        kind: email.kind,
-        maskedValue: maskedValue(email.last4),
-        last4: email.last4,
-        verifiedAt: email.verifiedAt,
-        isSourceManaged: email.isSourceManaged,
-      })),
-      linkedClients: row.clients.map(({ id, name }) => ({ id, name })),
-      // SalesLead 尚未建模；后续 CRM 接入时由详情服务补充真实关联。
-      salesLeads: [],
-    });
+      const row = await tx.enterpriseArchive.findFirst({
+        where: { id: enterpriseId, deletedAt: null },
+        select: detailSelect,
+      });
+      if (!row) throw new ActionError(ENTERPRISE_NOT_FOUND);
 
-    await (deps.auditStrict ?? auditStrict)({
-      userId: session.user.id,
-      action: "ENTERPRISE_DETAIL_OPEN",
-      targetType: "EnterpriseArchive",
-      targetId: enterpriseId,
-      detail: {},
+      const detail = enterpriseDetailSchema.parse({
+        id: row.id,
+        name: row.name,
+        unifiedSocialCreditCode: (
+          deps.decryptUscc ?? decryptEnterpriseUscc
+        )(row.unifiedSocialCreditCodeEncrypted),
+        legalRepresentative: row.legalRepresentative,
+        registrationStatus: row.registrationStatus,
+        enterpriseType: row.enterpriseType,
+        registeredCapital: {
+          raw: row.registeredCapitalRaw,
+          amount: row.registeredCapitalAmount?.toString() ?? null,
+          currency: row.registeredCapitalCurrency,
+          unit: row.registeredCapitalUnit,
+        },
+        paidCapital: {
+          raw: row.paidCapitalRaw,
+          amount: row.paidCapitalAmount?.toString() ?? null,
+          currency: row.paidCapitalCurrency,
+          unit: row.paidCapitalUnit,
+        },
+        establishedAt: row.establishedAt,
+        approvedAt: row.approvedAt,
+        businessTermRaw: row.businessTermRaw,
+        province: row.province,
+        city: row.city,
+        district: row.district,
+        registeredAddress: row.registeredAddress,
+        annualReportAddress: row.annualReportAddress,
+        industry: row.industry,
+        insuredCount: row.insuredCount,
+        website: row.website,
+        businessScope: row.businessScope,
+        updatedAt: row.updatedAt,
+        formerNames: row.formerNames.map(({ id, name }) => ({ id, name })),
+        identifiers: row.identifiers.map((identifier) => ({
+          type: identifier.type,
+          label: identifier.label,
+          last4: identifier.last4,
+          maskedValue: maskedValue(identifier.last4),
+        })),
+        phones: row.phones.map((phone) => ({
+          id: phone.id,
+          kind: phone.kind,
+          maskedValue: maskedValue(phone.last4),
+          last4: phone.last4,
+          verifiedAt: phone.verifiedAt,
+          isSourceManaged: phone.isSourceManaged,
+        })),
+        emails: row.emails.map((email) => ({
+          id: email.id,
+          kind: email.kind,
+          maskedValue: maskedValue(email.last4),
+          last4: email.last4,
+          verifiedAt: email.verifiedAt,
+          isSourceManaged: email.isSourceManaged,
+        })),
+        linkedClients: row.clients.map(({ id, name }) => ({ id, name })),
+        // SalesLead 尚未建模；后续 CRM 接入时由详情服务补充真实关联。
+        salesLeads: [],
+      });
+
+      await (deps.auditTx ?? auditTx)(tx, {
+        userId: session.user.id,
+        action: "ENTERPRISE_DETAIL_OPEN",
+        targetType: "EnterpriseArchive",
+        targetId: enterpriseId,
+        detail: {},
+      });
+      return detail;
     });
-    return detail;
-  } catch {
+  } catch (error) {
+    if (
+      error instanceof ActionError &&
+      error.message === ENTERPRISE_NOT_FOUND
+    ) {
+      throw error;
+    }
     throw new ActionError(ENTERPRISE_DETAIL_FAILED);
   }
 }
