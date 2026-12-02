@@ -6,13 +6,23 @@
  */
 
 const EMPTY_PLACEHOLDERS = new Set(["-", "--", "---", "暂无", "无", "/"]);
-const INVISIBLE_OR_CONTROL = /[\u0000-\u001F\u007F-\u009F\u200B-\u200D\u2060\uFEFF]/g;
+const INVISIBLE_OR_CONTROL = /[\p{Cc}\p{Cf}]/gu;
+const LINE_BREAKS = new Set(["\r", "\n", "\u2028", "\u2029"]);
 const WHITESPACE = /\s+/g;
+
+function normalizeUnicodeText(value: string, preserveLineBreaks = false): string {
+  return value
+    .normalize("NFKC")
+    .normalize("NFC")
+    .replace(INVISIBLE_OR_CONTROL, (character) =>
+      preserveLineBreaks && LINE_BREAKS.has(character) ? character : "",
+    );
+}
 
 export function cleanEnterpriseText(
   value: string | null | undefined,
 ): string | null {
-  const cleaned = (value ?? "").normalize("NFKC").trim();
+  const cleaned = normalizeUnicodeText(value ?? "").trim();
   return cleaned && !EMPTY_PLACEHOLDERS.has(cleaned) ? cleaned : null;
 }
 
@@ -26,21 +36,50 @@ export function normalizeEnterpriseName(
   const cleaned = cleanEnterpriseText(value);
   if (!cleaned) return null;
 
-  const normalized = cleaned
-    .replace(WHITESPACE, "")
-    .replace(INVISIBLE_OR_CONTROL, "");
+  const normalized = cleaned.replace(WHITESPACE, "");
   return normalized || null;
+}
+
+function hasAmbiguousThreeSegmentExtension(value: string): boolean {
+  let groups = value
+    .replace(/[()]/g, " ")
+    .split(/[\s\-－—–]+/)
+    .filter(Boolean);
+
+  if (groups[0] === "+86" || groups[0] === "0086") {
+    groups = groups.slice(1);
+  } else if (groups[0]?.startsWith("+") || groups[0]?.startsWith("00")) {
+    return false;
+  }
+
+  if (groups.length !== 3 || !groups.every((group) => /^\d+$/.test(group))) {
+    return false;
+  }
+
+  const compact = groups.join("");
+  const lengths = groups.map((group) => group.length).join("-");
+  const localLength = groups[1].length + groups[2].length;
+  const isAreaCodeNumber =
+    /^0\d{2,3}$/.test(groups[0]) && localLength >= 7 && localLength <= 8;
+  const isMobile = /^1[3-9]\d{9}$/.test(compact) && lengths === "3-4-4";
+  const isService =
+    /^[48]00\d{7}$/.test(compact) &&
+    (lengths === "3-3-4" || lengths === "3-4-3");
+
+  return !isAreaCodeNumber && !isMobile && !isService;
 }
 
 /**
  * 返回可检索的电话字符串：国内号码保留数字，国际号码保留前导 "+"。
- * 非法、过短或只有国家码的输入返回 null。
+ * 公共契约不携带分机；三段区号号码可能把分机误拼进主号，因此返回 null，
+ * 由导入解析层保留原始值和警告。明确的 3-4-4 手机号及 400/800 服务号除外。
  */
 export function normalizeEnterprisePhone(
   value: string | null | undefined,
 ): string | null {
   const cleaned = cleanEnterpriseText(value);
   if (!cleaned) return null;
+  if (hasAmbiguousThreeSegmentExtension(cleaned)) return null;
 
   const compact = cleaned.replace(/[\s()\-－—–]/g, "");
   if (!/^\+?\d+$/.test(compact)) return null;
@@ -52,8 +91,6 @@ export function normalizeEnterprisePhone(
     international = true;
     digits = digits.slice(2);
   }
-
-  if (!/^\d+$/.test(digits)) return null;
 
   if (international) {
     if (digits.startsWith("86")) {
@@ -74,8 +111,9 @@ export function splitEnterpriseMultiValue(
 ): string[] {
   const values: string[] = [];
   const seen = new Set<string>();
+  const normalized = normalizeUnicodeText(value ?? "", true);
 
-  for (const part of (value ?? "").split(/[,，;；、|｜\r\n\u2028\u2029]+/u)) {
+  for (const part of normalized.split(/[,，;；、|｜\r\n\u2028\u2029]+/u)) {
     const cleaned = cleanEnterpriseText(part);
     if (!cleaned || seen.has(cleaned)) continue;
     seen.add(cleaned);

@@ -9,6 +9,24 @@ import {
   splitEnterpriseMultiValue,
 } from "@/lib/enterprise/normalize";
 
+const INVISIBLE_FORMAT_CHARACTERS = [
+  ["U+00AD", "\u00AD"],
+  ["U+200B", "\u200B"],
+  ["U+200C", "\u200C"],
+  ["U+200D", "\u200D"],
+  ["U+202A", "\u202A"],
+  ["U+202B", "\u202B"],
+  ["U+202C", "\u202C"],
+  ["U+202D", "\u202D"],
+  ["U+202E", "\u202E"],
+  ["U+2060", "\u2060"],
+  ["U+2066", "\u2066"],
+  ["U+2067", "\u2067"],
+  ["U+2068", "\u2068"],
+  ["U+2069", "\u2069"],
+  ["U+FEFF", "\uFEFF"],
+] as const;
+
 describe("cleanEnterpriseText", () => {
   it.each(["-", "--", "---", "暂无", "无", "/", "  ／  "])(
     "把占位符 %s 转为 null",
@@ -25,6 +43,17 @@ describe("cleanEnterpriseText", () => {
 
   it("统一全半角并去除首尾空白，同时保留正文内部空格", () => {
     expect(cleanEnterpriseText("  ＡＢＣ　１２３  ")).toBe("ABC 123");
+  });
+
+  it.each(INVISIBLE_FORMAT_CHARACTERS)(
+    "清理不可见格式字符 %s",
+    (_label, character) => {
+      expect(cleanEnterpriseText(` A${character}B `)).toBe("AB");
+    },
+  );
+
+  it("只有零宽字符时返回 null", () => {
+    expect(cleanEnterpriseText("\u200B")).toBeNull();
   });
 });
 
@@ -48,6 +77,12 @@ describe("normalizeEnterpriseName", () => {
     expect(normalizeEnterpriseName("   ")).toBeNull();
     expect(normalizeEnterpriseName("暂无")).toBeNull();
   });
+
+  it("去除名称中的双向文本覆盖字符", () => {
+    expect(normalizeEnterpriseName("上海\u202E示例有限公司")).toBe(
+      "上海示例有限公司",
+    );
+  });
 });
 
 describe("normalizeEnterprisePhone", () => {
@@ -65,6 +100,36 @@ describe("normalizeEnterprisePhone", () => {
 
   it("国内手机号保留可检索数字字符串", () => {
     expect(normalizeEnterprisePhone("138 0000 0000")).toBe("13800000000");
+  });
+
+  it("安全识别 3-4-4 分组手机号", () => {
+    expect(normalizeEnterprisePhone("138-0000-0000")).toBe("13800000000");
+  });
+
+  it.each([
+    "010-12345678-123",
+    "010 12345678 123",
+    "021-1234567-123",
+    "755-12345678-1234",
+  ])("三段区号号码存在分机歧义时返回 null：%s", (value) => {
+    expect(normalizeEnterprisePhone(value)).toBeNull();
+  });
+
+  it("保留区号加 8 位本地号的非分机三段显示", () => {
+    expect(normalizeEnterprisePhone("010-1234-5678")).toBe("01012345678");
+  });
+
+  it.each(["400-123-4567", "400-1234-567"])(
+    "安全识别三段 400 服务号：%s",
+    (value) => {
+      expect(normalizeEnterprisePhone(value)).toBe("4001234567");
+    },
+  );
+
+  it("在号码归一前清除不可见格式字符", () => {
+    expect(normalizeEnterprisePhone("138\u200B0000\u2060 0000")).toBe(
+      "13800000000",
+    );
   });
 
   it("保留其他国际区号", () => {
@@ -97,6 +162,16 @@ describe("splitEnterpriseMultiValue", () => {
       "ABC",
       "abc",
     ]);
+  });
+
+  it("NFKC 后的兼容分隔符 U+FE50 可以正确拆分", () => {
+    expect(splitEnterpriseMultiValue("A\uFE50B")).toEqual(["A", "B"]);
+  });
+
+  it("只有不可见字符或空分隔符时返回空数组", () => {
+    expect(
+      splitEnterpriseMultiValue("\u200B,\u202A,\u2066,\uFEFF"),
+    ).toEqual([]);
   });
 
   it("空值返回空数组", () => {
