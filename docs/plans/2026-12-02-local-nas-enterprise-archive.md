@@ -335,6 +335,7 @@ git commit -m "build: add ARM64 LawLink image workflow"
 - Create: `src/tests/lib/enterprise-schema.test.ts`
 - Modify: `prisma/schema.prisma`
 - Create: `prisma/migrations/20261202150000_enterprise_archive/migration.sql`
+- Create: `prisma/migrations/20261202151000_client_enterprise_archive_link/migration.sql`
 
 **Step 1: Write failing schema test**
 
@@ -363,6 +364,18 @@ describe("企业档案 Prisma 契约", () => {
 });
 ```
 
+除模型存在性外，测试必须读取迁移 SQL 或数据库 catalog，覆盖：
+
+- USCC 仅保存密文、盲索引、末四位，盲索引唯一。
+- `EnterpriseIdentifier` 不存明文原值/规范化值，且不包含 `USCC` 类型。
+- 工商日期为 `DATE`，`sourceType` 无默认值。
+- 批次外键命名明确、使用 `RESTRICT` 并建立索引。
+- 主电话、主邮箱 partial unique index。
+- 资本金额、参保人数非负 CHECK。
+- `pg_trgm` GIN 索引。
+- `EnterpriseArchive` 禁删 trigger 与子表 `RESTRICT`。
+- Client 关联位于独立迁移，包含 `lock_timeout` 和维护窗口说明。
+
 **Step 2: Add enums and models**
 
 ```prisma
@@ -378,7 +391,6 @@ enum EnterpriseContactKind {
 }
 
 enum EnterpriseIdentifierType {
-  USCC
   TAXPAYER_ID
   REGISTRATION_NUMBER
   ORGANIZATION_CODE
@@ -393,151 +405,163 @@ enum EnterpriseImportStatus {
 }
 
 model EnterpriseArchive {
-  id                         String                    @id @default(cuid())
-  name                       String
-  normalizedName             String
-  unifiedSocialCreditCode    String                    @unique
-  legalRepresentative        String?
+  id                            String                    @id @default(cuid())
+  name                          String
+  normalizedName                String
+  unifiedSocialCreditCodeEncrypted String
+  unifiedSocialCreditCodeBlind  String                    @unique
+  unifiedSocialCreditCodeLast4  String
+  legalRepresentative           String?
   normalizedLegalRepresentative String?
-  registrationStatus         String?
-  enterpriseType             String?
-  registeredCapitalRaw       String?
-  registeredCapitalAmount    Decimal?                  @db.Decimal(24, 4)
-  registeredCapitalCurrency  String?
-  registeredCapitalUnit      String?
-  paidCapitalRaw             String?
-  paidCapitalAmount          Decimal?                  @db.Decimal(24, 4)
-  paidCapitalCurrency        String?
-  paidCapitalUnit            String?
-  establishedAt              DateTime?
-  approvedAt                 DateTime?
-  businessTermRaw            String?
-  province                   String?
-  city                       String?
-  district                   String?
-  registeredAddress          String?
-  annualReportAddress        String?
-  industry                   String?
-  insuredCount               Int?
-  website                    String?
-  businessScope              String?
-  sourceType                 EnterpriseSourceType      @default(AIQICHA_ENTERPRISE_EXPORT)
-  sourceBatchId              String?
-  sourceBatch                EnterpriseImportBatch?    @relation(fields: [sourceBatchId], references: [id], onDelete: SetNull)
-  sourceFileSha256           String?
-  sourceRowNumber            Int?
-  firstImportedAt            DateTime                  @default(now())
-  lastImportedAt             DateTime                  @default(now())
-  deletedAt                  DateTime?
-  phones                     EnterprisePhone[]
-  emails                     EnterpriseEmail[]
-  formerNames                EnterpriseFormerName[]
-  identifiers                EnterpriseIdentifier[]
-  clients                    Client[]
-  salesLeads                 SalesLead[]
-  createdAt                  DateTime                  @default(now())
-  updatedAt                  DateTime                  @updatedAt
+  registrationStatus            String?
+  enterpriseType                String?
+  registeredCapitalRaw          String?
+  registeredCapitalAmount       Decimal?                  @db.Decimal(24, 4)
+  registeredCapitalCurrency     String?
+  registeredCapitalUnit         String?
+  paidCapitalRaw                String?
+  paidCapitalAmount             Decimal?                  @db.Decimal(24, 4)
+  paidCapitalCurrency           String?
+  paidCapitalUnit               String?
+  establishedAt                 DateTime?                 @db.Date
+  approvedAt                    DateTime?                 @db.Date
+  businessTermRaw               String?
+  province                      String?
+  city                          String?
+  district                      String?
+  registeredAddress             String?
+  annualReportAddress           String?
+  industry                      String?
+  insuredCount                  Int?
+  website                       String?
+  businessScope                 String?
+  notes                         String?
+  sourceType                    EnterpriseSourceType
+  sourceBatchId                 String?
+  sourceBatch                   EnterpriseImportBatch?    @relation("EnterpriseArchiveSourceBatch", fields: [sourceBatchId], references: [id], onDelete: Restrict)
+  sourceFileSha256              String?
+  sourceRowNumber               Int?
+  firstImportedAt               DateTime                  @default(now())
+  lastImportedAt                DateTime                  @default(now())
+  deletedAt                     DateTime?
+  phones                        EnterprisePhone[]
+  emails                        EnterpriseEmail[]
+  formerNames                   EnterpriseFormerName[]
+  identifiers                   EnterpriseIdentifier[]
+  clients                       Client[]
+  createdAt                     DateTime                  @default(now())
+  updatedAt                     DateTime                  @updatedAt
 
   @@index([normalizedName])
   @@index([normalizedLegalRepresentative])
   @@index([province, city, district])
   @@index([industry])
   @@index([registrationStatus])
+  @@index([sourceBatchId])
 }
 
 model EnterprisePhone {
-  id             String                @id @default(cuid())
-  enterpriseId   String
-  enterprise     EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
-  encryptedValue String
-  blindIndex     String
-  last4          String
-  kind           EnterpriseContactKind @default(OTHER)
-  sourceIndex    Int?
+  id              String                @id @default(cuid())
+  enterpriseId    String
+  enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
+  encryptedValue  String
+  blindIndex      String
+  last4           String
+  kind            EnterpriseContactKind @default(OTHER)
+  sourceIndex     Int?
   isSourceManaged Boolean              @default(true)
   sourceRowNumber Int?
-  verifiedAt     DateTime?
-  createdAt      DateTime              @default(now())
-  updatedAt      DateTime              @updatedAt
+  verifiedAt      DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
 
   @@unique([enterpriseId, blindIndex])
   @@index([blindIndex])
 }
 
 model EnterpriseEmail {
-  id             String                @id @default(cuid())
-  enterpriseId   String
-  enterprise     EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
-  encryptedValue String
-  blindIndex     String
-  domain         String?
-  kind           EnterpriseContactKind @default(OTHER)
-  sourceIndex    Int?
+  id              String                @id @default(cuid())
+  enterpriseId    String
+  enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
+  encryptedValue  String
+  blindIndex      String
+  domain          String?
+  kind            EnterpriseContactKind @default(OTHER)
+  sourceIndex     Int?
   isSourceManaged Boolean              @default(true)
   sourceRowNumber Int?
-  verifiedAt     DateTime?
-  createdAt      DateTime              @default(now())
-  updatedAt      DateTime              @updatedAt
+  verifiedAt      DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
 
   @@unique([enterpriseId, blindIndex])
   @@index([blindIndex])
 }
 
 model EnterpriseFormerName {
-  id             String            @id @default(cuid())
-  enterpriseId   String
-  enterprise     EnterpriseArchive @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
-  name           String
-  normalizedName String
-  sourceBatchId  String?
+  id              String                 @id @default(cuid())
+  enterpriseId    String
+  enterprise      EnterpriseArchive      @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
+  name            String
+  normalizedName  String
+  sourceBatchId   String?
+  sourceBatch     EnterpriseImportBatch? @relation("EnterpriseFormerNameSourceBatch", fields: [sourceBatchId], references: [id], onDelete: Restrict)
   isSourceManaged Boolean          @default(true)
   sourceRowNumber Int?
   createdAt      DateTime          @default(now())
 
   @@unique([enterpriseId, normalizedName])
   @@index([normalizedName])
+  @@index([sourceBatchId])
 }
 
 model EnterpriseIdentifier {
-  id             String                    @id @default(cuid())
-  enterpriseId   String
-  enterprise     EnterpriseArchive         @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
-  type           EnterpriseIdentifierType
-  rawValue       String
-  normalizedValue String
-  sourceBatchId  String?
-  isSourceManaged Boolean                @default(true)
+  id              String                    @id @default(cuid())
+  enterpriseId    String
+  enterprise      EnterpriseArchive         @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
+  type            EnterpriseIdentifierType
+  label           String?
+  encryptedValue  String
+  blindIndex      String                    @unique
+  last4           String
+  sourceBatchId   String?
+  sourceBatch     EnterpriseImportBatch?    @relation("EnterpriseIdentifierSourceBatch", fields: [sourceBatchId], references: [id], onDelete: Restrict)
+  isSourceManaged Boolean                   @default(true)
   sourceRowNumber Int?
-  createdAt      DateTime                  @default(now())
+  createdAt       DateTime                  @default(now())
 
-  @@unique([type, normalizedValue])
   @@index([enterpriseId])
-  @@index([normalizedValue])
+  @@index([sourceBatchId])
 }
 
 model EnterpriseImportBatch {
-  id             String                @id @default(cuid())
+  id             String                 @id @default(cuid())
   fileName       String
-  fileSha256     String                @unique
+  fileSha256     String                 @unique
   storagePath    String
   importedById   String
-  importedBy     User                  @relation("EnterpriseImporter", fields: [importedById], references: [id], onDelete: Restrict)
+  importedBy     User                   @relation("EnterpriseImporter", fields: [importedById], references: [id], onDelete: Restrict)
   status         EnterpriseImportStatus @default(PREVIEW)
-  totalRows      Int                   @default(0)
-  insertedRows   Int                   @default(0)
-  updatedRows    Int                   @default(0)
-  skippedRows    Int                   @default(0)
-  failedRows     Int                   @default(0)
+  totalRows      Int                    @default(0)
+  insertedRows   Int                    @default(0)
+  updatedRows    Int                    @default(0)
+  skippedRows    Int                    @default(0)
+  failedRows     Int                    @default(0)
   errorSummary   Json?
   startedAt      DateTime?
   completedAt    DateTime?
-  enterprises    EnterpriseArchive[]
-  createdAt      DateTime              @default(now())
-  updatedAt      DateTime              @updatedAt
+  sourceArchives EnterpriseArchive[]     @relation("EnterpriseArchiveSourceBatch")
+  formerNames    EnterpriseFormerName[]  @relation("EnterpriseFormerNameSourceBatch")
+  identifiers    EnterpriseIdentifier[] @relation("EnterpriseIdentifierSourceBatch")
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
 
   @@index([status, createdAt])
 }
 ```
+
+`EnterpriseArchive` 的盲索引域为 `ENTERPRISE_USCC`。
+`EnterpriseIdentifier` 的盲索引域为 `ENTERPRISE_IDENTIFIER:<type>`；`OTHER` 还须包含规范化后的 `label`。
 
 Extend `User`:
 
@@ -561,9 +585,54 @@ enterpriseArchive   EnterpriseArchive? @relation(fields: [enterpriseArchiveId], 
 @@index([enterpriseArchiveId])
 ```
 
-**Step 3: Add `pg_trgm` indexes**
+**Step 3: Add database-only constraints and `pg_trgm` indexes**
 
-Append to the migration:
+核心迁移和 Client 关联迁移均先设置：
+
+```sql
+SET LOCAL lock_timeout = '5s';
+```
+
+核心迁移追加：
+
+```sql
+CREATE UNIQUE INDEX "EnterprisePhone_enterpriseId_primary_key"
+ON "EnterprisePhone"("enterpriseId")
+WHERE "kind" = 'PRIMARY';
+
+CREATE UNIQUE INDEX "EnterpriseEmail_enterpriseId_primary_key"
+ON "EnterpriseEmail"("enterpriseId")
+WHERE "kind" = 'PRIMARY';
+
+ALTER TABLE "EnterpriseArchive"
+ADD CONSTRAINT "EnterpriseArchive_registeredCapitalAmount_nonnegative" CHECK ("registeredCapitalAmount" >= 0),
+ADD CONSTRAINT "EnterpriseArchive_paidCapitalAmount_nonnegative" CHECK ("paidCapitalAmount" >= 0),
+ADD CONSTRAINT "EnterpriseArchive_insuredCount_nonnegative" CHECK ("insuredCount" >= 0);
+
+ALTER TABLE "EnterpriseIdentifier"
+ADD CONSTRAINT "EnterpriseIdentifier_other_label_required"
+CHECK ("type" <> 'OTHER' OR ("label" IS NOT NULL AND btrim("label") <> ''));
+
+CREATE OR REPLACE FUNCTION lawlink_prevent_enterprise_archive_delete()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'EnterpriseArchive 禁止硬删除，请设置 deletedAt 软删除';
+END;
+$$;
+
+CREATE TRIGGER "EnterpriseArchive_no_delete"
+BEFORE DELETE ON "EnterpriseArchive"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_prevent_enterprise_archive_delete();
+
+COMMENT ON COLUMN "EnterpriseArchive"."unifiedSocialCreditCodeBlind"
+IS 'HMAC-SHA256 domain=ENTERPRISE_USCC; input=normalized USCC';
+
+COMMENT ON COLUMN "EnterpriseIdentifier"."blindIndex"
+IS 'HMAC-SHA256 domain=ENTERPRISE_IDENTIFIER:<type>[:<label>]; input=normalized identifier';
+```
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -578,22 +647,23 @@ CREATE INDEX "EnterpriseFormerName_normalizedName_trgm"
 ON "EnterpriseFormerName" USING GIN ("normalizedName" gin_trgm_ops);
 ```
 
+Client 的 `enterpriseArchiveId`、索引和外键放入 `20261202151000_client_enterprise_archive_link`，迁移注释须明确要求先完成一致性备份并在维护窗口执行。
+
 **Step 4: Generate, migrate, test**
 
 ```powershell
 npm run prisma:generate
 npm run prisma:validate
-npx prisma migrate deploy
 npm run test:run -- src/tests/lib/enterprise-schema.test.ts
 ```
 
-Expected: PASS.
+Expected: PASS。仅在具备隔离测试库和明确维护窗口时执行 `prisma migrate deploy`；否则只做 schema 校验、生成和迁移 SQL 静态检查，不得连接正式业务库。
 
 **Step 5: Commit**
 
 ```powershell
-git add prisma/schema.prisma prisma/migrations/20261202150000_enterprise_archive src/tests/lib/enterprise-schema.test.ts
-git commit -m "feat: add enterprise archive schema"
+git add prisma/schema.prisma prisma/migrations/20261202150000_enterprise_archive prisma/migrations/20261202151000_client_enterprise_archive_link src/tests/lib/enterprise-schema.test.ts docs/plans/2026-12-02-local-nas-enterprise-archive-design.md docs/plans/2026-12-02-local-nas-enterprise-archive.md
+git commit -m "fix: harden enterprise archive schema"
 ```
 
 ## Task 5: Add enterprise data normalization
@@ -747,8 +817,14 @@ Reuse the same `STORAGE_ENCRYPTION_KEY` master key through the existing storage 
 - HKDF/HMAC domain separation:
   - `lawlink:enterprise:phone:v1`
   - `lawlink:enterprise:email:v1`
+  - `lawlink:enterprise:uscc:v1`
+  - `lawlink:enterprise:identifier:<TYPE>:v1`
+  - `lawlink:enterprise:identifier:OTHER:<NORMALIZED_LABEL>:v1`
 - Store encrypted contact value and HMAC blind index.
 - Phone last4 stored separately for safe display.
+- 企业编号与 USCC 同样只保存密文、域分离 HMAC 盲索引和末四位。
+- `OTHER` 编号的 HMAC 域必须包含规范化后的 `label`。
+- 导出 `blindEnterpriseUscc`、`blindEnterpriseIdentifier` 及对应的加密/解密 helper，供导入和精确检索复用。
 - Plaintext is never logged.
 
 `upsertEnterprisePhones(tx, enterpriseId, values)`:
@@ -981,11 +1057,13 @@ APP_IMPORT_DIR=/app/imports
 2. Re-read the stored file.
 3. Process rows in batches of 500.
 4. Use a transaction per batch.
-5. Upsert enterprise by USCC.
-6. Replace source-managed phones/emails/former names/identifiers.
-7. Preserve manual notes and manual contact records.
-8. Update batch counters.
-9. Mark `COMPLETED` only when every row has a final result.
+5. Upsert enterprise by `unifiedSocialCreditCodeBlind = blindEnterpriseUscc(normalized)`.
+6. Encrypt USCC and identifiers before writing; persist only ciphertext, blind index and last4.
+7. Set `sourceType` explicitly from the import source.
+8. Replace source-managed phones/emails/former names/identifiers.
+9. Preserve manual notes and manual contact records.
+10. Update batch counters.
+11. Mark `COMPLETED` only when every row has a final result.
 
 Do not hold one transaction over the full 9,000+ row file.
 
@@ -1063,18 +1141,25 @@ For USCC:
 
 ```ts
 prisma.enterpriseArchive.findUnique({
-  where: { unifiedSocialCreditCode: normalized },
+  where: { unifiedSocialCreditCodeBlind: blindEnterpriseUscc(normalized) },
 });
 ```
 
 For identifiers:
 
 ```ts
+const blindIndexes = [
+  blindEnterpriseIdentifier("TAXPAYER_ID", normalized),
+  blindEnterpriseIdentifier("REGISTRATION_NUMBER", normalized),
+  blindEnterpriseIdentifier("ORGANIZATION_CODE", normalized),
+];
 prisma.enterpriseIdentifier.findMany({
-  where: { normalizedValue: normalized },
+  where: { blindIndex: { in: blindIndexes } },
   include: { enterprise: true },
 });
 ```
+
+`OTHER` 编号仅在用户明确选择或提供 `label` 时，以该规范化标签生成独立盲索引后检索。
 
 For phone/email:
 
@@ -1265,6 +1350,8 @@ Public result:
   updatedAt,
 }
 ```
+
+这里的 `unifiedSocialCreditCode` 是服务层解密后的授权 DTO 字段；数据库只保存密文、盲索引和末四位。
 
 Never include businessScope in list results.
 

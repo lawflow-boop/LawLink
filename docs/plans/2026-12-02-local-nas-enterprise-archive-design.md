@@ -196,7 +196,7 @@ Client 1 ── N SalesLead
 | 更多电话 | 多条企业电话 |
 | 邮箱 | 主邮箱 |
 | 更多邮箱 | 多条企业邮箱 |
-| 统一社会信用代码 | 唯一主键 |
+| 统一社会信用代码 | 密文 + 域分离盲索引 + 末四位 |
 | 纳税人识别号 | `EnterpriseIdentifier(TAXPAYER_ID)` |
 | 工商注册号 | `EnterpriseIdentifier(REGISTRATION_NUMBER)` |
 | 组织机构代码 | `EnterpriseIdentifier(ORGANIZATION_CODE)` |
@@ -224,11 +224,12 @@ Client 1 ── N SalesLead
 
 ## 13. 唯一性与更新
 
-- 有统一社会信用代码：以 `USCC` 为唯一键新增或更新。
+- 有统一社会信用代码：以 `ENTERPRISE_USCC` 域分离 HMAC 盲索引为唯一键新增或更新。
+- 数据库不保存 USCC 或企业编号明文，应用层仅在授权场景解密展示。
 - 同一文件重复导入：依据文件 SHA-256 和行数据哈希保持幂等。
-- 信用代码相同但名称变化：更新企业当前名称，将旧名称写入曾用名历史。
-- 信用代码不同但名称相同：保留为不同企业，必须由管理员在预览中标记冲突。
-- 税率号、注册号、组织机构代码建立独立精确索引。
+- 信用代码盲索引相同但名称变化：更新企业当前名称，将旧名称写入曾用名历史。
+- 信用代码盲索引不同但名称相同：保留为不同企业，必须由管理员在预览中标记冲突。
+- 纳税人识别号、注册号、组织机构代码建立独立精确索引。
 
 ## 14. 企业档案数据模型
 
@@ -236,11 +237,17 @@ Client 1 ── N SalesLead
 
 - 企业基本信息与工商字段。
 - `normalizedName`、`legalRepresentative` 模糊检索。
-- `unifiedSocialCreditCode` 唯一。
-- `sourceType = AIQICHA_ENTERPRISE_EXPORT`。
-- `sourceBatchId`、`sourceFileSha256`、`sourceRowNumber`。
+- `unifiedSocialCreditCodeEncrypted` 保存 AES-256-GCM 密文。
+- `unifiedSocialCreditCodeBlind` 保存 `ENTERPRISE_USCC` 域分离 HMAC-SHA256 盲索引并唯一。
+- `unifiedSocialCreditCodeLast4` 仅用于授权界面的末四位识别。
+- `sourceType` 必填，由导入或录入入口显式传入。
+- `sourceBatchId` 命名关联来源批次，来源批次删除使用 `RESTRICT`，并建立索引。
+- `sourceFileSha256`、`sourceRowNumber`。
 - `firstImportedAt`、`lastImportedAt`、`updatedAt`。
-- 软删除字段和管理员备注。
+- `establishedAt`、`approvedAt` 使用 PostgreSQL `DATE`。
+- `notes` 保存管理员备注。
+- 注册资本金额、实缴资本金额和参保人数由数据库 CHECK 约束保证非负。
+- `deletedAt` 软删除字段；数据库 trigger 禁止硬删除。
 
 ### EnterprisePhone
 
@@ -252,6 +259,7 @@ Client 1 ── N SalesLead
 - `verifiedAt`。
 
 电话完整号码加密保存；盲索引只用于精确检索。
+每家企业最多一个 `PRIMARY` 电话，迁移使用 partial unique index 约束。
 
 ### EnterpriseEmail
 
@@ -259,18 +267,25 @@ Client 1 ── N SalesLead
 - 规范化邮箱用于同一企业去重。
 - 主邮箱/其他邮箱类型。
 
+每家企业最多一个 `PRIMARY` 邮箱，迁移使用 partial unique index 约束。
+
 ### EnterpriseFormerName
 
 - 原名称、规范化名称。
-- 来源批次。
+- 来源批次命名关联，使用 `RESTRICT` 并建立索引。
 - 曾用名历史。
 
 ### EnterpriseIdentifier
 
-- 类型。
-- 原始值。
-- 规范化值。
-- 唯一索引。
+- 类型：`TAXPAYER_ID`、`REGISTRATION_NUMBER`、`ORGANIZATION_CODE`、`OTHER`。
+- `USCC` 不进入该子表，避免与主档信用代码形成第二套唯一规则。
+- `OTHER` 必须有 `label` 子类型，数据库 CHECK 禁止空标签。
+- `encryptedValue` 保存 AES-256-GCM 密文。
+- `blindIndex` 保存域分离 HMAC-SHA256 盲索引并唯一。
+- `last4` 仅用于授权界面的末四位识别。
+- 盲索引域包含编号类型；`OTHER` 还包含规范化后的 `label`，避免不同自定义编号命名空间误判为同一编号。
+- 不保存 `rawValue` 或 `normalizedValue` 明文。
+- 来源批次命名关联，使用 `RESTRICT` 并建立索引。
 
 ### EnterpriseImportBatch
 
@@ -279,15 +294,17 @@ Client 1 ── N SalesLead
 - 开始与完成时间。
 - 错误摘要。
 - 原始文件相对路径。
+- 被档案、曾用名或编号引用时禁止删除；操作人同样使用 `RESTRICT`。
 
 ## 15. 搜索设计
 
 ### 精确检索
 
-- USCC。
-- 纳税人识别号。
-- 工商注册号。
-- 组织机构代码。
+- USCC 盲索引。
+- 纳税人识别号盲索引。
+- 工商注册号盲索引。
+- 组织机构代码盲索引。
+- `OTHER` 自定义编号仅在指定 `label` 时按该命名空间盲索引检索。
 - 电话盲索引。
 - 邮箱盲索引。
 

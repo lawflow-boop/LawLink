@@ -1,3 +1,7 @@
+-- 企业档案核心对象均为新表，可在同一事务中创建。
+-- 执行前仍应先完成一致性备份，并在维护窗口执行。
+SET LOCAL lock_timeout = '5s';
+
 -- CreateEnum
 CREATE TYPE "EnterpriseSourceType" AS ENUM ('AIQICHA_ENTERPRISE_EXPORT', 'MANUAL', 'YUANDIAN_ENRICHMENT');
 
@@ -5,20 +9,19 @@ CREATE TYPE "EnterpriseSourceType" AS ENUM ('AIQICHA_ENTERPRISE_EXPORT', 'MANUAL
 CREATE TYPE "EnterpriseContactKind" AS ENUM ('PRIMARY', 'OTHER');
 
 -- CreateEnum
-CREATE TYPE "EnterpriseIdentifierType" AS ENUM ('USCC', 'TAXPAYER_ID', 'REGISTRATION_NUMBER', 'ORGANIZATION_CODE', 'OTHER');
+CREATE TYPE "EnterpriseIdentifierType" AS ENUM ('TAXPAYER_ID', 'REGISTRATION_NUMBER', 'ORGANIZATION_CODE', 'OTHER');
 
 -- CreateEnum
 CREATE TYPE "EnterpriseImportStatus" AS ENUM ('PREVIEW', 'RUNNING', 'COMPLETED', 'FAILED');
-
--- AlterTable
-ALTER TABLE "Client" ADD COLUMN     "enterpriseArchiveId" TEXT;
 
 -- CreateTable
 CREATE TABLE "EnterpriseArchive" (
     "id" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "normalizedName" TEXT NOT NULL,
-    "unifiedSocialCreditCode" TEXT NOT NULL,
+    "unifiedSocialCreditCodeEncrypted" TEXT NOT NULL,
+    "unifiedSocialCreditCodeBlind" TEXT NOT NULL,
+    "unifiedSocialCreditCodeLast4" TEXT NOT NULL,
     "legalRepresentative" TEXT,
     "normalizedLegalRepresentative" TEXT,
     "registrationStatus" TEXT,
@@ -31,8 +34,8 @@ CREATE TABLE "EnterpriseArchive" (
     "paidCapitalAmount" DECIMAL(24,4),
     "paidCapitalCurrency" TEXT,
     "paidCapitalUnit" TEXT,
-    "establishedAt" TIMESTAMP(3),
-    "approvedAt" TIMESTAMP(3),
+    "establishedAt" DATE,
+    "approvedAt" DATE,
     "businessTermRaw" TEXT,
     "province" TEXT,
     "city" TEXT,
@@ -43,7 +46,8 @@ CREATE TABLE "EnterpriseArchive" (
     "insuredCount" INTEGER,
     "website" TEXT,
     "businessScope" TEXT,
-    "sourceType" "EnterpriseSourceType" NOT NULL DEFAULT 'AIQICHA_ENTERPRISE_EXPORT',
+    "notes" TEXT,
+    "sourceType" "EnterpriseSourceType" NOT NULL,
     "sourceBatchId" TEXT,
     "sourceFileSha256" TEXT,
     "sourceRowNumber" INTEGER,
@@ -111,8 +115,10 @@ CREATE TABLE "EnterpriseIdentifier" (
     "id" TEXT NOT NULL,
     "enterpriseId" TEXT NOT NULL,
     "type" "EnterpriseIdentifierType" NOT NULL,
-    "rawValue" TEXT NOT NULL,
-    "normalizedValue" TEXT NOT NULL,
+    "label" TEXT,
+    "encryptedValue" TEXT NOT NULL,
+    "blindIndex" TEXT NOT NULL,
+    "last4" TEXT NOT NULL,
     "sourceBatchId" TEXT,
     "isSourceManaged" BOOLEAN NOT NULL DEFAULT true,
     "sourceRowNumber" INTEGER,
@@ -144,7 +150,7 @@ CREATE TABLE "EnterpriseImportBatch" (
 );
 
 -- CreateIndex
-CREATE UNIQUE INDEX "EnterpriseArchive_unifiedSocialCreditCode_key" ON "EnterpriseArchive"("unifiedSocialCreditCode");
+CREATE UNIQUE INDEX "EnterpriseArchive_unifiedSocialCreditCodeBlind_key" ON "EnterpriseArchive"("unifiedSocialCreditCodeBlind");
 
 -- CreateIndex
 CREATE INDEX "EnterpriseArchive_normalizedName_idx" ON "EnterpriseArchive"("normalizedName");
@@ -162,10 +168,18 @@ CREATE INDEX "EnterpriseArchive_industry_idx" ON "EnterpriseArchive"("industry")
 CREATE INDEX "EnterpriseArchive_registrationStatus_idx" ON "EnterpriseArchive"("registrationStatus");
 
 -- CreateIndex
+CREATE INDEX "EnterpriseArchive_sourceBatchId_idx" ON "EnterpriseArchive"("sourceBatchId");
+
+-- CreateIndex
 CREATE INDEX "EnterprisePhone_blindIndex_idx" ON "EnterprisePhone"("blindIndex");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "EnterprisePhone_enterpriseId_blindIndex_key" ON "EnterprisePhone"("enterpriseId", "blindIndex");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EnterprisePhone_enterpriseId_primary_key"
+ON "EnterprisePhone"("enterpriseId")
+WHERE "kind" = 'PRIMARY';
 
 -- CreateIndex
 CREATE INDEX "EnterpriseEmail_blindIndex_idx" ON "EnterpriseEmail"("blindIndex");
@@ -174,19 +188,27 @@ CREATE INDEX "EnterpriseEmail_blindIndex_idx" ON "EnterpriseEmail"("blindIndex")
 CREATE UNIQUE INDEX "EnterpriseEmail_enterpriseId_blindIndex_key" ON "EnterpriseEmail"("enterpriseId", "blindIndex");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "EnterpriseEmail_enterpriseId_primary_key"
+ON "EnterpriseEmail"("enterpriseId")
+WHERE "kind" = 'PRIMARY';
+
+-- CreateIndex
 CREATE INDEX "EnterpriseFormerName_normalizedName_idx" ON "EnterpriseFormerName"("normalizedName");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "EnterpriseFormerName_enterpriseId_normalizedName_key" ON "EnterpriseFormerName"("enterpriseId", "normalizedName");
 
 -- CreateIndex
+CREATE INDEX "EnterpriseFormerName_sourceBatchId_idx" ON "EnterpriseFormerName"("sourceBatchId");
+
+-- CreateIndex
 CREATE INDEX "EnterpriseIdentifier_enterpriseId_idx" ON "EnterpriseIdentifier"("enterpriseId");
 
 -- CreateIndex
-CREATE INDEX "EnterpriseIdentifier_normalizedValue_idx" ON "EnterpriseIdentifier"("normalizedValue");
+CREATE UNIQUE INDEX "EnterpriseIdentifier_blindIndex_key" ON "EnterpriseIdentifier"("blindIndex");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "EnterpriseIdentifier_type_normalizedValue_key" ON "EnterpriseIdentifier"("type", "normalizedValue");
+CREATE INDEX "EnterpriseIdentifier_sourceBatchId_idx" ON "EnterpriseIdentifier"("sourceBatchId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "EnterpriseImportBatch_fileSha256_key" ON "EnterpriseImportBatch"("fileSha256");
@@ -194,29 +216,62 @@ CREATE UNIQUE INDEX "EnterpriseImportBatch_fileSha256_key" ON "EnterpriseImportB
 -- CreateIndex
 CREATE INDEX "EnterpriseImportBatch_status_createdAt_idx" ON "EnterpriseImportBatch"("status", "createdAt");
 
--- CreateIndex
-CREATE INDEX "Client_enterpriseArchiveId_idx" ON "Client"("enterpriseArchiveId");
+-- AddCheckConstraint
+ALTER TABLE "EnterpriseArchive"
+ADD CONSTRAINT "EnterpriseArchive_registeredCapitalAmount_nonnegative" CHECK ("registeredCapitalAmount" >= 0),
+ADD CONSTRAINT "EnterpriseArchive_paidCapitalAmount_nonnegative" CHECK ("paidCapitalAmount" >= 0),
+ADD CONSTRAINT "EnterpriseArchive_insuredCount_nonnegative" CHECK ("insuredCount" >= 0);
+
+-- AddCheckConstraint
+ALTER TABLE "EnterpriseIdentifier"
+ADD CONSTRAINT "EnterpriseIdentifier_other_label_required"
+CHECK ("type" <> 'OTHER' OR ("label" IS NOT NULL AND btrim("label") <> ''));
 
 -- AddForeignKey
-ALTER TABLE "Client" ADD CONSTRAINT "Client_enterpriseArchiveId_fkey" FOREIGN KEY ("enterpriseArchiveId") REFERENCES "EnterpriseArchive"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "EnterpriseArchive" ADD CONSTRAINT "EnterpriseArchive_sourceBatchId_fkey" FOREIGN KEY ("sourceBatchId") REFERENCES "EnterpriseImportBatch"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "EnterpriseArchive" ADD CONSTRAINT "EnterpriseArchive_sourceBatchId_fkey" FOREIGN KEY ("sourceBatchId") REFERENCES "EnterpriseImportBatch"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "EnterprisePhone" ADD CONSTRAINT "EnterprisePhone_enterpriseId_fkey" FOREIGN KEY ("enterpriseId") REFERENCES "EnterpriseArchive"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "EnterprisePhone" ADD CONSTRAINT "EnterprisePhone_enterpriseId_fkey" FOREIGN KEY ("enterpriseId") REFERENCES "EnterpriseArchive"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EnterpriseEmail" ADD CONSTRAINT "EnterpriseEmail_enterpriseId_fkey" FOREIGN KEY ("enterpriseId") REFERENCES "EnterpriseArchive"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "EnterpriseEmail" ADD CONSTRAINT "EnterpriseEmail_enterpriseId_fkey" FOREIGN KEY ("enterpriseId") REFERENCES "EnterpriseArchive"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EnterpriseFormerName" ADD CONSTRAINT "EnterpriseFormerName_enterpriseId_fkey" FOREIGN KEY ("enterpriseId") REFERENCES "EnterpriseArchive"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "EnterpriseFormerName" ADD CONSTRAINT "EnterpriseFormerName_enterpriseId_fkey" FOREIGN KEY ("enterpriseId") REFERENCES "EnterpriseArchive"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EnterpriseFormerName" ADD CONSTRAINT "EnterpriseFormerName_sourceBatchId_fkey" FOREIGN KEY ("sourceBatchId") REFERENCES "EnterpriseImportBatch"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "EnterpriseIdentifier" ADD CONSTRAINT "EnterpriseIdentifier_enterpriseId_fkey" FOREIGN KEY ("enterpriseId") REFERENCES "EnterpriseArchive"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "EnterpriseIdentifier" ADD CONSTRAINT "EnterpriseIdentifier_enterpriseId_fkey" FOREIGN KEY ("enterpriseId") REFERENCES "EnterpriseArchive"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EnterpriseIdentifier" ADD CONSTRAINT "EnterpriseIdentifier_sourceBatchId_fkey" FOREIGN KEY ("sourceBatchId") REFERENCES "EnterpriseImportBatch"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "EnterpriseImportBatch" ADD CONSTRAINT "EnterpriseImportBatch_importedById_fkey" FOREIGN KEY ("importedById") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- Document domain-separated blind indexes
+COMMENT ON COLUMN "EnterpriseArchive"."unifiedSocialCreditCodeBlind"
+IS 'HMAC-SHA256 domain=ENTERPRISE_USCC; input=normalized USCC';
+
+COMMENT ON COLUMN "EnterpriseIdentifier"."blindIndex"
+IS 'HMAC-SHA256 domain=ENTERPRISE_IDENTIFIER:<type>[:<label>]; input=normalized identifier';
+
+-- EnterpriseArchive 只允许软删除
+CREATE OR REPLACE FUNCTION lawlink_prevent_enterprise_archive_delete()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'EnterpriseArchive 禁止硬删除，请设置 deletedAt 软删除';
+END;
+$$;
+
+CREATE TRIGGER "EnterpriseArchive_no_delete"
+BEFORE DELETE ON "EnterpriseArchive"
+FOR EACH ROW
+EXECUTE FUNCTION lawlink_prevent_enterprise_archive_delete();
 
 -- Enable trusted trigram search extension
 CREATE EXTENSION IF NOT EXISTS pg_trgm;

@@ -422,7 +422,6 @@ enum EnterpriseContactKind {
 }
 
 enum EnterpriseIdentifierType {
-  USCC
   TAXPAYER_ID
   REGISTRATION_NUMBER
   ORGANIZATION_CODE
@@ -689,7 +688,9 @@ model EnterpriseArchive {
   id                            String                    @id @default(cuid())
   name                          String
   normalizedName                String
-  unifiedSocialCreditCode       String                    @unique
+  unifiedSocialCreditCodeEncrypted String
+  unifiedSocialCreditCodeBlind  String                    @unique
+  unifiedSocialCreditCodeLast4  String
   legalRepresentative           String?
   normalizedLegalRepresentative String?
   registrationStatus            String?
@@ -702,8 +703,8 @@ model EnterpriseArchive {
   paidCapitalAmount             Decimal?                  @db.Decimal(24, 4)
   paidCapitalCurrency           String?
   paidCapitalUnit               String?
-  establishedAt                 DateTime?
-  approvedAt                    DateTime?
+  establishedAt                 DateTime?                 @db.Date
+  approvedAt                    DateTime?                 @db.Date
   businessTermRaw               String?
   province                      String?
   city                          String?
@@ -714,9 +715,10 @@ model EnterpriseArchive {
   insuredCount                  Int?
   website                       String?
   businessScope                 String?
-  sourceType                    EnterpriseSourceType      @default(AIQICHA_ENTERPRISE_EXPORT)
+  notes                         String?
+  sourceType                    EnterpriseSourceType
   sourceBatchId                 String?
-  sourceBatch                   EnterpriseImportBatch?    @relation(fields: [sourceBatchId], references: [id], onDelete: SetNull)
+  sourceBatch                   EnterpriseImportBatch?    @relation("EnterpriseArchiveSourceBatch", fields: [sourceBatchId], references: [id], onDelete: Restrict)
   sourceFileSha256              String?
   sourceRowNumber               Int?
   firstImportedAt               DateTime                  @default(now())
@@ -735,12 +737,13 @@ model EnterpriseArchive {
   @@index([province, city, district])
   @@index([industry])
   @@index([registrationStatus])
+  @@index([sourceBatchId])
 }
 
 model EnterprisePhone {
   id              String                @id @default(cuid())
   enterpriseId    String
-  enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
   encryptedValue  String
   blindIndex      String
   last4           String
@@ -759,7 +762,7 @@ model EnterprisePhone {
 model EnterpriseEmail {
   id              String                @id @default(cuid())
   enterpriseId    String
-  enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
   encryptedValue  String
   blindIndex      String
   domain          String?
@@ -778,33 +781,37 @@ model EnterpriseEmail {
 model EnterpriseFormerName {
   id              String            @id @default(cuid())
   enterpriseId    String
-  enterprise      EnterpriseArchive @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  enterprise      EnterpriseArchive @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
   name            String
   normalizedName  String
   sourceBatchId   String?
+  sourceBatch     EnterpriseImportBatch? @relation("EnterpriseFormerNameSourceBatch", fields: [sourceBatchId], references: [id], onDelete: Restrict)
   isSourceManaged Boolean           @default(true)
   sourceRowNumber Int?
   createdAt       DateTime          @default(now())
 
   @@unique([enterpriseId, normalizedName])
   @@index([normalizedName])
+  @@index([sourceBatchId])
 }
 
 model EnterpriseIdentifier {
-  id              String                   @id @default(cuid())
+  id              String                    @id @default(cuid())
   enterpriseId    String
-  enterprise      EnterpriseArchive        @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  enterprise      EnterpriseArchive         @relation(fields: [enterpriseId], references: [id], onDelete: Restrict)
   type            EnterpriseIdentifierType
-  rawValue        String
-  normalizedValue String
+  label           String?
+  encryptedValue  String
+  blindIndex      String                    @unique
+  last4           String
   sourceBatchId   String?
-  isSourceManaged Boolean                  @default(true)
+  sourceBatch     EnterpriseImportBatch?    @relation("EnterpriseIdentifierSourceBatch", fields: [sourceBatchId], references: [id], onDelete: Restrict)
+  isSourceManaged Boolean                   @default(true)
   sourceRowNumber Int?
-  createdAt       DateTime                 @default(now())
+  createdAt       DateTime                  @default(now())
 
-  @@unique([type, normalizedValue])
   @@index([enterpriseId])
-  @@index([normalizedValue])
+  @@index([sourceBatchId])
 }
 
 model EnterpriseImportBatch {
@@ -823,7 +830,9 @@ model EnterpriseImportBatch {
   errorSummary  Json?
   startedAt     DateTime?
   completedAt   DateTime?
-  enterprises   EnterpriseArchive[]
+  sourceArchives EnterpriseArchive[] @relation("EnterpriseArchiveSourceBatch")
+  formerNames    EnterpriseFormerName[] @relation("EnterpriseFormerNameSourceBatch")
+  identifiers    EnterpriseIdentifier[] @relation("EnterpriseIdentifierSourceBatch")
   createdAt     DateTime               @default(now())
   updatedAt     DateTime               @updatedAt
 
