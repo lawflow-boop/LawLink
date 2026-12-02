@@ -85,6 +85,9 @@ context 均排除 `imports/`，不得把真实导出文件复制到项目目录�
 否则已恢复批次的源文件校验与重试会失败。加密恢复必须提供
 `BACKUP_PASSPHRASE`；`restore.sh` 会先在临时 staging 中验证 manifest、
 `SHA256SUMS`、解密结果和 tar 可读性，全部成功后才执行 `pg_restore --clean`。
+未设置 `BACKUP_PASSPHRASE` 时备份默认拒绝执行；只有显式设置
+`BACKUP_ALLOW_PLAINTEXT=true` 才允许明文备份。加密任一产物失败会清理该次
+不完整备份并以非零状态退出。
 
 ## 验证
 

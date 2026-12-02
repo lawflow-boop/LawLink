@@ -35,7 +35,10 @@ cleanup_current_staging() {
   local status=$?
   if [ -n "$STAGING_DIR" ] && [ -e "$STAGING_DIR" ]; then
     if ! rm -rf "$STAGING_DIR"; then
-      echo "警告: 临时恢复 staging 清理失败" >&2
+      echo "RESTORE_ERROR=STAGING_CLEANUP_FAILED" >&2
+      if [ "$status" -eq 0 ]; then
+        status=1
+      fi
     fi
   fi
   exit "$status"

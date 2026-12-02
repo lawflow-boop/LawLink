@@ -229,6 +229,48 @@ describe("企业导入入口契约", () => {
       }),
     ).rejects.toMatchObject({ code: "LEASE_LOST" });
   });
+
+  it("二次 claim 检查通过后目录消失时仍以 LEASE_LOST 退出", async () => {
+    const root = await mkdtemp(
+      path.join(
+        tmpdir(),
+        "lawlink-enterprise-import-second-check-enoent-",
+      ),
+    );
+    tempDirectories.push(root);
+    const db = {
+      enterpriseImportBatch: {
+        findUnique: async () => null,
+        count: async () => 0,
+      },
+    } as unknown as PrismaClient;
+
+    await expect(
+      previewEnterpriseImport({
+        bytes: Buffer.from("not-valid-xlsx"),
+        fileName: "synthetic.xlsx",
+        mimeType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        importedById: "actor-1",
+        importRoot: root,
+        tempDirectory: root,
+        db,
+        workLeaseHooks: {
+          afterSecondCheck: async ({ workspaceId }) => {
+            await rm(
+              path.join(
+                root,
+                "enterprise-aiqicha",
+                ".work",
+                workspaceId,
+              ),
+              { recursive: true, force: true },
+            );
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "LEASE_LOST" });
+  });
 });
 
 describe("企业导入构建上下文", () => {

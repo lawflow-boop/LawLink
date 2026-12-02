@@ -92,6 +92,7 @@ type ImportRootOptions = {
   };
   workLeaseHooks?: {
     afterFirstCheck?: (input: { workspaceId: string }) => Promise<void>;
+    afterSecondCheck?: (input: { workspaceId: string }) => Promise<void>;
   };
 };
 
@@ -494,6 +495,9 @@ async function refreshPrivateWorkLease(
   }
   try {
     await assertWorkNotClaimed(work);
+    await work.leaseHooks?.afterSecondCheck?.({
+      workspaceId: work.id,
+    });
   } catch (error) {
     await unlink(path.join(work.path, leaseFile)).catch((cleanupError) => {
       reportFsFailure(
@@ -512,13 +516,28 @@ async function refreshPrivateWorkLease(
   try {
     entries = await readdir(work.path);
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      await unlink(path.join(work.path, leaseFile)).catch(
+        (cleanupError) => {
+          reportFsFailure(
+            work.logger,
+            "enterprise_import_work_lease_rollback_failed",
+            work.id,
+            cleanupError,
+          );
+        },
+      );
+      throw new ImportLeaseLostError(
+        "LEASE_LOST：企业导入私有快照目录已不存在",
+      );
+    }
     reportFsFailure(
       work.logger,
       "enterprise_import_work_lease_scan_failed",
       work.id,
       error,
     );
-    return;
+    throw error;
   }
   for (const entry of entries) {
     if (entry === `${leaseFile}` || !WORK_LEASE_FILE.test(entry)) continue;

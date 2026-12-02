@@ -24,6 +24,10 @@ if [ -z "$DB_URL" ]; then
   echo "错误: DATABASE_URL 未设置"
   exit 1
 fi
+if [ -z "${BACKUP_PASSPHRASE:-}" ] && [ "${BACKUP_ALLOW_PLAINTEXT:-}" != "true" ]; then
+  echo "BACKUP_ERROR=PLAINTEXT_NOT_ALLOWED" >&2
+  exit 1
+fi
 
 # 从 DATABASE_URL 解析连接参数
 # 格式: postgresql://user:password@host:port/database
@@ -117,20 +121,44 @@ EOF
 # 恢复命令：openssl enc -d -aes-256-cbc -pbkdf2 -in <file>.enc -out <file>
 if [ -n "${BACKUP_PASSPHRASE:-}" ]; then
   echo "[附加] 加密备份产物..."
+  cleanup_backup_artifacts() {
+    rm -f \
+      "${BACKUP_PATH}/database.dump" \
+      "${BACKUP_PATH}/database.dump.enc" \
+      "${BACKUP_PATH}/storage.tar.gz" \
+      "${BACKUP_PATH}/storage.tar.gz.enc" \
+      "${BACKUP_PATH}/imports.tar.gz" \
+      "${BACKUP_PATH}/imports.tar.gz.enc" \
+      "${BACKUP_PATH}/imports.list" \
+      "${BACKUP_PATH}/manifest.json" \
+      "${BACKUP_PATH}/SHA256SUMS"
+  }
   for f in database.dump storage.tar.gz imports.tar.gz; do
     if [ -f "${BACKUP_PATH}/${f}" ]; then
-      openssl enc -aes-256-cbc -pbkdf2 -salt \
+      if ! openssl enc -aes-256-cbc -pbkdf2 -salt \
         -in "${BACKUP_PATH}/${f}" \
         -out "${BACKUP_PATH}/${f}.enc" \
-        -pass env:BACKUP_PASSPHRASE
-      rm "${BACKUP_PATH}/${f}"
+        -pass env:BACKUP_PASSPHRASE; then
+        if cleanup_backup_artifacts; then
+          echo "BACKUP_ERROR=ENCRYPTION_FAILED" >&2
+        else
+          echo "BACKUP_ERROR=ENCRYPTION_CLEANUP_FAILED" >&2
+        fi
+        exit 1
+      fi
+      if ! rm -f "${BACKUP_PATH}/${f}"; then
+        cleanup_backup_artifacts || true
+        echo "BACKUP_ERROR=ENCRYPTION_CLEANUP_FAILED" >&2
+        exit 1
+      fi
       echo "  已加密: ${f}.enc"
     fi
   done
 elif [ "${BACKUP_ALLOW_PLAINTEXT:-}" != "true" ]; then
-  echo ""
-  echo "警告: 未设置 BACKUP_PASSPHRASE，备份以明文保存（含凭据哈希与密文数据）。"
-  echo "警告: 设置 BACKUP_PASSPHRASE 可自动加密；确认接受明文请设 BACKUP_ALLOW_PLAINTEXT=true。"
+  echo "BACKUP_ERROR=PLAINTEXT_NOT_ALLOWED" >&2
+  exit 1
+else
+  echo "警告: 已显式允许明文备份（BACKUP_ALLOW_PLAINTEXT=true）。"
 fi
 
 CHECKSUM_FILES="manifest.json"

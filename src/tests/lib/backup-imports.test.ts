@@ -15,6 +15,13 @@ describe("企业导入源文件备份与恢复契约", () => {
     expect(backup).toContain('"imports_path"');
     expect(backup).toContain("database.dump storage.tar.gz imports.tar.gz");
     expect(backup).toContain("sha256sum $CHECKSUM_FILES > SHA256SUMS");
+    expect(backup).toContain("BACKUP_ERROR=PLAINTEXT_NOT_ALLOWED");
+    expect(backup).toContain("BACKUP_ERROR=ENCRYPTION_FAILED");
+    expect(backup).toContain("cleanup_backup_artifacts");
+    expect(backup).toContain("BACKUP_ERROR=ENCRYPTION_CLEANUP_FAILED");
+    expect(backup.indexOf("PLAINTEXT_NOT_ALLOWED")).toBeLessThan(
+      backup.indexOf('pg_dump \\'),
+    );
   });
 
   it("restore.sh 使用 APP_IMPORT_DIR 并恢复 imports 归档", async () => {
@@ -38,5 +45,6 @@ describe("企业导入源文件备份与恢复契约", () => {
     expect(restore).toContain(
       'BACKUP_RESTORE_STAGING_MAX_AGE_MINUTES:-360',
     );
+    expect(restore).toContain("RESTORE_ERROR=STAGING_CLEANUP_FAILED");
   });
 });

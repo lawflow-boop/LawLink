@@ -1279,12 +1279,15 @@ Do not hold one transaction over the full 9,000+ row file.
   且无批次引用的陈旧最终源；失败日志只含随机扫描 ID、计数与白名单 fsCode。
 - `.work` 使用不可变 `lease-<ms>-<uuid>.json`（`wx`/0600/fsync），续租创建新
   lease 并尽力删除旧 lease；janitor 删除前先创建 `claim-<uuid>.json`，再复核
-  最新有效 lease。worker 续租/发布前检测 claim 并停止，避免 TOCTOU。
+  最新有效 lease。worker 首次检查、写入 lease 后二次检查、旧 lease 扫描前均
+  把 claim/目录消失统一视为 `LEASE_LOST`，避免 TOCTOU。
 - `EnterpriseImportRowResult.enterpriseId` 关联企业主档并 `ON DELETE SET NULL`，
   硬删除企业时保留导入行结果。
 - `backup.sh` 生成仅含正式 xlsx 的 `imports.tar.gz`（排除 `.work`），manifest
   记录 `imports_path`；`restore.sh` 按数据库、附件、imports 顺序恢复。加密恢复
-  先在 staging 完成 manifest、SHA256、解密和 tar 可读性预检，再执行破坏性恢复。
+  先在 staging 完成 manifest、SHA256、解密、tar 可读性和 `pg_restore --list`
+  预检，再执行破坏性恢复；staging 使用 0700/0600、信号 trap 与过期目录清理。
+  无口令且未显式允许明文时 backup 在 `pg_dump` 前失败；加密失败清理不完整产物。
 - 标准 `docker-compose.yml`、NAS Compose、Dockerfile 与忽略文件统一接入
   `APP_IMPORT_DIR=/app/imports`；`imports/` 不进入 Git 或 Docker build context。
 

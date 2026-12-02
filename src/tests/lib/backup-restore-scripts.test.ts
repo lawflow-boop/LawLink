@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmod,
@@ -97,6 +97,9 @@ describe.skipIf(process.platform === "win32")(
       await writeFile(
         pgDump,
         `#!/bin/sh
+if [ -n "\${PG_DUMP_MARKER:-}" ]; then
+  printf called > "$PG_DUMP_MARKER"
+fi
 out=""
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "-f" ]; then
@@ -147,6 +150,8 @@ exit 99
         APP_STORAGE_DIR: storageDir,
         APP_IMPORT_DIR: importDir,
         BACKUP_PASSPHRASE: "synthetic-passphrase",
+        BACKUP_ALLOW_PLAINTEXT: "false",
+        PG_DUMP_MARKER: path.join(project, "pg_dump-called"),
       };
 
       execFileSync(
@@ -207,6 +212,74 @@ exit 99
         code: "ENOENT",
       });
 
+      const failingRmBin = path.join(project, "failing-rm-bin");
+      await mkdir(failingRmBin, { recursive: true });
+      const failingRm = path.join(failingRmBin, "rm");
+      await writeFile(failingRm, "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      });
+      await chmod(failingRm, 0o755);
+      const cleanupFailure = runExpectFailure(() =>
+        execFileSync(
+          "bash",
+          [path.join(process.cwd(), "scripts/restore.sh"), backupPath],
+          {
+            cwd: project,
+            env: {
+              ...env,
+              BACKUP_RESTORE_DRY_RUN: "1",
+              PATH: `${failingRmBin}:${env.PATH ?? ""}`,
+            },
+            stdio: "pipe",
+          },
+        ),
+      );
+      expect(cleanupFailure).toContain(
+        "RESTORE_ERROR=STAGING_CLEANUP_FAILED",
+      );
+      expect(cleanupFailure).not.toContain(project);
+      expect(cleanupFailure).not.toContain("恢复完成");
+      for (const name of await readdir(stagingBase)) {
+        if (name.startsWith("lawlink-restore.")) {
+          await rm(path.join(stagingBase, name), {
+            recursive: true,
+            force: true,
+          });
+        }
+      }
+
+      const preservedFailure = spawnSync(
+        "bash",
+        [path.join(process.cwd(), "scripts/restore.sh"), backupPath],
+        {
+          cwd: project,
+          env: {
+            ...env,
+            BACKUP_RESTORE_DRY_RUN: "1",
+            MOCK_PG_RESTORE_LIST_FAIL: "1",
+            PATH: `${failingRmBin}:${env.PATH ?? ""}`,
+          },
+          encoding: "utf8",
+        },
+      );
+      expect(preservedFailure.status).toBe(1);
+      const preservedOutput = [
+        preservedFailure.stdout,
+        preservedFailure.stderr,
+      ].join("\n");
+      expect(preservedOutput).toContain(
+        "RESTORE_ERROR=STAGING_CLEANUP_FAILED",
+      );
+      expect(preservedOutput).not.toContain("恢复完成");
+      for (const name of await readdir(stagingBase)) {
+        if (name.startsWith("lawlink-restore.")) {
+          await rm(path.join(stagingBase, name), {
+            recursive: true,
+            force: true,
+          });
+        }
+      }
+
       const withoutPassphrase = { ...env };
       delete withoutPassphrase.BACKUP_PASSPHRASE;
       const missingPassphraseOutput = runExpectFailure(() =>
@@ -262,6 +335,79 @@ exit 99
       );
       expect(checksumFailureOutput).not.toContain("恢复完成");
       await expect(readdir(stagingBase)).resolves.toEqual([]);
+
+      const pgDumpMarker = path.join(project, "pg_dump-called");
+      await rm(pgDumpMarker, { force: true });
+      const plaintextRoot = path.join(project, "plaintext-backups");
+      const noPassphraseEnv: NodeJS.ProcessEnv = {
+        ...env,
+        BACKUP_ALLOW_PLAINTEXT: "false",
+      };
+      delete noPassphraseEnv.BACKUP_PASSPHRASE;
+      const plaintextFailure = runExpectFailure(() =>
+        execFileSync(
+          "bash",
+          [path.join(process.cwd(), "scripts/backup.sh"), plaintextRoot],
+          {
+            cwd: project,
+            env: noPassphraseEnv,
+            stdio: "pipe",
+          },
+        ),
+      );
+      expect(plaintextFailure).toContain(
+        "BACKUP_ERROR=PLAINTEXT_NOT_ALLOWED",
+      );
+      await expect(readFile(pgDumpMarker)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(
+        import("node:fs/promises").then(({ stat }) => stat(plaintextRoot)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+
+      const failingBin = path.join(project, "failing-bin");
+      await mkdir(failingBin, { recursive: true });
+      const failingOpenSsl = path.join(failingBin, "openssl");
+      await writeFile(failingOpenSsl, "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      });
+      await chmod(failingOpenSsl, 0o755);
+      const encryptionFailureRoot = path.join(
+        project,
+        "encryption-failure-backups",
+      );
+      const encryptionFailure = runExpectFailure(() =>
+        execFileSync(
+          "bash",
+          [
+            path.join(process.cwd(), "scripts/backup.sh"),
+            encryptionFailureRoot,
+          ],
+          {
+            cwd: project,
+            env: {
+              ...env,
+              PATH: `${failingBin}:${mockBin}:${process.env.PATH ?? ""}`,
+            },
+            stdio: "pipe",
+          },
+        ),
+      );
+      expect(encryptionFailure).toContain(
+        "BACKUP_ERROR=ENCRYPTION_FAILED",
+      );
+      expect(encryptionFailure).not.toContain("备份完成");
+      const [failedBackup] = await readdir(encryptionFailureRoot);
+      const failedArtifacts = await readdir(
+        path.join(encryptionFailureRoot, failedBackup),
+      );
+      for (const name of [
+        "database.dump",
+        "storage.tar.gz",
+        "imports.tar.gz",
+      ]) {
+        expect(failedArtifacts).not.toContain(name);
+      }
     }, 30_000);
   },
 );
