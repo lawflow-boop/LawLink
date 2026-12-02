@@ -1,0 +1,62 @@
+name: lawlink
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: lawlink-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - /volume1/docker/lawlink/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lawlink-internal
+
+  app:
+    image: ${LAWLINK_IMAGE}
+    container_name: lawlink-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      NEXTAUTH_URL: ${NEXTAUTH_URL}
+      STORAGE_ENCRYPTION_KEY: ${STORAGE_ENCRYPTION_KEY}
+      APP_STORAGE_DIR: /app/storage
+      DISABLE_CRON: ${DISABLE_CRON:-0}
+    volumes:
+      - /volume1/docker/lawlink/storage:/app/storage
+      - /volume1/docker/lawlink/imports:/app/imports
+      - /volume1/docker/lawlink/logs:/app/logs
+      - /volume1/docker/lawlink/backups:/app/backups
+    networks:
+      - lawlink-internal
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: lawlink-caddy
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "9080:80"
+      - "9443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /volume1/docker/lawlink/caddy-data:/data
+      - /volume1/docker/lawlink/caddy-config:/config
+    networks:
+      - lawlink-internal
+
+networks:
+  lawlink-internal:
+    driver: bridge
