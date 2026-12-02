@@ -113,6 +113,86 @@ describe("企业档案搜索", () => {
     expect(mocks.search).toHaveBeenCalledOnce();
   });
 
+  it("1 个字符不发请求，显示并播报最少 2 个字符提示", async () => {
+    render(<EnterpriseSearch />);
+    const input = screen.getByRole("searchbox", { name: "搜索企业" });
+
+    fireEvent.change(input, { target: { value: "企" } });
+
+    const hint = screen.getByText("请至少输入2个字符");
+    expect(hint).toBeVisible();
+    expect(hint).toHaveAttribute("aria-live", "polite");
+    expect(screen.getByRole("button", { name: "搜索" })).toBeDisabled();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(mocks.search).not.toHaveBeenCalled();
+  });
+
+  it("A 请求 pending 时输入 B，A 在防抖窗口返回也不显示", async () => {
+    const first = deferred<typeof EMPTY>();
+    mocks.search.mockReturnValueOnce(first.promise);
+    render(<EnterpriseSearch />);
+    const input = screen.getByRole("searchbox", { name: "搜索企业" });
+
+    fireEvent.change(input, { target: { value: "旧查询" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mocks.search).toHaveBeenCalledOnce());
+
+    fireEvent.change(input, { target: { value: "新查询" } });
+    await act(async () => {
+      first.resolve({
+        ...EMPTY,
+        items: [item("old", "旧查询企业有限公司", 800)],
+        total: 1,
+      });
+    });
+
+    expect(screen.queryByText("旧查询企业有限公司")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /检索中/ })).not.toBeInTheDocument();
+  });
+
+  it("同一条件 loading 期间 Enter 不重复提交；B 条件可立即启动", async () => {
+    const first = deferred<typeof EMPTY>();
+    const second = deferred<typeof EMPTY>();
+    mocks.search
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    render(<EnterpriseSearch />);
+    const input = screen.getByRole("searchbox", { name: "搜索企业" });
+
+    fireEvent.change(input, { target: { value: "条件A" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mocks.search).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mocks.search).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(input, { target: { value: "条件B" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mocks.search).toHaveBeenCalledTimes(2));
+    expect(mocks.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: "条件B" }),
+    );
+
+    await act(async () => {
+      second.resolve({
+        ...EMPTY,
+        items: [item("b", "条件B企业有限公司", 800)],
+        total: 1,
+      });
+    });
+    expect((await screen.findAllByText("条件B企业有限公司"))[0]).toBeVisible();
+
+    await act(async () => {
+      first.resolve({
+        ...EMPTY,
+        items: [item("a", "条件A企业有限公司", 800)],
+        total: 1,
+      });
+    });
+    expect(screen.queryByText("条件A企业有限公司")).not.toBeInTheDocument();
+  });
+
   it("旧请求后返回时不覆盖较新的结果", async () => {
     const first = deferred<typeof EMPTY>();
     const second = deferred<typeof EMPTY>();

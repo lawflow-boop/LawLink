@@ -53,6 +53,24 @@ const FILTER_FIELDS: Array<{
   { key: "district", label: "区", placeholder: "如：南山区" },
 ];
 
+function normalizeQuery(value: string) {
+  return value.normalize("NFKC").trim();
+}
+
+function normalizeFilters(filters: Filters): Filters {
+  return {
+    status: filters.status.normalize("NFKC").trim(),
+    industry: filters.industry.normalize("NFKC").trim(),
+    province: filters.province.normalize("NFKC").trim(),
+    city: filters.city.normalize("NFKC").trim(),
+    district: filters.district.normalize("NFKC").trim(),
+  };
+}
+
+function searchKey(query: string, filters: Filters) {
+  return `${normalizeQuery(query)}\u0000${JSON.stringify(normalizeFilters(filters))}`;
+}
+
 type ResultGroup = {
   key: "exact" | "prefix" | "fuzzy";
   label: string;
@@ -89,34 +107,39 @@ export function EnterpriseSearch() {
   const [error, setError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
   const requestSeq = useRef(0);
+  const inFlight = useRef<{ key: string; seq: number } | null>(null);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const invalidateCurrentSearch = useCallback(() => {
+    requestSeq.current += 1;
+    inFlight.current = null;
+    if (debounceTimer.current) {
+      clearTimeout(debounceTimer.current);
+      debounceTimer.current = null;
+    }
+    setResults(null);
+    setHasSearched(false);
+    setError(null);
+    setLoading(false);
+  }, []);
+
   const runSearch = useCallback(
-    async (nextQuery = query, nextFilters = filters) => {
-      const normalizedQuery = nextQuery.normalize("NFKC").trim();
-      if (!normalizedQuery) {
-        requestSeq.current += 1;
-        setResults(null);
-        setHasSearched(false);
-        setError(null);
-        setLoading(false);
-        return;
-      }
+    async (nextQuery: string, nextFilters: Filters) => {
+      const normalizedQuery = normalizeQuery(nextQuery);
+      if (Array.from(normalizedQuery).length < 2) return;
+
+      const key = searchKey(normalizedQuery, nextFilters);
+      if (inFlight.current?.key === key) return;
 
       const seq = ++requestSeq.current;
+      inFlight.current = { key, seq };
       setLoading(true);
       setError(null);
       try {
         const response = await searchEnterpriseArchiveAction({
           query: normalizedQuery,
           page: 1,
-          filters: {
-            status: nextFilters.status,
-            industry: nextFilters.industry,
-            province: nextFilters.province,
-            city: nextFilters.city,
-            district: nextFilters.district,
-          },
+          filters: normalizeFilters(nextFilters),
         });
         if (seq !== requestSeq.current) return;
         setResults(response);
@@ -128,35 +151,41 @@ export function EnterpriseSearch() {
         setError(actionErrorMessage(caught) || "检索企业档案失败，请稍后重试");
       } finally {
         if (seq === requestSeq.current) setLoading(false);
+        if (inFlight.current?.seq === seq) inFlight.current = null;
       }
     },
-    [filters, query],
+    [],
   );
 
   useEffect(() => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    if (!query.normalize("NFKC").trim()) {
-      requestSeq.current += 1;
-      setResults(null);
-      setHasSearched(false);
-      setError(null);
-      setLoading(false);
-      return;
-    }
+    if (Array.from(normalizeQuery(query)).length < 2) return;
+
+    const scheduledQuery = query;
+    const scheduledFilters = filters;
     debounceTimer.current = setTimeout(() => {
-      void runSearch();
+      debounceTimer.current = null;
+      void runSearch(scheduledQuery, scheduledFilters);
     }, 300);
     return () => {
-      if (debounceTimer.current) clearTimeout(debounceTimer.current);
+      if (debounceTimer.current) {
+        clearTimeout(debounceTimer.current);
+        debounceTimer.current = null;
+      }
     };
   }, [query, filters, runSearch]);
 
   const submitImmediately = () => {
-    if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    void runSearch();
+    if (debounceTimer.current) {
+      clearTimeout(debounceTimer.current);
+      debounceTimer.current = null;
+    }
+    void runSearch(query, filters);
   };
 
   const hasFilters = Object.values(filters).some(Boolean);
+  const queryLength = Array.from(normalizeQuery(query)).length;
+  const minQueryHint = queryLength === 1 ? "请至少输入2个字符" : null;
   const groups = results ? groupResults(results.items) : [];
   const resultAnnouncement = loading
     ? "正在检索企业档案"
@@ -208,7 +237,13 @@ export function EnterpriseSearch() {
                 inputMode="search"
                 autoComplete="off"
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                aria-describedby={
+                  minQueryHint ? "enterprise-query-min-hint" : undefined
+                }
+                onChange={(event) => {
+                  invalidateCurrentSearch();
+                  setQuery(event.target.value);
+                }}
                 onKeyDown={(event) => {
                   if (
                     event.key === "Enter" &&
@@ -223,11 +258,20 @@ export function EnterpriseSearch() {
                 placeholder="企业名称 / 简称、信用代码、完整电话、法定代表人"
               />
             </div>
+            {minQueryHint ? (
+              <p
+                id="enterprise-query-min-hint"
+                aria-live="polite"
+                className="text-[11.5px] text-[var(--amber)]"
+              >
+                {minQueryHint}
+              </p>
+            ) : null}
           </div>
           <Button
             type="submit"
             className="min-h-11 px-5"
-            disabled={loading || !query.trim()}
+            disabled={loading || queryLength < 2}
           >
             {loading ? (
               <>
@@ -270,12 +314,13 @@ export function EnterpriseSearch() {
               <Input
                 id={`enterprise-filter-${field.key}`}
                 value={filters[field.key]}
-                onChange={(event) =>
+                onChange={(event) => {
+                  invalidateCurrentSearch();
                   setFilters((current) => ({
                     ...current,
                     [field.key]: event.target.value,
-                  }))
-                }
+                  }));
+                }}
                 className="min-h-11"
                 placeholder={field.placeholder}
               />
@@ -288,7 +333,10 @@ export function EnterpriseSearch() {
               type="button"
               variant="outline"
               className="min-h-11"
-              onClick={() => setFilters(EMPTY_FILTERS)}
+              onClick={() => {
+                invalidateCurrentSearch();
+                setFilters(EMPTY_FILTERS);
+              }}
             >
               <RotateCcw aria-hidden />
               重置筛选

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
+import { ActionError } from "@/lib/action-error";
 import type { RoleGrant } from "@/lib/roles/catalog";
 import {
   enterpriseArchiveRevealLockQuery,
@@ -9,6 +10,7 @@ import {
   enterprisePhoneInitialLookupQuery,
   enterprisePhoneRevealValueLockQuery,
   getEnterpriseSession,
+  isEnterpriseAccessDenied,
   requireEnterpriseSession,
   revealEnterpriseEmail,
   revealEnterprisePhone,
@@ -260,6 +262,7 @@ function createEmailRevealDeps(input: {
     decrypt,
     deps,
     events,
+    queryRaw: tx.$queryRaw as ReturnType<typeof vi.fn>,
     queryCount: () => queryIndex,
     transaction,
     tx,
@@ -297,6 +300,19 @@ describe("企业档案服务端授权", () => {
         getSession: lookup,
       }),
     ).rejects.toThrow("无权访问企业档案");
+  });
+
+  it("页面权限状态只识别企业访问拒绝错误", () => {
+    expect(
+      isEnterpriseAccessDenied(
+        new ActionError("当前角色无权访问企业档案功能"),
+      ),
+    ).toBe(true);
+    expect(isEnterpriseAccessDenied(new ActionError("企业档案不存在"))).toBe(
+      false,
+    );
+    expect(isEnterpriseAccessDenied(new Error("当前角色无权访问企业档案功能")))
+      .toBe(false);
   });
 
   it("API-safe helper 对客户顾问读取权限返回会话", async () => {
@@ -371,6 +387,25 @@ describe("企业档案服务端授权", () => {
 });
 
 describe("企业电话揭明文事务契约", () => {
+  it("phoneId 在校验前 NFKC trim，空值和超长值不进入事务", async () => {
+    const normalized = createRevealDeps();
+    await expect(
+      revealEnterprisePhone("　phone-1　", normalized.deps),
+    ).resolves.toBe(PII_PHONE);
+    expect(renderSql(normalized.queryRaw.mock.calls[0]?.[0] as Prisma.Sql).values)
+      .toEqual([PHONE_ID]);
+
+    for (const invalid of ["", "   ", "　", "x".repeat(101)]) {
+      const setup = createRevealDeps();
+      const failure = await revealEnterprisePhone(invalid, setup.deps).catch(
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ActionError);
+      expect((failure as Error).message).toBe("企业联系方式编号无效");
+      expect(setup.transaction).not.toHaveBeenCalled();
+    }
+  });
+
   it("初查只按参数化 phoneId 读取 enterpriseId", () => {
     const initial = renderSql(enterprisePhoneInitialLookupQuery(PHONE_ID));
 
@@ -576,8 +611,8 @@ describe("企业电话揭明文事务契约", () => {
       (error: unknown) => error,
     );
 
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toBe("审计写入失败");
+    expect(failure).toBeInstanceOf(ActionError);
+    expect((failure as Error).message).toBe("企业联系方式读取失败");
     expect(setup.events).toEqual([
       "tx:start",
       "query:phone-id",
@@ -595,6 +630,22 @@ describe("企业电话揭明文事务契约", () => {
     );
     expect(auditPayload).not.toContain(PII_PHONE);
     expect(auditPayload).not.toContain(CIPHERTEXT);
+  });
+
+  it("Prisma 原始查询错误统一转换为稳定 ActionError", async () => {
+    const setup = createRevealDeps();
+    setup.queryRaw.mockRejectedValueOnce(
+      new Error("Prisma raw SELECT EnterprisePhone encryptedValue"),
+    );
+
+    const failure = await revealEnterprisePhone(PHONE_ID, setup.deps).catch(
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(ActionError);
+    expect((failure as Error).message).toBe("企业联系方式读取失败");
+    expect((failure as Error).message).not.toContain("Prisma");
+    expect((failure as Error).message).not.toContain("encryptedValue");
   });
 
   it("ALL 对电话/企业不存在及企业软删保留具体错误", async () => {
@@ -625,6 +676,27 @@ describe("企业电话揭明文事务契约", () => {
 });
 
 describe("企业邮箱揭明文事务契约", () => {
+  it("emailId 经 NFKC trim，空值和超长值不进入事务", async () => {
+    const normalized = createEmailRevealDeps();
+    await expect(
+      revealEnterpriseEmail("　email-1　", normalized.deps),
+    ).resolves.toBe(PII_EMAIL);
+    const initial = renderSql(
+      normalized.queryRaw.mock.calls[0]?.[0] as Prisma.Sql,
+    );
+    expect(initial.values).toEqual(["email-1"]);
+
+    for (const invalid of ["", "   ", "　", "x".repeat(101)]) {
+      const setup = createEmailRevealDeps();
+      const failure = await revealEnterpriseEmail(invalid, setup.deps).catch(
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ActionError);
+      expect((failure as Error).message).toBe("企业联系方式编号无效");
+      expect(setup.transaction).not.toHaveBeenCalled();
+    }
+  });
+
   it("初查只读 enterpriseId，随后企业锁、email 锁参数化且只取三列", () => {
     const initial = renderSql(enterpriseEmailInitialLookupQuery("email-1"));
     const email = renderSql(
@@ -755,8 +827,8 @@ describe("企业邮箱揭明文事务契约", () => {
       "email-1",
       failed.deps,
     ).catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toBe("审计写入失败");
+    expect(failure).toBeInstanceOf(ActionError);
+    expect((failure as Error).message).toBe("企业联系方式读取失败");
     expect(failed.events.at(-1)).toBe("tx:rollback");
     expect((failure as Error).message).not.toContain(PII_EMAIL);
     expect((failure as Error).message).not.toContain(EMAIL_CIPHERTEXT);

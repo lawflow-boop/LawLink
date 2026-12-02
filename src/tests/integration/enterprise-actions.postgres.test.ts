@@ -39,6 +39,8 @@ let prisma: PrismaClient;
 let actorId: string;
 const enterpriseIds: string[] = [];
 const clientIds: string[] = [];
+const matterIds: string[] = [];
+const temporaryUserIds: string[] = [];
 
 type Deferred = {
   promise: Promise<void>;
@@ -191,6 +193,62 @@ async function createFixture(options: {
   };
 }
 
+async function createLinkedClientVisibilityFixture() {
+  const fixture = await createFixture();
+  const suffix = randomUUID();
+  const otherUser = await prisma.user.create({
+    data: {
+      name: "企业档案客户可见性测试",
+      email: `enterprise-visibility-${suffix}@example.test`,
+      passwordHash: "integration-test",
+      role: "LAWYER",
+    },
+    select: { id: true },
+  });
+  temporaryUserIds.push(otherUser.id);
+  const ownClient = await prisma.client.create({
+    data: {
+      name: `律师本人客户-${suffix}`,
+      type: "COMPANY",
+      enterpriseArchiveId: fixture.enterpriseId,
+    },
+    select: { id: true, name: true },
+  });
+  const otherClient = await prisma.client.create({
+    data: {
+      name: `其他律师客户-${suffix}`,
+      type: "COMPANY",
+      enterpriseArchiveId: fixture.enterpriseId,
+    },
+    select: { id: true, name: true },
+  });
+  clientIds.push(ownClient.id, otherClient.id);
+  const ownMatter = await prisma.matter.create({
+    data: {
+      internalCode: `ENT-VIS-OWN-${suffix}`,
+      title: "企业档案本人客户案件",
+      ownerId: actorId,
+      primaryClientId: ownClient.id,
+    },
+    select: { id: true },
+  });
+  const otherMatter = await prisma.matter.create({
+    data: {
+      internalCode: `ENT-VIS-OTHER-${suffix}`,
+      title: "企业档案其他律师客户案件",
+      ownerId: otherUser.id,
+      primaryClientId: otherClient.id,
+    },
+    select: { id: true },
+  });
+  matterIds.push(ownMatter.id, otherMatter.id);
+  return {
+    ...fixture,
+    otherClient,
+    ownClient,
+  };
+}
+
 function searchResult(
   id: string,
   name: string,
@@ -234,8 +292,14 @@ async function destroyFixtures() {
         where: { enterpriseId: { in: enterpriseIds } },
       });
     }
+    if (matterIds.length > 0) {
+      await tx.matter.deleteMany({ where: { id: { in: matterIds } } });
+    }
     if (clientIds.length > 0) {
       await tx.client.deleteMany({ where: { id: { in: clientIds } } });
+    }
+    if (temporaryUserIds.length > 0) {
+      await tx.user.deleteMany({ where: { id: { in: temporaryUserIds } } });
     }
     if (enterpriseIds.length > 0) {
       await tx.enterpriseArchive.deleteMany({
@@ -245,6 +309,8 @@ async function destroyFixtures() {
   });
   enterpriseIds.length = 0;
   clientIds.length = 0;
+  matterIds.length = 0;
+  temporaryUserIds.length = 0;
 }
 
 beforeAll(async () => {
@@ -365,6 +431,45 @@ describe.skipIf(postgresConfig.mode !== "run")(
           },
         }),
       ).toBe(1);
+    });
+
+    it("关联客户按当前用户客户读取权限过滤", async () => {
+      const fixture = await createLinkedClientVisibilityFixture();
+
+      const advisor = await getEnterpriseArchive(fixture.enterpriseId, {
+        requireEnterpriseSession: async () => ({
+          user: { id: actorId, role: "CLIENT_ADVISOR" },
+        }),
+        db: prisma as unknown as EnterpriseDetailDatabase,
+        auditTx: auditWith,
+      });
+      expect(advisor.linkedClients).toEqual([]);
+
+      const lawyer = await getEnterpriseArchive(fixture.enterpriseId, {
+        requireEnterpriseSession: async () => ({
+          user: { id: actorId, role: "LAWYER" },
+        }),
+        db: prisma as unknown as EnterpriseDetailDatabase,
+        auditTx: auditWith,
+      });
+      expect(lawyer.linkedClients).toEqual([fixture.ownClient]);
+
+      const principal = await getEnterpriseArchive(fixture.enterpriseId, {
+        requireEnterpriseSession: async () => actorSession(),
+        db: prisma as unknown as EnterpriseDetailDatabase,
+        auditTx: auditWith,
+      });
+      expect(principal.linkedClients).toEqual(
+        expect.arrayContaining([
+          fixture.ownClient,
+          fixture.otherClient,
+          {
+            id: fixture.clientId,
+            name: "企业查询关联客户有限公司",
+          },
+        ]),
+      );
+      expect(principal.linkedClients).toHaveLength(3);
     });
 
     it("软删除企业不进入搜索且详情返回不存在", async () => {

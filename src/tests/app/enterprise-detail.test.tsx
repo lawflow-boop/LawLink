@@ -55,7 +55,7 @@ const DETAIL: EnterpriseArchiveDetail = {
   annualReportAddress: "深圳市南山区年报地址",
   industry: "软件和信息技术服务业",
   insuredCount: 18,
-  website: "https://example.test",
+  website: "example.test",
   businessScope:
     "软件开发；信息技术咨询；数据处理和存储支持服务；依法须经批准的项目，经相关部门批准后方可开展经营活动。",
   updatedAt: new Date("2026-12-03T08:00:00.000Z"),
@@ -125,10 +125,14 @@ describe("企业档案详情", () => {
       "href",
       "/clients/client-1",
     );
+    expect(screen.getByRole("link", { name: "example.test" })).toHaveAttribute(
+      "href",
+      "https://example.test/",
+    );
     expect(screen.getByText(/销售机会将在后续 CRM 阶段接入/)).toBeVisible();
   });
 
-  it("电话只揭示所点击行，显示 loading 后替换为该行完整值", async () => {
+  it("电话只揭示所点击行，防双击重复审计，并可重新遮挡", async () => {
     const pending = deferred<string>();
     mocks.revealPhone.mockReturnValueOnce(pending.promise);
     render(<EnterpriseDetail detail={DETAIL} />);
@@ -136,9 +140,11 @@ describe("企业档案详情", () => {
     const first = within(phoneList).getByRole("listitem", { name: /尾号 0000/ });
     const second = within(phoneList).getByRole("listitem", { name: /尾号 1111/ });
 
-    fireEvent.click(
-      within(first).getByRole("button", { name: "查看完整电话，尾号 0000" }),
-    );
+    const reveal = within(first).getByRole("button", {
+      name: "查看完整电话，尾号 0000",
+    });
+    fireEvent.click(reveal);
+    fireEvent.click(reveal);
     expect(
       within(first).getByRole("button", { name: /正在读取完整电话/ }),
     ).toBeDisabled();
@@ -147,7 +153,21 @@ describe("企业档案详情", () => {
     expect(await within(first).findByText("13800000000")).toBeVisible();
     expect(within(second).getByText("***1111")).toBeVisible();
     expect(screen.queryByText("13911111111")).not.toBeInTheDocument();
+    expect(mocks.revealPhone).toHaveBeenCalledOnce();
     expect(mocks.revealPhone).toHaveBeenCalledWith("phone-1");
+
+    fireEvent.click(
+      within(first).getByRole("button", {
+        name: "重新遮挡电话，尾号 0000",
+      }),
+    );
+    expect(within(first).getByText("***0000")).toBeVisible();
+    expect(within(first).queryByText("13800000000")).not.toBeInTheDocument();
+    expect(
+      within(first).getByRole("button", {
+        name: "查看完整电话，尾号 0000",
+      }),
+    ).toBeVisible();
   });
 
   it("邮箱揭示失败只显示该行错误，不暴露多余值", async () => {
@@ -166,5 +186,18 @@ describe("企业档案详情", () => {
     expect(within(row).getByText("***ecom")).toBeVisible();
     expect(within(row).queryByText("raw audit failure")).not.toBeInTheDocument();
     expect(mocks.revealEmail).toHaveBeenCalledWith("email-1");
+  });
+
+  it.each([
+    "javascript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "file:///etc/passwd",
+    "mailto:test@example.test",
+  ])("危险或非 http(s) 网站 %s 只显示原文，不生成链接", (website) => {
+    render(<EnterpriseDetail detail={{ ...DETAIL, website }} />);
+
+    expect(screen.getByText(website)).toBeVisible();
+    expect(screen.getByText("地址格式无效")).toBeVisible();
+    expect(screen.queryByRole("link", { name: website })).not.toBeInTheDocument();
   });
 });

@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import {
   Building2,
   Eye,
+  EyeOff,
   FileBadge2,
   History,
   Link2,
@@ -21,6 +22,7 @@ import {
   PageHeader,
   Panel,
 } from "@/components/patterns/moan";
+import { normalizeEnterpriseWebsite } from "@/lib/enterprise/website";
 import { formatDate } from "@/lib/utils";
 import type { EnterpriseArchiveDetail } from "@/server/enterprise/detail";
 import {
@@ -51,6 +53,8 @@ function displayCapital(capital: EnterpriseArchiveDetail["registeredCapital"]) {
 export function EnterpriseDetail({ detail }: { detail: EnterpriseArchiveDetail }) {
   const [phoneStates, setPhoneStates] = useState<Record<string, RevealState>>({});
   const [emailStates, setEmailStates] = useState<Record<string, RevealState>>({});
+  const revealLocks = useRef(new Set<string>());
+  const website = normalizeEnterpriseWebsite(detail.website);
 
   async function revealContact(
     kind: "phone" | "email",
@@ -58,7 +62,9 @@ export function EnterpriseDetail({ detail }: { detail: EnterpriseArchiveDetail }
   ) {
     const states = kind === "phone" ? phoneStates : emailStates;
     const setStates = kind === "phone" ? setPhoneStates : setEmailStates;
-    if (states[id]?.loading || states[id]?.value) return;
+    const lockKey = `${kind}:${id}`;
+    if (states[id]?.value || revealLocks.current.has(lockKey)) return;
+    revealLocks.current.add(lockKey);
     setStates((current) => ({
       ...current,
       [id]: { loading: true },
@@ -79,7 +85,18 @@ export function EnterpriseDetail({ detail }: { detail: EnterpriseArchiveDetail }
           error: "读取失败，请稍后重试",
         },
       }));
+    } finally {
+      revealLocks.current.delete(lockKey);
     }
+  }
+
+  function remaskContact(kind: "phone" | "email", id: string) {
+    const setStates = kind === "phone" ? setPhoneStates : setEmailStates;
+    setStates((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
   }
 
   return (
@@ -124,15 +141,22 @@ export function EnterpriseDetail({ detail }: { detail: EnterpriseArchiveDetail }
                 {formatDate(detail.updatedAt)}
               </FieldItem>
               <FieldItem label="网站">
-                {detail.website ? (
+                {website.kind === "safe" ? (
                   <a
-                    href={detail.website}
+                    href={website.href}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="break-all text-[var(--teal-deep)] underline-offset-4 hover:underline"
                   >
-                    {detail.website}
+                    {website.display}
                   </a>
+                ) : website.kind === "invalid" ? (
+                  <span className="break-all">
+                    {website.display}
+                    <span className="ml-2 text-[11.5px] text-[var(--amber)]">
+                      地址格式无效
+                    </span>
+                  </span>
                 ) : "—"}
               </FieldItem>
             </FieldGrid>
@@ -165,6 +189,7 @@ export function EnterpriseDetail({ detail }: { detail: EnterpriseArchiveDetail }
             states={phoneStates}
             kind="phone"
             onReveal={(id) => void revealContact("phone", id)}
+            onRemask={(id) => remaskContact("phone", id)}
           />
           <ContactPanel
             title="企业邮箱"
@@ -173,6 +198,7 @@ export function EnterpriseDetail({ detail }: { detail: EnterpriseArchiveDetail }
             states={emailStates}
             kind="email"
             onReveal={(id) => void revealContact("email", id)}
+            onRemask={(id) => remaskContact("email", id)}
           />
         </div>
 
@@ -244,6 +270,7 @@ function ContactPanel({
   states,
   kind,
   onReveal,
+  onRemask,
 }: {
   title: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -251,6 +278,7 @@ function ContactPanel({
   states: Record<string, RevealState>;
   kind: "phone" | "email";
   onReveal: (id: string) => void;
+  onRemask: (id: string) => void;
 }) {
   const kindLabel = kind === "phone" ? "电话" : "邮箱";
   return (
@@ -288,7 +316,18 @@ function ContactPanel({
                     </p>
                   ) : null}
                 </div>
-                {!state?.value ? (
+                {state?.value ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 shrink-0"
+                    onClick={() => onRemask(item.id)}
+                    aria-label={`重新遮挡${kindLabel}，尾号 ${item.last4}`}
+                  >
+                    <EyeOff aria-hidden />
+                    重新遮挡
+                  </Button>
+                ) : (
                   <Button
                     type="button"
                     variant="outline"
@@ -308,7 +347,7 @@ function ContactPanel({
                     )}
                     {state?.loading ? "读取中" : `查看完整${kindLabel}`}
                   </Button>
-                ) : null}
+                )}
               </li>
             );
           })}

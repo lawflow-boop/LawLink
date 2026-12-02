@@ -7,7 +7,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
-import { Search, ChevronDown, Plus, LogOut, Settings as SettingsIcon, Menu, ShieldCheck, ScanSearch } from "lucide-react";
+import { Search, ChevronDown, Plus, LogOut, Settings as SettingsIcon, Menu, ShieldCheck, ScanSearch, Building2 } from "lucide-react";
 import { roleDisplayName } from "@/lib/roles/catalog";
 import { canEnterAdminWorkspace } from "@/lib/auth/system-role";
 import {
@@ -23,6 +23,7 @@ import { SmsPopover } from "@/components/layout/sms-popover";
 import { SearchDialog } from "@/components/layout/search-dialog";
 import { useTopbarActionValue } from "./topbar-action";
 import { hasCustomPermission } from "@/lib/roles/catalog";
+import { canSeeEnterpriseNavigation } from "./nav-config";
 
 export function Topbar({ onMobileMenuToggle, userAvatar }: { onMobileMenuToggle?: () => void; userAvatar?: string | null }) {
   const { data: session } = useSession();
@@ -35,6 +36,9 @@ export function Topbar({ onMobileMenuToggle, userAvatar }: { onMobileMenuToggle?
 
   const canCreateIntake = user ? hasCustomPermission(user as Parameters<typeof hasCustomPermission>[0], "intakes.create") : false;
   const canReadMatters = user ? hasCustomPermission(user as Parameters<typeof hasCustomPermission>[0], "matters.write") : false;
+  const canReadEnterprise = canSeeEnterpriseNavigation(
+    user as Parameters<typeof canSeeEnterpriseNavigation>[0],
+  );
   const action = pageAction === "none" ? null : pageAction ?? (canCreateIntake ? { label: "新建收案", onClick: () => router.push("/matters?tab=intake&new=1") } : null);
 
   return (
@@ -54,6 +58,17 @@ export function Topbar({ onMobileMenuToggle, userAvatar }: { onMobileMenuToggle?
       <div className="hidden flex-1 sm:block" />
 
       <NotificationPopover />
+      {canReadEnterprise ? (
+        <Link
+          href="/enterprise"
+          className="btn btn-secondary h-11 w-11 shrink-0 px-0 sm:h-[34px] sm:w-auto sm:px-[11px]"
+          aria-label="企业档案"
+          title="企业档案"
+        >
+          <Building2 strokeWidth={1.8} aria-hidden="true" />
+          <span className="hidden sm:inline">企业档案</span>
+        </Link>
+      ) : null}
       {canReadMatters ? <SmsPopover /> : null}
 
       {/* 收案动线：先预检再建案——预检为次级按钮，与主操作同高、同圆角，靠拢成一组 */}

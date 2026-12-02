@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 import { getSession, requireSession } from "@/lib/auth/session";
 import {
@@ -112,6 +113,38 @@ export type EnterpriseEmailRevealDeps = {
 
 const ENTERPRISE_ACCESS_DENIED = "当前角色无权访问企业档案功能";
 const ENTERPRISE_REVEAL_DENIED = "当前角色无权查看该企业联系方式";
+const ENTERPRISE_CONTACT_ID_INVALID = "企业联系方式编号无效";
+const ENTERPRISE_CONTACT_READ_FAILED = "企业联系方式读取失败";
+const enterpriseContactIdSchema = z
+  .string()
+  .transform((value) => value.normalize("NFKC").trim())
+  .pipe(z.string().min(1).max(100));
+
+export function isEnterpriseAccessDenied(error: unknown): boolean {
+  return (
+    error instanceof ActionError &&
+    error.message === ENTERPRISE_ACCESS_DENIED
+  );
+}
+
+function parseEnterpriseContactId(id: string): string {
+  const parsed = enterpriseContactIdSchema.safeParse(id);
+  if (!parsed.success) {
+    throw new ActionError(ENTERPRISE_CONTACT_ID_INVALID);
+  }
+  return parsed.data;
+}
+
+async function runEnterpriseContactReveal<T>(
+  operation: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof ActionError) throw error;
+    throw new ActionError(ENTERPRISE_CONTACT_READ_FAILED);
+  }
+}
 
 function enterpriseSessionFor(
   session: EnterpriseSession | null,
@@ -236,12 +269,13 @@ export async function revealEnterprisePhone(
   const session = await (
     deps.requireEnterpriseSession ?? requireEnterpriseSession
   )("enterprise.sensitive.reveal");
+  const normalizedPhoneId = parseEnterpriseContactId(phoneId);
   const db =
     deps.db ?? (prisma as unknown as EnterprisePhoneRevealDatabase);
   const decrypt = deps.decrypt ?? decryptEnterpriseContact;
   const writeAudit = deps.auditTx ?? auditTx;
 
-  return db.$transaction(async (tx) => {
+  return runEnterpriseContactReveal(() => db.$transaction(async (tx) => {
     const scope = enterpriseScopeFor(
       session.user,
       "enterprise.sensitive.reveal",
@@ -254,7 +288,7 @@ export async function revealEnterprisePhone(
     }
 
     const initialRows = await tx.$queryRaw<EnterprisePhoneIdentityRow[]>(
-      enterprisePhoneInitialLookupQuery(phoneId),
+      enterprisePhoneInitialLookupQuery(normalizedPhoneId),
     );
     const initial = initialRows[0];
     if (!initial) {
@@ -277,7 +311,7 @@ export async function revealEnterprisePhone(
 
     const phoneRows = await tx.$queryRaw<EnterprisePhoneLockRow[]>(
       enterprisePhoneRevealValueLockQuery(
-        phoneId,
+        normalizedPhoneId,
         initial.enterpriseId,
       ),
     );
@@ -314,14 +348,14 @@ export async function revealEnterprisePhone(
       userId: session.user.id,
       action: "ENTERPRISE_PHONE_REVEAL",
       targetType: "EnterprisePhone",
-      targetId: phoneId,
+      targetId: normalizedPhoneId,
       detail:
         scope === "OWN"
           ? { enterpriseId: phone.enterpriseId, salesLeadId: salesLeadId! }
           : { enterpriseId: phone.enterpriseId },
     });
     return plaintext;
-  });
+  }));
 }
 
 /**
@@ -334,12 +368,13 @@ export async function revealEnterpriseEmail(
   const session = await (
     deps.requireEnterpriseSession ?? requireEnterpriseSession
   )("enterprise.sensitive.reveal");
+  const normalizedEmailId = parseEnterpriseContactId(emailId);
   const db =
     deps.db ?? (prisma as unknown as EnterprisePhoneRevealDatabase);
   const decrypt = deps.decrypt ?? decryptEnterpriseContact;
   const writeAudit = deps.auditTx ?? auditTx;
 
-  return db.$transaction(async (tx) => {
+  return runEnterpriseContactReveal(() => db.$transaction(async (tx) => {
     const scope = enterpriseScopeFor(
       session.user,
       "enterprise.sensitive.reveal",
@@ -352,7 +387,7 @@ export async function revealEnterpriseEmail(
     }
 
     const initialRows = await tx.$queryRaw<EnterprisePhoneIdentityRow[]>(
-      enterpriseEmailInitialLookupQuery(emailId),
+      enterpriseEmailInitialLookupQuery(normalizedEmailId),
     );
     const initial = initialRows[0];
     if (!initial) {
@@ -375,7 +410,7 @@ export async function revealEnterpriseEmail(
 
     const emailRows = await tx.$queryRaw<EnterprisePhoneLockRow[]>(
       enterpriseEmailRevealValueLockQuery(
-        emailId,
+        normalizedEmailId,
         initial.enterpriseId,
       ),
     );
@@ -412,12 +447,12 @@ export async function revealEnterpriseEmail(
       userId: session.user.id,
       action: "ENTERPRISE_EMAIL_REVEAL",
       targetType: "EnterpriseEmail",
-      targetId: emailId,
+      targetId: normalizedEmailId,
       detail:
         scope === "OWN"
           ? { enterpriseId: email.enterpriseId, salesLeadId: salesLeadId! }
           : { enterpriseId: email.enterpriseId },
     });
     return plaintext;
-  });
+  }));
 }

@@ -4,7 +4,12 @@ import { ActionError } from "@/lib/action-error";
 import {
   decryptEnterpriseUscc,
 } from "@/lib/enterprise/contact-crypto";
+import { clientVisibilityFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
+import {
+  hasCustomPermission,
+  type RoleUser,
+} from "@/lib/roles/catalog";
 import { auditTx } from "@/server/audit";
 import {
   requireEnterpriseSession,
@@ -85,12 +90,6 @@ const detailSelect = {
     orderBy: [{ kind: "asc" }, { id: "asc" }],
     take: 100,
   },
-  clients: {
-    where: { deletedAt: null },
-    select: { id: true, name: true },
-    orderBy: [{ name: "asc" }, { id: "asc" }],
-    take: 100,
-  },
 } satisfies Prisma.EnterpriseArchiveSelect;
 
 type StringableAmount = {
@@ -145,7 +144,6 @@ export type EnterpriseDetailRow = {
     verifiedAt: Date | null;
     isSourceManaged: boolean;
   }>;
-  clients: Array<{ id: string; name: string }>;
 };
 
 export type EnterpriseDetailDatabase = {
@@ -233,6 +231,11 @@ export type EnterpriseArchiveDetail = z.infer<
   typeof enterpriseDetailSchema
 >;
 
+export function canReadEnterpriseLinkedClients(user: RoleUser): boolean {
+  if (user.role === "CLIENT_ADVISOR") return false;
+  return hasCustomPermission(user, "clients.read");
+}
+
 function maskedValue(last4: string): string {
   return `***${last4}`;
 }
@@ -273,6 +276,25 @@ export async function getEnterpriseArchive(
         select: detailSelect,
       });
       if (!row) throw new ActionError(ENTERPRISE_NOT_FOUND);
+
+      const linkedClients = canReadEnterpriseLinkedClients(session.user)
+        ? await tx.client.findMany({
+            where: {
+              enterpriseArchiveId: enterpriseId,
+              deletedAt: null,
+              AND: [
+                clientVisibilityFilter(
+                  session.user.id,
+                  session.user.role,
+                  session.user.rolePermissions,
+                ),
+              ],
+            },
+            select: { id: true, name: true },
+            orderBy: [{ name: "asc" }, { id: "asc" }],
+            take: 100,
+          })
+        : [];
 
       const detail = enterpriseDetailSchema.parse({
         id: row.id,
@@ -331,7 +353,7 @@ export async function getEnterpriseArchive(
           verifiedAt: email.verifiedAt,
           isSourceManaged: email.isSourceManaged,
         })),
-        linkedClients: row.clients.map(({ id, name }) => ({ id, name })),
+        linkedClients: linkedClients.map(({ id, name }) => ({ id, name })),
         // SalesLead 尚未建模；后续 CRM 接入时由详情服务补充真实关联。
         salesLeads: [],
       });

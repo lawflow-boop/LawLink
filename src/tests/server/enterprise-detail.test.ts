@@ -9,17 +9,24 @@ import {
   type EnterpriseDetailRow,
   type EnterpriseDetailDeps,
 } from "@/server/enterprise/detail";
-import { requireEnterpriseSession } from "@/server/enterprise/access";
+import {
+  requireEnterpriseSession,
+  type EnterpriseSession,
+} from "@/server/enterprise/access";
 
 const NOW = new Date("2026-12-03T08:00:00.000Z");
 const FULL_USCC = "91440300MA5T000001";
 const CIPHERTEXT = "v1.ciphertext-must-not-leak";
 
-function session(role: string) {
+function session(
+  role: string,
+  options: Partial<Omit<EnterpriseSession["user"], "id" | "role">> = {},
+): EnterpriseSession {
   return {
     user: {
       id: "user-1",
       role,
+      ...options,
     },
   };
 }
@@ -100,20 +107,16 @@ function detailRow() {
         isSourceManaged: true,
       },
     ],
-    clients: [
-      {
-        id: "client-1",
-        name: "已关联客户有限公司",
-      },
-    ],
   };
 }
 
 function createDetailHarness(input: {
   role?: string;
+  session?: EnterpriseSession;
   row?: ReturnType<typeof detailRow> | null;
   locked?: boolean;
   auditFailure?: boolean;
+  clients?: Array<{ id: string; name: string }>;
 } = {}) {
   const events: string[] = [];
   const transactionOptions: unknown[] = [];
@@ -130,9 +133,17 @@ function createDetailHarness(input: {
       return Object.hasOwn(input, "row") ? input.row ?? null : detailRow();
     },
   );
+  const findClients = vi.fn(async (_args: unknown) => {
+    void _args;
+    events.push("clients");
+    return input.clients ?? [
+      { id: "client-1", name: "已关联客户有限公司" },
+    ];
+  });
   const tx = {
     $queryRaw: rawLock,
     enterpriseArchive: { findFirst },
+    client: { findMany: findClients },
   } as unknown as Prisma.TransactionClient;
   const transaction = vi.fn(
     async (
@@ -160,7 +171,9 @@ function createDetailHarness(input: {
     },
   );
   const deps: EnterpriseDetailDeps = {
-    requireEnterpriseSession: requireFor(input.role ?? "PRINCIPAL_LAWYER"),
+    requireEnterpriseSession: input.session
+      ? vi.fn(async () => input.session!)
+      : requireFor(input.role ?? "PRINCIPAL_LAWYER"),
     db: { $transaction: transaction } as EnterpriseDetailDeps["db"],
     decryptUscc,
     auditTx,
@@ -170,6 +183,7 @@ function createDetailHarness(input: {
     decryptUscc,
     deps,
     events,
+    findClients,
     findFirst,
     rawLock,
     transaction,
@@ -179,16 +193,108 @@ function createDetailHarness(input: {
 }
 
 describe("企业档案详情", () => {
-  it("要求 enterprise.read，客户顾问与合伙人返回一致 DTO", async () => {
-    const outputs = [];
-    for (const role of ["CLIENT_ADVISOR", "PRINCIPAL_LAWYER"]) {
-      const harness = createDetailHarness({ role });
-      outputs.push(await getEnterpriseArchive(" enterprise-1 ", harness.deps));
-      expect(harness.deps.requireEnterpriseSession).toHaveBeenCalledWith(
-        "enterprise.read",
-      );
-    }
-    expect(outputs[0]).toEqual(outputs[1]);
+  it("客户顾问不查询客户；合伙人按客户可见规则返回关联客户", async () => {
+    const advisor = createDetailHarness({ role: "CLIENT_ADVISOR" });
+    const principal = createDetailHarness({ role: "PRINCIPAL_LAWYER" });
+
+    const advisorDetail = await getEnterpriseArchive(
+      " enterprise-1 ",
+      advisor.deps,
+    );
+    const principalDetail = await getEnterpriseArchive(
+      "enterprise-1",
+      principal.deps,
+    );
+
+    expect(advisor.deps.requireEnterpriseSession).toHaveBeenCalledWith(
+      "enterprise.read",
+    );
+    expect(advisorDetail.linkedClients).toEqual([]);
+    expect(advisor.findClients).not.toHaveBeenCalled();
+    expect(principalDetail.linkedClients).toEqual([
+      { id: "client-1", name: "已关联客户有限公司" },
+    ]);
+    expect(principal.findClients).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          enterpriseArchiveId: "enterprise-1",
+          deletedAt: null,
+          AND: [{}],
+        },
+        take: 100,
+      }),
+    );
+  });
+
+  it("普通律师只返回本人案件可见的未删除客户", async () => {
+    const harness = createDetailHarness({
+      role: "LAWYER",
+      session: session("LAWYER"),
+      clients: [
+        { id: "client-own", name: "本人客户有限公司" },
+      ],
+    });
+
+    const detail = await getEnterpriseArchive("enterprise-1", harness.deps);
+
+    expect(detail.linkedClients).toEqual([
+      { id: "client-own", name: "本人客户有限公司" },
+    ]);
+    const query = harness.findClients.mock.calls[0]?.[0] as {
+      where: {
+        deletedAt: string;
+        AND: Array<{
+          OR?: unknown[];
+        }>;
+      };
+      take: number;
+    };
+    expect(query.where.deletedAt).toBeNull();
+    expect(query.take).toBe(100);
+    expect(query.where.AND[0].OR).toEqual([
+      {
+        matters: {
+          some: {
+            deletedAt: null,
+            OR: [
+              { ownerId: "user-1" },
+              { members: { some: { userId: "user-1" } } },
+            ],
+          },
+        },
+      },
+      {
+        intakes: {
+          some: {
+            OR: [
+              { createdById: "user-1" },
+              { ownerUserId: "user-1" },
+              { coUserIds: { has: "user-1" } },
+            ],
+          },
+        },
+      },
+    ]);
+  });
+
+  it("自定义角色没有 clients.read 时不查询关联客户", async () => {
+    const harness = createDetailHarness({
+      role: "CUSTOM",
+      session: {
+        user: {
+          id: "user-1",
+          role: "CUSTOM",
+          rolePermissions: [
+            { permissionKey: "enterprise.read", scope: "ALL" },
+          ],
+        },
+      },
+    });
+
+    const detail = await getEnterpriseArchive("enterprise-1", harness.deps);
+
+    expect(detail.linkedClients).toEqual([]);
+    expect(harness.findClients).not.toHaveBeenCalled();
   });
 
   it("普通律师没有企业读取权限时拒绝且不查询", async () => {
@@ -297,10 +403,10 @@ describe("企业档案详情", () => {
       "identifiers",
       "phones",
       "emails",
-      "clients",
     ]) {
       expect(select[relation]).toMatchObject({ take: 100 });
     }
+    expect(select).not.toHaveProperty("clients");
   });
 
   it("详情严格审计使用空对象 detail，且不写 PII", async () => {
@@ -326,6 +432,7 @@ describe("企业档案详情", () => {
       "tx:start",
       "lock",
       "detail",
+      "clients",
       "audit",
       "tx:commit",
     ]);
@@ -350,6 +457,7 @@ describe("企业档案详情", () => {
       "tx:start",
       "lock",
       "detail",
+      "clients",
       "audit",
       "tx:rollback",
     ]);

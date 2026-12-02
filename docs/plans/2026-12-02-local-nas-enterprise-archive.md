@@ -1828,6 +1828,54 @@ git add "src/app/(app)/enterprise" src/components/layout/nav-config.ts src/compo
 git commit -m "feat: add enterprise archive search UI"
 ```
 
+### Task 12 双审修复（2026-12-03）
+
+GitHub 调研记录：
+
+- 参考 `braintree/sanitize-url` 的“危险协议返回不可导航结果”思路，以及
+  `sindresorhus/normalize-url` 的裸域名补协议思路；本项目只允许
+  `http/https`，不新增依赖。
+- 参考 `next-safe-action/next-safe-action` 的 Server Action 输入校验边界，
+  继续复用现有 Zod + `ActionError`，`client-actions.ts` 仍只导出 async wrapper。
+
+本轮修复：
+
+1. `getEnterpriseArchive` 不再通过 EnterpriseArchive nested select 读取 Client。
+   CLIENT_ADVISOR 显式不读取客户；CUSTOM 仅在具备 `clients.read` 时读取；
+   其他现有内置角色沿用客户 legacy，但统一应用
+   `clientVisibilityFilter(userId, role, rolePermissions)`。无权限不查询客户，
+   最多返回 100 个未删除客户。
+2. 顶栏按 `canSeeEnterpriseNavigation(user)` 显示“企业档案”。桌面显示文字，
+   窄屏为 44px icon-only Link 并带 `aria-label`；移动底部导航仍保持五项。
+3. 电话/邮箱 reveal service 对 ID 做 NFKC trim、非空和最多 100 字符 Zod 校验；
+   原始 Prisma/解密/审计异常统一转换为稳定 `ActionError`。
+4. 企业搜索在 query/filter 变化时同步递增请求序号，并使用 in-flight key
+   防止同条件重复提交；旧请求即使在防抖窗口返回也不得写入结果。少于 2 个字符
+   不发请求，显示并播报“请至少输入2个字符”。
+5. 企业网站只允许 `http/https`，裸域名补 `https://`；危险协议、带凭据 URL
+   和无效 URL 仅显示原文与“地址格式无效”。
+6. 电话/邮箱揭示后提供“重新遮挡”，客户端按联系人维护 in-flight lock，
+   防止双击重复触发审计。
+7. `/enterprise` 与 `/enterprise/[id]` 使用 Next.js `forbidden()` + 企业档案
+   forbidden boundary 返回真实 403 状态和专用页面；未登录仍由 `requireSession`
+   跳转登录，详情不存在/编号非法仍走 404。
+
+验证边界：
+
+- 单元与页面测试覆盖权限矩阵、客户可见性过滤、搜索竞态、URL 协议白名单、
+  重新遮挡和 403/404 路由语义。
+- PostgreSQL 集成测试已同步客户顾问空列表、普通律师仅本人客户、合伙人全所客户；
+  未设置 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL` 时按既有机制跳过，CI 隔离库执行。
+- `next.config.mjs` 仅开启 `experimental.authInterrupts`，用于 App Router
+  `forbidden()`；未改 schema、migration、搜索排名核心或企业联系方式锁序。
+- 2026-12-03 本地验证：企业档案定向测试 97 通过 / 8 跳过；全量 Vitest
+  1349 通过 / 54 跳过；ESLint 与 `git diff --check` 通过。
+- `next build` 已完成应用编译并进入 TypeScript 阶段；全仓仍有 43 个既有测试类型错误
+  （主要是 `ProcessEnv` mock 与 ES2017 正则标志），本轮改动文件为 0 个类型错误。
+- Next dev 实例验证 `forbidden()` 页面返回 HTTP 403，公开验证页返回 HTTP 200。
+  ego-browser 进入页面时触发系统通知权限提示，按工具规则停止自动控制，因此本轮
+  未完成截图级浏览器验收；响应式与可访问性由组件测试和计算样式断言覆盖。
+
 ## Task 13: Add the administrator import interface
 
 **Files:**
