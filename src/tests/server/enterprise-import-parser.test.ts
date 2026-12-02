@@ -1,8 +1,16 @@
 // @vitest-environment node
-import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { deflateRawSync } from "node:zlib";
 import ExcelJS from "exceljs";
 import PizZip from "pizzip";
@@ -88,6 +96,7 @@ interface RawZipEntry {
   directory?: boolean;
   centralCompressedSize?: number;
   centralUncompressedSize?: number;
+  externalFileAttributes?: number;
 }
 
 function makeRow(values: Partial<Record<number, unknown>> = {}): unknown[] {
@@ -177,7 +186,10 @@ function rawZipBuffer(entries: readonly RawZipEntry[]): Buffer {
     central.writeUInt16LE(0, 32);
     central.writeUInt16LE(0, 34);
     central.writeUInt16LE(0, 36);
-    central.writeUInt32LE(isDirectory ? 0x10 : 0, 38);
+    central.writeUInt32LE(
+      entry.externalFileAttributes ?? (isDirectory ? 0x10 : 0),
+      38,
+    );
     central.writeUInt32LE(localOffset, 42);
     centralParts.push(central, fileName);
 
@@ -975,6 +987,23 @@ describe("parseAiqichaWorkbook", () => {
     ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
   });
 
+  it.each([
+    ["Unix symlink", 0o120777],
+    ["FIFO special file", 0o010644],
+  ])("拒绝 %s ZIP entry mode", async (_label, mode) => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const entries = zipEntriesFromBuffer(base);
+    entries.push({
+      name: `xl/media/${mode.toString(8)}-synthetic.bin`,
+      data: Buffer.from("../synthetic-target", "utf8"),
+      externalFileAttributes: (mode << 16) >>> 0,
+    });
+
+    await expect(
+      parseAiqichaWorkbook(rawZipBuffer(entries)),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
   it("通过 workbook.xml.rels 解析真实工作表关系并拒绝错配", async () => {
     const base = await workbookBuffer({ rows: [validRow()] });
     const mismatched = mutateZipEntry(
@@ -1020,6 +1049,125 @@ describe("parseAiqichaWorkbook", () => {
 
     await expect(
       parseAiqichaWorkbook(wrongContentType),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
+  it("忽略注释中的伪 sheet 元素", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const injected = mutateZipEntry(base, "xl/workbook.xml", (xml) =>
+      xml.replace(
+        "<sheets>",
+        '<sheets><!-- <sheet name="错误注释工作表" sheetId="99" r:id="rId99"/> -->',
+      ),
+    );
+
+    const result = await parseAiqichaWorkbook(injected);
+    expect(result.rows).toHaveLength(1);
+  });
+
+  it("忽略 CDATA 和 processing instruction 中的伪 sheet 元素", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const injected = mutateZipEntry(base, "xl/workbook.xml", (xml) =>
+      xml.replace(
+        "<sheets>",
+        '<sheets><![CDATA[<sheet name="错误CDATA工作表" sheetId="98" r:id="rId98"/>]]><?synthetic <sheet name="错误PI工作表" sheetId="97" r:id="rId97"/> ?>',
+      ),
+    );
+
+    const result = await parseAiqichaWorkbook(injected);
+    expect(result.rows).toHaveLength(1);
+  });
+
+  it("拒绝任何 DOCTYPE/DTD 声明", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const injected = mutateZipEntry(base, "xl/workbook.xml", (xml) =>
+      xml.replace(
+        /<workbook\b/,
+        '<!DOCTYPE workbook [<!ENTITY synthetic "expanded">]><workbook',
+      ),
+    );
+
+    await expect(
+      parseAiqichaWorkbook(injected),
+    ).rejects.toMatchObject({ code: "INVALID_XML" });
+  });
+
+  it("把未知自定义实体和 RangeError 映射为 INVALID_XML", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const customEntity = mutateZipEntry(base, "xl/workbook.xml", (xml) =>
+      xml.replace(
+        'name="公司查询导出数据"',
+        'name="&synthetic-custom-entity;"',
+      ),
+    );
+
+    await expect(
+      parseAiqichaWorkbook(customEntity),
+    ).rejects.toMatchObject({ code: "INVALID_XML" });
+  });
+
+  it("按属性 namespace URI 解析不同前缀的 relationship id", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const differentPrefix = mutateZipEntry(
+      base,
+      "xl/workbook.xml",
+      (xml) =>
+        xml
+          .replace("xmlns:r=", "xmlns:rel=")
+          .replaceAll("r:id=", "rel:id="),
+    );
+
+    const result = await parseAiqichaWorkbook(differentPrefix);
+    expect(result.rows).toHaveLength(1);
+  });
+
+  it("忽略错误 namespace 中同名的 sheet 元素", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const namespaceSpoof = mutateZipEntry(
+      base,
+      "xl/workbook.xml",
+      (xml) =>
+        xml.replace(
+          "<sheets>",
+          '<sheets><bad:sheet xmlns:bad="urn:not-spreadsheet" name="错误命名空间工作表" sheetId="96" r:id="rId96"/>',
+        ),
+    );
+
+    const result = await parseAiqichaWorkbook(namespaceSpoof);
+    expect(result.rows).toHaveLength(1);
+  });
+
+  it("拒绝重复 relationship ID", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const duplicated = mutateZipEntry(
+      base,
+      "xl/_rels/workbook.xml.rels",
+      (xml) => {
+        const relationship = xml.match(
+          /<Relationship\b[^>]*Type="[^"]*\/worksheet"[^>]*\/>/,
+        )?.[0];
+        if (!relationship) throw new Error("synthetic relationship missing");
+        return xml.replace(relationship, `${relationship}${relationship}`);
+      },
+    );
+
+    await expect(
+      parseAiqichaWorkbook(duplicated),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
+  it("拒绝重复 first sheet/sheetId", async () => {
+    const base = await workbookBuffer({ rows: [validRow()] });
+    const duplicated = mutateZipEntry(base, "xl/workbook.xml", (xml) => {
+      const sheet = xml.match(
+        /<sheet\b[^>]*name="公司查询导出数据"[^>]*\/>/,
+      )?.[0];
+      if (!sheet) throw new Error("synthetic sheet missing");
+      return xml.replace(sheet, `${sheet}${sheet}`);
+    });
+
+    await expect(
+      parseAiqichaWorkbook(duplicated),
     ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
   });
 
@@ -1155,25 +1303,11 @@ describe("parseAiqichaWorkbook", () => {
     await expect(readdir(workspaceRoot)).resolves.toEqual([]);
   });
 
-  it("有界复制在 limit+1 时停止并销毁持续增长的输入流", async () => {
-    const parserModule = await import("@/server/enterprise/parser");
-    const copyBoundedStreamToTemp = (
-      parserModule as typeof parserModule & {
-        copyBoundedStreamToTemp?: (
-          source: Readable,
-          destinationPath: string,
-          maxBytes: number,
-        ) => Promise<number>;
-      }
-    ).copyBoundedStreamToTemp;
-    expect(copyBoundedStreamToTemp).toBeTypeOf("function");
-    if (!copyBoundedStreamToTemp) return;
-
-    const directory = await mkdtemp(
+  it("持续增长的 stream 在 limit+1 时停止并销毁输入", async () => {
+    const workspaceRoot = await mkdtemp(
       path.join(tmpdir(), "lawlink-aiqicha-growth-"),
     );
-    tempDirectories.push(directory);
-    const destinationPath = path.join(directory, "bounded-copy.bin");
+    tempDirectories.push(workspaceRoot);
     let generatedBytes = 0;
     const growingInput = new Readable({
       read() {
@@ -1187,10 +1321,14 @@ describe("parseAiqichaWorkbook", () => {
     });
 
     await expect(
-      copyBoundedStreamToTemp(growingInput, destinationPath, 32 * 1024),
+      parseAiqichaWorkbook(growingInput, {
+        fileName: "growing-synthetic.xlsx",
+        tempDirectory: workspaceRoot,
+        limits: { maxCompressedBytes: 32 * 1024 },
+      }),
     ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
     expect(growingInput.destroyed).toBe(true);
-    expect((await stat(destinationPath)).size).toBeLessThanOrEqual(32 * 1024);
+    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
   });
 
   it("路径输入使用有界流复制，超限后不继续读取并清理工作目录", async () => {
@@ -1216,5 +1354,148 @@ describe("parseAiqichaWorkbook", () => {
       }),
     ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
     await expect(readdir(workspaceRoot)).resolves.toEqual([]);
+  });
+
+  it("安全模块不公开裸复制/任意路径清理，并提供 workspace handle", async () => {
+    const security = await import("@/server/enterprise/import-security");
+    expect(security).not.toHaveProperty("copyBoundedStreamToTemp");
+    expect(security).not.toHaveProperty("cleanupAiqichaWorkbook");
+    expect(security).toHaveProperty("openAiqichaWorkbook");
+  });
+
+  it("workspace handle 仅清理自身随机目录并保持 close 幂等", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-handle-"),
+    );
+    tempDirectories.push(root);
+    const sibling = path.join(root, "keep-synthetic");
+    await writeFile(sibling, "keep", "utf8");
+    const security = await import("@/server/enterprise/import-security");
+    const openAiqichaWorkbook = (
+      security as typeof security & {
+        openAiqichaWorkbook?: (
+          input: Buffer,
+          options: { tempDirectory: string },
+        ) => Promise<{
+          safeWorkbookPath: string;
+          close(): Promise<void>;
+        }>;
+      }
+    ).openAiqichaWorkbook;
+    expect(openAiqichaWorkbook).toBeTypeOf("function");
+    if (!openAiqichaWorkbook) return;
+
+    const session = await openAiqichaWorkbook(
+      await workbookBuffer({ rows: [validRow()] }),
+      { tempDirectory: root },
+    );
+    const children = await readdir(root, { withFileTypes: true });
+    expect(children).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "keep-synthetic" }),
+        expect.objectContaining({
+          name: expect.stringMatching(/^lawlink-aiqicha-/),
+        }),
+      ]),
+    );
+    expect(session.safeWorkbookPath).toContain("safe.xlsx");
+
+    await session.close();
+    await expect(session.close()).resolves.toBeUndefined();
+    await expect(readdir(root)).resolves.toEqual(["keep-synthetic"]);
+  });
+
+  it("safe ZIP 输出计数流在写入超过 maxBytes 前立即报错", async () => {
+    const security = await import("@/server/enterprise/import-security");
+    const createByteLimitTransform = (
+      security as typeof security & {
+        createByteLimitTransform?: (
+          maxBytes: number,
+          errorFactory: () => Error,
+        ) => NodeJS.ReadWriteStream;
+      }
+    ).createByteLimitTransform;
+    expect(createByteLimitTransform).toBeTypeOf("function");
+    if (!createByteLimitTransform) return;
+
+    let written = 0;
+    const sink = new Writable({
+      write(chunk, _encoding, callback) {
+        written += Buffer.byteLength(chunk);
+        callback();
+      },
+    });
+    await expect(
+      pipeline(
+        Readable.from([Buffer.alloc(8), Buffer.alloc(1)]),
+        createByteLimitTransform(8, () => new Error("synthetic output limit")),
+        sink,
+      ),
+    ).rejects.toThrow("synthetic output limit");
+    expect(written).toBeLessThanOrEqual(8);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "Linux 下 workspace/input/safe 文件权限符合安全边界",
+    async () => {
+      const root = await mkdtemp(
+        path.join(tmpdir(), "lawlink-aiqicha-modes-"),
+      );
+      tempDirectories.push(root);
+      const security = await import("@/server/enterprise/import-security");
+      const openAiqichaWorkbook = (
+        security as typeof security & {
+          openAiqichaWorkbook?: (
+            input: Buffer,
+            options: { tempDirectory: string },
+          ) => Promise<{ close(): Promise<void> }>;
+        }
+      ).openAiqichaWorkbook;
+      if (!openAiqichaWorkbook) return;
+      const session = await openAiqichaWorkbook(
+        await workbookBuffer({ rows: [validRow()] }),
+        { tempDirectory: root },
+      );
+      const workspace = (await readdir(root))[0];
+      const workspacePath = path.join(root, workspace);
+      expect((await stat(workspacePath)).mode & 0o777).toBe(0o700);
+      expect(
+        (await stat(path.join(workspacePath, "input.xlsx"))).mode & 0o777,
+      ).toBe(0o400);
+      expect(
+        (await stat(path.join(workspacePath, "safe.xlsx"))).mode & 0o777,
+      ).toBe(0o400);
+      await session.close();
+    },
+  );
+
+  it.skipIf(
+    process.platform !== "linux" || process.getuid?.() === 0,
+  )("cleanup 失败为 best-effort，不向 API 泄漏路径或覆盖原错误", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-cleanup-fail-"),
+    );
+    tempDirectories.push(root);
+    const security = await import("@/server/enterprise/import-security");
+    const openAiqichaWorkbook = (
+      security as typeof security & {
+        openAiqichaWorkbook?: (
+          input: Buffer,
+          options: { tempDirectory: string },
+        ) => Promise<{ close(): Promise<void> }>;
+      }
+    ).openAiqichaWorkbook;
+    if (!openAiqichaWorkbook) return;
+    const session = await openAiqichaWorkbook(
+      await workbookBuffer({ rows: [validRow()] }),
+      { tempDirectory: root },
+    );
+
+    await chmod(root, 0o500);
+    try {
+      await expect(session.close()).resolves.toBeUndefined();
+    } finally {
+      await chmod(root, 0o700);
+    }
   });
 });

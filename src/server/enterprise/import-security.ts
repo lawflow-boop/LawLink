@@ -4,7 +4,6 @@ import {
   mkdir,
   mkdtemp,
   rm,
-  stat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,6 +11,14 @@ import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import * as yauzl from "yauzl";
 import { ZipFile as YazlZipFile } from "yazl";
+import {
+  OFFICE_DOCUMENT_RELATIONSHIP_TYPE,
+  WORKSHEET_RELATIONSHIP_TYPE,
+  StrictXmlError,
+  parseContentTypeOverrides,
+  parseRelationships,
+  parseWorkbookSheets,
+} from "@/server/enterprise/import-xml";
 import {
   AIQICHA_COLUMN_COUNT,
   AIQICHA_HEADER_ROW,
@@ -94,6 +101,7 @@ export type AiqichaImportErrorCode =
   | "UNSUPPORTED_FILE_TYPE"
   | "INVALID_MIME_TYPE"
   | "INVALID_FILE_TYPE"
+  | "INVALID_XML"
   | "INVALID_XLSX_STRUCTURE"
   | "INVALID_XLSX"
   | "INVALID_HEADER"
@@ -110,13 +118,13 @@ export class AiqichaImportError extends Error {
   }
 }
 
-export interface PreparedAiqichaWorkbook {
-  workspacePath: string;
+export interface AiqichaWorkbookSession {
   safeWorkbookPath: string;
   targetWorksheetName: string;
   entryCount: number;
   totalUncompressedBytes: number;
   limits: AiqichaImportLimits;
+  close(): Promise<void>;
 }
 
 interface ExtractedWorkbook {
@@ -134,6 +142,40 @@ export function workbookLimitError(): AiqichaImportError {
   return new AiqichaImportError(
     "WORKBOOK_LIMIT_EXCEEDED",
     "工作簿超过允许的安全处理限制",
+  );
+}
+
+export function createByteLimitTransform(
+  maxBytes: number,
+  errorFactory: () => Error,
+): Transform {
+  let total = 0;
+  return new Transform({
+    transform(chunk, _encoding, callback) {
+      const buffer = streamChunkBuffer(chunk);
+      if (!buffer) {
+        callback(
+          new AiqichaImportError(
+            "INVALID_FILE_TYPE",
+            "文件流返回了不支持的数据块",
+          ),
+        );
+        return;
+      }
+      total += buffer.length;
+      if (total > maxBytes) {
+        callback(errorFactory());
+        return;
+      }
+      callback(null, buffer);
+    },
+  });
+}
+
+function invalidXmlError(): AiqichaImportError {
+  return new AiqichaImportError(
+    "INVALID_XML",
+    "OOXML 元数据不是安全且严格有效的 XML",
   );
 }
 
@@ -221,43 +263,12 @@ async function copySourceBounded(
   source: NodeJS.ReadableStream,
   destinationPath: string,
   maxBytes: number,
-): Promise<number> {
-  let total = 0;
-  const limiter = new Transform({
-    transform(chunk, _encoding, callback) {
-      const buffer = streamChunkBuffer(chunk);
-      if (!buffer) {
-        callback(
-          new AiqichaImportError(
-            "INVALID_FILE_TYPE",
-            "文件流返回了不支持的数据块",
-          ),
-        );
-        return;
-      }
-      total += buffer.length;
-      if (total > maxBytes) {
-        callback(workbookLimitError());
-        return;
-      }
-      callback(null, buffer);
-    },
-  });
-
+): Promise<void> {
   await pipeline(
     source as Readable,
-    limiter,
+    createByteLimitTransform(maxBytes, workbookLimitError),
     createWriteStream(destinationPath, { flags: "wx", mode: 0o600 }),
   );
-  return total;
-}
-
-export async function copyBoundedStreamToTemp(
-  source: Readable,
-  destinationPath: string,
-  maxBytes: number,
-): Promise<number> {
-  return copySourceBounded(source, destinationPath, maxBytes);
 }
 
 async function readBoundedFile(
@@ -332,34 +343,76 @@ function inputReadable(input: AiqichaWorkbookInput): NodeJS.ReadableStream {
   return input;
 }
 
-async function createWorkspace(
-  tempDirectory: string | undefined,
-): Promise<{
+class WorkspaceHandle {
+  private closed = false;
+
+  constructor(
+    readonly workspacePath: string,
+    private readonly root: string,
+  ) {}
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+
+    const resolved = path.resolve(this.workspacePath);
+    if (
+      path.dirname(resolved) !== this.root ||
+      !path.basename(resolved).startsWith("lawlink-aiqicha-")
+    ) {
+      return;
+    }
+    try {
+      await rm(resolved, {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 50,
+      });
+    } catch {
+      // Cleanup is best-effort and must not leak filesystem paths.
+    }
+  }
+}
+
+interface WorkspaceContext {
+  handle: WorkspaceHandle;
   workspacePath: string;
   inputPath: string;
   extractedPath: string;
-}> {
-  const root = path.resolve(tempDirectory ?? tmpdir());
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  const workspacePath = await mkdtemp(path.join(root, "lawlink-aiqicha-"));
-  const extractedPath = path.join(workspacePath, "extracted");
-  await mkdir(extractedPath, { mode: 0o700 });
-  return {
-    workspacePath,
-    inputPath: path.join(workspacePath, "input.xlsx"),
-    extractedPath,
-  };
 }
 
-export async function cleanupAiqichaWorkbook(
-  workspacePath: string,
-): Promise<void> {
-  await rm(workspacePath, {
-    recursive: true,
-    force: true,
-    maxRetries: 3,
-    retryDelay: 50,
-  });
+async function createWorkspace(
+  tempDirectory: string | undefined,
+): Promise<WorkspaceContext> {
+  const root = path.resolve(tempDirectory ?? tmpdir());
+  try {
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    const workspacePath = await mkdtemp(path.join(root, "lawlink-aiqicha-"));
+    const handle = new WorkspaceHandle(workspacePath, root);
+    try {
+      const extractedPath = path.join(workspacePath, "extracted");
+      await mkdir(extractedPath, { mode: 0o700 });
+      return {
+        handle,
+        workspacePath,
+        inputPath: path.join(workspacePath, "input.xlsx"),
+        extractedPath,
+      };
+    } catch {
+      await handle.close();
+      throw new AiqichaImportError(
+        "INVALID_FILE_TYPE",
+        "无法创建安全工作目录",
+      );
+    }
+  } catch (error) {
+    if (error instanceof AiqichaImportError) throw error;
+    throw new AiqichaImportError(
+      "INVALID_FILE_TYPE",
+      "无法创建安全工作目录",
+    );
+  }
 }
 
 function validateEntryPath(fileName: string): void {
@@ -479,6 +532,16 @@ async function extractWorkbook(
       }
 
       const isDirectory = entry.fileName.endsWith("/");
+      const unixMode = (entry.externalFileAttributes >>> 16) & 0xffff;
+      const fileType = unixMode & 0o170000;
+      if (
+        fileType !== 0 &&
+        (isDirectory ? fileType !== 0o040000 : fileType !== 0o100000)
+      ) {
+        throw invalidStructureError(
+          "ZIP 包含符号链接或特殊文件 mode",
+        );
+      }
       if (
         !isDirectory &&
         entry.uncompressedSize >= MIN_COMPRESSION_RATIO_CHECK_BYTES
@@ -533,48 +596,20 @@ async function extractWorkbook(
   };
 }
 
-function decodeXmlEntities(value: string): string {
-  const named: Readonly<Record<string, string>> = {
-    amp: "&",
-    apos: "'",
-    gt: ">",
-    lt: "<",
-    quot: '"',
-  };
-  return value.replace(
-    /&(?:#x([0-9a-f]+)|#([0-9]+)|(amp|apos|gt|lt|quot));/gi,
-    (_match, hex: string | undefined, decimal: string | undefined, name: string | undefined) => {
-      if (hex) return String.fromCodePoint(Number.parseInt(hex, 16));
-      if (decimal) return String.fromCodePoint(Number.parseInt(decimal, 10));
-      return name ? named[name.toLowerCase()] : "";
-    },
-  );
+function parseStrictXml<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    if (error instanceof AiqichaImportError) throw error;
+    if (error instanceof StrictXmlError || error instanceof RangeError) {
+      throw invalidXmlError();
+    }
+    throw invalidXmlError();
+  }
 }
 
-function parseXmlAttributes(source: string): Record<string, string> {
-  const attributes: Record<string, string> = {};
-  const pattern =
-    /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  for (const match of source.matchAll(pattern)) {
-    attributes[match[1]] = decodeXmlEntities(match[2] ?? match[3] ?? "");
-  }
-  return attributes;
-}
-
-function xmlElements(
-  xml: string,
-  localName: string,
-): Array<Record<string, string>> {
-  const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(
-    `<(?:(?:[A-Za-z_][\\w.-]*):)?${escaped}\\b([^>]*)>`,
-    "gi",
-  );
-  const elements: Array<Record<string, string>> = [];
-  for (const match of xml.matchAll(pattern)) {
-    elements.push(parseXmlAttributes(match[1]));
-  }
-  return elements;
+function hasDuplicates(values: readonly string[]): boolean {
+  return new Set(values).size !== values.length;
 }
 
 function normalizePartPath(fileName: string): string | null {
@@ -624,7 +659,7 @@ async function resolvedWorkbookTarget(
     return (await readBoundedFile(filePath, maxXmlBytes)).toString("utf8");
   };
 
-  const [contentTypes, rootRels, workbook, workbookRels] = await Promise.all(
+  const [contentTypesXml, rootRelsXml, workbookXml, workbookRelsXml] = await Promise.all(
     [
       readXml("[Content_Types].xml"),
       readXml("_rels/.rels"),
@@ -633,68 +668,87 @@ async function resolvedWorkbookTarget(
     ],
   );
 
-  if (/wordprocessingml|macroEnabled/i.test(contentTypes)) {
+  const contentTypes = parseStrictXml(() =>
+    parseContentTypeOverrides(contentTypesXml),
+  );
+  const rootRelationships = parseStrictXml(() =>
+    parseRelationships(rootRelsXml),
+  );
+  const sheets = parseStrictXml(() => parseWorkbookSheets(workbookXml));
+  const workbookRelationships = parseStrictXml(() =>
+    parseRelationships(workbookRelsXml),
+  );
+  if (
+    hasDuplicates(rootRelationships.map((relationship) => relationship.id)) ||
+    hasDuplicates(
+      workbookRelationships.map((relationship) => relationship.id),
+    ) ||
+    hasDuplicates(sheets.map((sheet) => sheet.sheetId)) ||
+    hasDuplicates(sheets.map((sheet) => sheet.relationshipId)) ||
+    hasDuplicates(sheets.map((sheet) => sheet.name)) ||
+    hasDuplicates(contentTypes.map((override) => override.partName))
+  ) {
+    throw invalidStructureError("OOXML 包含重复 ID、sheetId 或 partName");
+  }
+
+  if (
+    contentTypes.some((override) =>
+      /wordprocessingml|macroEnabled/i.test(override.contentType),
+    )
+  ) {
     throw invalidStructureError("XLSX 内容类型包含 DOCX 或宏标志");
   }
-  const workbookContentType = xmlElements(contentTypes, "Override").find(
+  const workbookContentType = contentTypes.find(
     (override) =>
-      override.PartName?.replace(/^\//, "") === "xl/workbook.xml",
-  )?.ContentType;
+      override.partName.replace(/^\//, "") === "xl/workbook.xml",
+  )?.contentType;
   if (workbookContentType !== WORKBOOK_CONTENT_TYPE) {
     throw invalidStructureError("XLSX 内容类型无效");
   }
 
-  const officeDocument = xmlElements(rootRels, "Relationship").find(
-    (relationship) => relationship.Type?.endsWith("/officeDocument"),
+  const officeDocuments = rootRelationships.filter(
+    (relationship) =>
+      relationship.type === OFFICE_DOCUMENT_RELATIONSHIP_TYPE,
   );
   if (
-    !officeDocument ||
-    officeDocument.TargetMode === "External" ||
-    !officeDocument.Target ||
-    resolveRelationshipTarget("", officeDocument.Target) !==
+    officeDocuments.length !== 1 ||
+    officeDocuments[0].targetMode === "External" ||
+    !officeDocuments[0].target ||
+    resolveRelationshipTarget("", officeDocuments[0].target) !==
       "xl/workbook.xml"
   ) {
     throw invalidStructureError("根关系未指向 xl/workbook.xml");
   }
 
-  const firstSheet = xmlElements(workbook, "sheet")[0];
-  const relationshipId = firstSheet?.["r:id"];
-  if (
-    !firstSheet ||
-    firstSheet.name !== TARGET_SHEET_NAME ||
-    !relationshipId
-  ) {
+  const firstSheet = sheets[0];
+  if (firstSheet.name !== TARGET_SHEET_NAME) {
     throw invalidStructureError("第一张工作表名称或关系 ID 不符合固定模板");
   }
 
-  const worksheetRelationship = xmlElements(
-    workbookRels,
-    "Relationship",
-  ).find((relationship) => relationship.Id === relationshipId);
+  const worksheetRelationship = workbookRelationships.find(
+    (relationship) => relationship.id === firstSheet.relationshipId,
+  );
   if (
     !worksheetRelationship ||
-    worksheetRelationship.TargetMode === "External" ||
-    !worksheetRelationship.Type?.endsWith("/worksheet") ||
-    !worksheetRelationship.Target
+    worksheetRelationship.targetMode === "External" ||
+    worksheetRelationship.type !== WORKSHEET_RELATIONSHIP_TYPE ||
+    !worksheetRelationship.target
   ) {
     throw invalidStructureError("工作表关系无效");
   }
 
   const worksheetPath = resolveRelationshipTarget(
     "xl/workbook.xml",
-    worksheetRelationship.Target,
+    worksheetRelationship.target,
   );
   if (!worksheetPath || !files.has(worksheetPath)) {
     throw invalidStructureError("工作表关系 target 不存在或不安全");
   }
 
-  const worksheetContentType = xmlElements(
-    contentTypes,
-    "Override",
-  ).find(
+  const worksheetContentType = contentTypes.find(
     (override) =>
-      override.PartName?.replace(/^\//, "") === worksheetPath,
-  )?.ContentType;
+      override.partName.replace(/^\//, "") === worksheetPath,
+  )?.contentType;
   if (worksheetContentType !== WORKSHEET_CONTENT_TYPE) {
     throw invalidStructureError("目标工作表 content type 无效");
   }
@@ -717,7 +771,14 @@ async function writeSafeWorkbook(
     flags: "wx",
     mode: 0o600,
   });
-  const completed = pipeline(zip.outputStream as Readable, output);
+  const completed = pipeline(
+    zip.outputStream as Readable,
+    createByteLimitTransform(
+      limits.maxCompressedBytes,
+      workbookLimitError,
+    ),
+    output,
+  );
   try {
     const names = [
       ...SAFE_REPACK_ORDER.filter((name) => files.has(name)),
@@ -743,18 +804,13 @@ async function writeSafeWorkbook(
     throw invalidStructureError("无法创建安全 XLSX 读取文件");
   }
   await chmod(safeWorkbookPath, 0o400);
-
-  const safeSize = (await stat(safeWorkbookPath)).size;
-  if (safeSize > limits.maxCompressedBytes) {
-    throw workbookLimitError();
-  }
   return safeWorkbookPath;
 }
 
-export async function prepareAiqichaWorkbook(
+export async function openAiqichaWorkbook(
   input: AiqichaWorkbookInput,
   options: AiqichaWorkbookSecurityOptions = {},
-): Promise<PreparedAiqichaWorkbook> {
+): Promise<AiqichaWorkbookSession> {
   const limits = resolveAiqichaLimits(options.limits);
   assertXlsxMimeType(options.mimeType);
   const fileName = inputFileName(input, options);
@@ -777,7 +833,7 @@ export async function prepareAiqichaWorkbook(
   try {
     const source = inputReadable(input);
     try {
-      await copyBoundedStreamToTemp(
+      await copySourceBounded(
         source as Readable,
         workspace.inputPath,
         limits.maxCompressedBytes,
@@ -806,15 +862,19 @@ export async function prepareAiqichaWorkbook(
     );
 
     return {
-      workspacePath: workspace.workspacePath,
       safeWorkbookPath,
       targetWorksheetName: target.worksheetName,
       entryCount: extracted.entryCount,
       totalUncompressedBytes: extracted.totalUncompressedBytes,
       limits,
+      close: () => workspace.handle.close(),
     };
   } catch (error) {
-    await cleanupAiqichaWorkbook(workspace.workspacePath);
-    throw error;
+    await workspace.handle.close();
+    if (error instanceof AiqichaImportError) throw error;
+    throw new AiqichaImportError(
+      "INVALID_FILE_TYPE",
+      "无法安全准备 XLSX 工作簿",
+    );
   }
 }

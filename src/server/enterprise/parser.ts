@@ -1,4 +1,5 @@
 import { createReadStream, type ReadStream } from "node:fs";
+import { finished } from "node:stream/promises";
 import ExcelJS, { type Cell } from "exceljs";
 import {
   cleanEnterpriseText,
@@ -10,8 +11,7 @@ import {
 } from "@/lib/enterprise/normalize";
 import {
   AiqichaImportError,
-  cleanupAiqichaWorkbook,
-  prepareAiqichaWorkbook,
+  openAiqichaWorkbook,
   resolveAiqichaLimits,
   workbookLimitError,
   type AiqichaImportLimits,
@@ -28,13 +28,13 @@ import {
 
 export {
   AiqichaImportError,
-  copyBoundedStreamToTemp,
   DEFAULT_AIQICHA_LIMITS,
 } from "@/server/enterprise/import-security";
 export type {
   AiqichaImportErrorCode,
   AiqichaImportLimits,
   AiqichaWorkbookInput,
+  AiqichaWorkbookSession,
 } from "@/server/enterprise/import-security";
 
 const DEFAULT_BATCH_SIZE = 500;
@@ -635,13 +635,25 @@ function workbookReader(stream: ReadStream): ExcelJS.stream.xlsx.WorkbookReader 
   });
 }
 
+async function closeReaderBestEffort(
+  stream: ReadStream | undefined,
+): Promise<void> {
+  if (!stream) return;
+  try {
+    if (!stream.destroyed) stream.destroy();
+    await finished(stream, { cleanup: true });
+  } catch {
+    // Waiting for close is best-effort; the original parse error must win.
+  }
+}
+
 export async function* parseAiqichaWorkbookBatches(
   input: AiqichaWorkbookInput,
   options: AiqichaParseOptions = {},
 ): AsyncGenerator<AiqichaParseBatch> {
   const limits = resolveAiqichaLimits(options.limits);
   const batchSize = normalizedBatchSize(options.batchSize);
-  const prepared = await prepareAiqichaWorkbook(input, {
+  const session = await openAiqichaWorkbook(input, {
     ...options,
     limits,
   });
@@ -656,7 +668,7 @@ export async function* parseAiqichaWorkbookBatches(
   let readerStream: ReadStream | undefined;
 
   try {
-    readerStream = createReadStream(prepared.safeWorkbookPath);
+    readerStream = createReadStream(session.safeWorkbookPath);
     for await (const worksheet of workbookReader(readerStream)) {
       for await (const row of worksheet) {
         if (row.number > limits.maxRows) {
@@ -748,8 +760,8 @@ export async function* parseAiqichaWorkbookBatches(
       "工作簿损坏或不是有效的 .xlsx 文件",
     );
   } finally {
-    readerStream?.destroy();
-    await cleanupAiqichaWorkbook(prepared.workspacePath);
+    await closeReaderBestEffort(readerStream);
+    await session.close();
   }
 }
 
