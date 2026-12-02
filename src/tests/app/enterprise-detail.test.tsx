@@ -198,6 +198,76 @@ describe("企业档案详情", () => {
     expect(within(row).queryByText("contact@example.test")).not.toBeInTheDocument();
   });
 
+  it("A 揭示 pending 后转到 B，A 完成不抢 B 的焦点", async () => {
+    const pending = deferred<string>();
+    mocks.revealPhone.mockReturnValueOnce(pending.promise);
+    render(<EnterpriseDetail detail={DETAIL} />);
+    const phoneList = screen.getByRole("list", { name: "企业电话" });
+    const first = within(phoneList).getByRole("listitem", { name: /尾号 0000/ });
+    const second = within(phoneList).getByRole("listitem", { name: /尾号 1111/ });
+    const revealA = within(first).getByRole("button", {
+      name: "查看完整电话，尾号 0000",
+    });
+    const revealB = within(second).getByRole("button", {
+      name: "查看完整电话，尾号 1111",
+    });
+
+    revealA.focus();
+    fireEvent.click(revealA);
+    revealB.focus();
+    expect(document.activeElement).toBe(revealB);
+
+    await act(async () => pending.resolve("13800000000"));
+    expect(await within(first).findByText("13800000000")).toBeVisible();
+    expect(document.activeElement).toBe(revealB);
+  });
+
+  it("失败恢复只在本行仍持有焦点或被卸载到 body 时聚焦按钮", async () => {
+    const stays = deferred<string>();
+    mocks.revealPhone.mockReturnValueOnce(stays.promise);
+    const firstRender = render(<EnterpriseDetail detail={DETAIL} />);
+    const firstList = screen.getByRole("list", { name: "企业电话" });
+    const firstRow = within(firstList).getByRole("listitem", {
+      name: /尾号 0000/,
+    });
+    const firstReveal = within(firstRow).getByRole("button", {
+      name: "查看完整电话，尾号 0000",
+    });
+    firstReveal.focus();
+    fireEvent.click(firstReveal);
+    document.body.tabIndex = -1;
+    document.body.focus();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => stays.reject(new Error("failed")));
+    const restored = await within(firstRow).findByRole("button", {
+      name: "查看完整电话，尾号 0000",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(restored));
+    document.body.removeAttribute("tabindex");
+    firstRender.unmount();
+
+    const moves = deferred<string>();
+    mocks.revealPhone.mockReturnValueOnce(moves.promise);
+    render(<EnterpriseDetail detail={DETAIL} />);
+    const nextList = screen.getByRole("list", { name: "企业电话" });
+    const rowA = within(nextList).getByRole("listitem", { name: /尾号 0000/ });
+    const rowB = within(nextList).getByRole("listitem", { name: /尾号 1111/ });
+    const revealA = within(rowA).getByRole("button", {
+      name: "查看完整电话，尾号 0000",
+    });
+    const revealB = within(rowB).getByRole("button", {
+      name: "查看完整电话，尾号 1111",
+    });
+    revealA.focus();
+    fireEvent.click(revealA);
+    revealB.focus();
+    await act(async () => moves.reject(new Error("failed")));
+    await within(rowA).findByRole("button", {
+      name: "查看完整电话，尾号 0000",
+    });
+    expect(document.activeElement).toBe(revealB);
+  });
+
   it("邮箱揭示失败只显示该行错误，不暴露多余值", async () => {
     mocks.revealEmail.mockRejectedValueOnce(new Error("raw audit failure"));
     render(<EnterpriseDetail detail={DETAIL} />);

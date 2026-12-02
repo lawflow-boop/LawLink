@@ -351,16 +351,44 @@ function ContactAction({
   const revealRef = useRef<HTMLButtonElement>(null);
   const remaskRef = useRef<HTMLButtonElement>(null);
   const mode = state?.value ? "remask" : "reveal";
-  const previousMode = useRef(mode);
+  const isLoading = Boolean(state?.loading);
+  const previousState = useRef({ mode, loading: isLoading });
+  const focusMovedOutside = useRef(false);
 
   useEffect(() => {
-    if (previousMode.current === mode) return;
-    previousMode.current = mode;
+    if (!isLoading) return;
+    focusMovedOutside.current = false;
+    const trackFocus = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node) || target === document.body) return;
+      focusMovedOutside.current =
+        !containerRef.current?.contains(target);
+    };
+    document.addEventListener("focusin", trackFocus, true);
+    return () => document.removeEventListener("focusin", trackFocus, true);
+  }, [isLoading]);
+
+  useEffect(() => {
+    const previous = previousState.current;
+    const modeChanged = previous.mode !== mode;
+    const loadingSettled = previous.loading && !isLoading;
+    previousState.current = { mode, loading: isLoading };
+    if (!modeChanged && !loadingSettled) return;
+    if (focusMovedOutside.current) {
+      focusMovedOutside.current = false;
+      return;
+    }
+
+    const active = document.activeElement;
+    const activeWithin = active instanceof Node &&
+      containerRef.current?.contains(active);
+    if (active !== document.body && !activeWithin) return;
+
     const target = mode === "remask" ? remaskRef.current : revealRef.current;
     if (target && containerRef.current?.contains(target)) {
       target.focus();
     }
-  }, [mode]);
+  }, [isLoading, mode]);
 
   return (
     <div ref={containerRef} className="shrink-0">
