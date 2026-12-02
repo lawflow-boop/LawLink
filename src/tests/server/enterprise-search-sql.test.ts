@@ -9,6 +9,7 @@ import {
   boundEnterpriseSearchQuery,
   buildEnterpriseFuzzySearchQuery,
   escapeEnterpriseLikePattern,
+  MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH,
   searchEnterpriseArchives,
   type EnterpriseSearchDatabase,
 } from "@/server/enterprise/search";
@@ -29,6 +30,7 @@ const summary = {
 function createSearchDb() {
   const asyncMock = () =>
     vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => null);
+  const transactionRaw = asyncMock();
   const db = {
     enterpriseArchive: {
       findUnique: asyncMock(),
@@ -44,6 +46,12 @@ function createSearchDb() {
       findMany: asyncMock(),
     },
     $queryRaw: asyncMock(),
+    transactionRaw,
+    $transaction: vi.fn(
+      async (
+        callback: (tx: { $queryRaw: typeof transactionRaw }) => Promise<unknown>,
+      ) => callback({ $queryRaw: transactionRaw }),
+    ),
   };
 
   return {
@@ -74,7 +82,18 @@ describe("企业模糊检索 SQL", () => {
     expect(sql).toContain('"EnterpriseFormerName"');
     expect(sql).toContain('"normalizedLegalRepresentative" IS NOT NULL');
     expect(sql).toContain("ESCAPE '\\'");
+    expect(sql).toContain('"normalizedName" % ');
     expect(sql).toContain("LIMIT 50");
+    const candidateSql = sql.slice(
+      sql.indexOf('"currentCandidates"'),
+      sql.indexOf('"formerMatches"'),
+    );
+    expect(candidateSql).toContain('e."normalizedName" %');
+    expect(candidateSql).toContain(
+      'e."normalizedLegalRepresentative" %',
+    );
+    expect(candidateSql).toContain('f."normalizedName" %');
+    expect(candidateSql).not.toContain("similarity(");
     expect(query.values).toContain("上海_%公司'OR1=1--");
     expect(query.values).toContain("%上海\\_\\%公司'OR1=1--%");
     expect(query.values).toContain("存续");
@@ -183,6 +202,37 @@ describe("企业精确检索路径", () => {
     ]);
   });
 
+  it("OTHER 编号缺少 label 时在 HMAC 前明确拒绝", async () => {
+    const { db, mocks } = createSearchDb();
+
+    await expect(
+      searchEnterpriseArchives(
+        "CUSTOM-0001",
+        { identifierType: "OTHER" },
+        db,
+      ),
+    ).rejects.toThrow("自定义企业编号必须填写编号名称");
+    expect(mocks.enterpriseIdentifier.findMany).not.toHaveBeenCalled();
+  });
+
+  it("OTHER 编号 label 超过 40 个 Unicode 字符时明确拒绝", async () => {
+    const { db, mocks } = createSearchDb();
+
+    await expect(
+      searchEnterpriseArchives(
+        "CUSTOM-0001",
+        {
+          identifierType: "OTHER",
+          identifierLabel: "备".repeat(
+            MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH + 1,
+          ),
+        },
+        db,
+      ),
+    ).rejects.toThrow("企业编号名称不能超过 40 个字符");
+    expect(mocks.enterpriseIdentifier.findMany).not.toHaveBeenCalled();
+  });
+
   it("同一企业多个编号类型命中时只返回一次", async () => {
     const { db, mocks } = createSearchDb();
     mocks.enterpriseIdentifier.findMany.mockResolvedValue([
@@ -208,13 +258,18 @@ describe("企业精确检索路径", () => {
       searchEnterpriseArchives("138-0000-0000", {}, phoneDb.db),
     ).resolves.toEqual([{ ...summary, rank: 900 }]);
     const phoneCall = phoneDb.mocks.enterprisePhone.findMany.mock.calls[0]?.[0] as
-      | { where?: unknown }
+      | { orderBy?: unknown; where?: unknown }
       | undefined;
     expect(
       phoneCall?.where,
     ).toMatchObject({
       blindIndex: blindEnterpriseContact("PHONE", "13800000000"),
     });
+    expect(phoneCall?.orderBy).toEqual([
+      { enterprise: { updatedAt: "desc" } },
+      { enterprise: { id: "asc" } },
+      { id: "asc" },
+    ]);
 
     const emailDb = createSearchDb();
     emailDb.mocks.enterpriseEmail.findMany.mockResolvedValue([
@@ -224,13 +279,18 @@ describe("企业精确检索路径", () => {
       searchEnterpriseArchives(" ADMIN@EXAMPLE.COM ", {}, emailDb.db),
     ).resolves.toEqual([{ ...summary, rank: 900 }]);
     const emailCall = emailDb.mocks.enterpriseEmail.findMany.mock.calls[0]?.[0] as
-      | { where?: unknown }
+      | { orderBy?: unknown; where?: unknown }
       | undefined;
     expect(
       emailCall?.where,
     ).toMatchObject({
       blindIndex: blindEnterpriseContact("EMAIL", "admin@example.com"),
     });
+    expect(emailCall?.orderBy).toEqual([
+      { enterprise: { updatedAt: "desc" } },
+      { enterprise: { id: "asc" } },
+      { id: "asc" },
+    ]);
   });
 
   it("电话精确命中多个企业时最多返回 30 个", async () => {
@@ -255,8 +315,7 @@ describe("企业精确检索路径", () => {
 
   it("文本同时查询当前名称精确值和模糊候选，同企业去重", async () => {
     const { db, mocks } = createSearchDb();
-    mocks.enterpriseArchive.findMany.mockResolvedValue([summary]);
-    mocks.$queryRaw.mockResolvedValue([
+    const fuzzyRows = [
       {
         ...summary,
         score: 800,
@@ -267,7 +326,10 @@ describe("企业精确检索路径", () => {
         name: "上海示例网络有限公司",
         score: 600,
       },
-    ]);
+    ];
+    mocks.transactionRaw
+      .mockResolvedValueOnce([{ setConfig: "0.22" }])
+      .mockResolvedValueOnce(fuzzyRows);
 
     const results = await searchEnterpriseArchives(
       "上海示例科技有限公司",
@@ -281,22 +343,42 @@ describe("企业精确检索路径", () => {
       db,
     );
 
-    expect(mocks.enterpriseArchive.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          normalizedName: "上海示例科技有限公司",
-          deletedAt: null,
-          registrationStatus: "存续",
-          industry: "科技推广和应用服务业",
-          province: "上海市",
-        }),
-      }),
+    expect(mocks.enterpriseArchive.findMany).not.toHaveBeenCalled();
+    expect(mocks.$queryRaw).not.toHaveBeenCalled();
+    expect(mocks.$transaction).toHaveBeenCalledOnce();
+    const thresholdCall = mocks.transactionRaw.mock.calls[0]?.[0] as
+      | { strings?: string[]; values?: unknown[] }
+      | undefined;
+    expect(thresholdCall?.strings?.join("")).toContain("set_config");
+    expect(thresholdCall?.strings?.join("")).toContain(
+      "pg_trgm.similarity_threshold",
     );
-    expect(mocks.$queryRaw).toHaveBeenCalledOnce();
+    expect(thresholdCall?.values).toContain("0.22");
+    expect(thresholdCall?.strings?.join("").toLowerCase()).toContain(
+      "true",
+    );
+    const fuzzyCall = mocks.transactionRaw.mock.calls[1]?.[0] as
+      | { values?: unknown[] }
+      | undefined;
+    expect(fuzzyCall?.values).toContain("存续");
+    expect(fuzzyCall?.values).toContain("科技推广和应用服务业");
+    expect(fuzzyCall?.values).toContain("上海市");
     expect(results.map((item) => [item.id, item.rank])).toEqual([
       ["enterprise-1", 800],
       ["enterprise-2", 600],
     ]);
+  });
+
+  it("两个汉字的文本查询进入事务内模糊候选查询", async () => {
+    const { db, mocks } = createSearchDb();
+    mocks.transactionRaw
+      .mockResolvedValueOnce([{ setConfig: "0.22" }])
+      .mockResolvedValueOnce([{ ...summary, score: 300 }]);
+
+    const results = await searchEnterpriseArchives("上海", {}, db);
+
+    expect(mocks.$transaction).toHaveBeenCalledOnce();
+    expect(results).toEqual([{ ...summary, rank: 300 }]);
   });
 
   it("空白和短文本直接返回空结果且不访问数据库", async () => {

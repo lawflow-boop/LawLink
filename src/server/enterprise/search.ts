@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
+import { ActionError } from "@/lib/action-error";
 import { prisma } from "@/lib/prisma";
 import {
   blindEnterpriseContact,
@@ -6,6 +7,7 @@ import {
   blindEnterpriseUscc,
   normalizeEnterpriseEmail,
   normalizeEnterpriseIdentifierValue,
+  normalizeEnterpriseIdentifierLabel,
   normalizeEnterpriseUscc,
   type EnterpriseContactType,
   type EnterpriseIdentifierType,
@@ -65,13 +67,15 @@ export type EnterpriseSearchDatabase = Pick<
   | "enterprisePhone"
   | "enterpriseEmail"
   | "$queryRaw"
+  | "$transaction"
 >;
 
 export const ENTERPRISE_SEARCH_RESULT_LIMIT = 30;
 export const ENTERPRISE_FUZZY_CANDIDATE_LIMIT = 50;
 export const MAX_ENTERPRISE_SEARCH_QUERY_LENGTH = 200;
+export const MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH = 40;
+export const ENTERPRISE_NAME_SIMILARITY_THRESHOLD = 0.22;
 
-const NAME_SIMILARITY_THRESHOLD = 0.22;
 const LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD = 0.35;
 const STANDARD_IDENTIFIER_TYPES: readonly EnterpriseIdentifierType[] = [
   "TAXPAYER_ID",
@@ -214,6 +218,33 @@ function filterSql(filters: EnterpriseSearchFilters = {}): Prisma.Sql {
     : Prisma.empty;
 }
 
+function enterpriseCandidateBranch(
+  condition: Prisma.Sql,
+  filters: EnterpriseSearchFilters,
+): Prisma.Sql {
+  return Prisma.sql`
+    SELECT e."id" AS "enterpriseId"
+    FROM "EnterpriseArchive" e
+    WHERE e."deletedAt" IS NULL
+      ${filterSql(filters)}
+      AND (${condition})
+  `;
+}
+
+function formerCandidateBranch(
+  condition: Prisma.Sql,
+  filters: EnterpriseSearchFilters,
+): Prisma.Sql {
+  return Prisma.sql`
+    SELECT f."enterpriseId", f."normalizedName"
+    FROM "EnterpriseFormerName" f
+    JOIN "EnterpriseArchive" e ON e."id" = f."enterpriseId"
+    WHERE e."deletedAt" IS NULL
+      ${filterSql(filters)}
+      AND (${condition})
+  `;
+}
+
 export function buildEnterpriseFuzzySearchQuery(
   input: string,
   filters: EnterpriseSearchFilters = {},
@@ -226,25 +257,81 @@ export function buildEnterpriseFuzzySearchQuery(
   const escaped = escapeEnterpriseLikePattern(normalized);
   const prefixPattern = `${escaped}%`;
   const containsPattern = `%${escaped}%`;
+  const currentExact = Prisma.sql`e."normalizedName" = ${normalized}`;
+  const currentPrefix = Prisma.sql`
+    e."normalizedName" ILIKE ${prefixPattern} ESCAPE '\\'
+  `;
+  const currentContains = Prisma.sql`
+    e."normalizedName" ILIKE ${containsPattern} ESCAPE '\\'
+  `;
+  const currentTrigram = Prisma.sql`
+    e."normalizedName" % ${normalized}
+  `;
+  const legalRepresentativeTrigram = Prisma.sql`
+    e."normalizedLegalRepresentative" IS NOT NULL
+    AND e."normalizedLegalRepresentative" % ${normalized}
+  `;
+  const formerExact = Prisma.sql`
+    f."normalizedName" = ${normalized}
+  `;
+  const formerPrefix = Prisma.sql`
+    f."normalizedName" ILIKE ${prefixPattern} ESCAPE '\\'
+  `;
+  const formerContains = Prisma.sql`
+    f."normalizedName" ILIKE ${containsPattern} ESCAPE '\\'
+  `;
+  const formerTrigram = Prisma.sql`
+    f."normalizedName" % ${normalized}
+  `;
+
+  const currentCandidates = Prisma.join(
+    [
+      enterpriseCandidateBranch(currentExact, filters),
+      enterpriseCandidateBranch(currentPrefix, filters),
+      enterpriseCandidateBranch(currentContains, filters),
+      enterpriseCandidateBranch(currentTrigram, filters),
+      enterpriseCandidateBranch(legalRepresentativeTrigram, filters),
+    ],
+    " UNION ",
+  );
+  const formerCandidates = Prisma.join(
+    [
+      formerCandidateBranch(formerExact, filters),
+      formerCandidateBranch(formerPrefix, filters),
+      formerCandidateBranch(formerContains, filters),
+      formerCandidateBranch(formerTrigram, filters),
+    ],
+    " UNION ",
+  );
 
   return Prisma.sql`
-    WITH "formerMatches" AS (
+    WITH "currentCandidates" AS MATERIALIZED (
+      ${currentCandidates}
+    ),
+    "formerCandidates" AS MATERIALIZED (
+      ${formerCandidates}
+    ),
+    "formerMatches" AS MATERIALIZED (
       SELECT
         f."enterpriseId",
         BOOL_OR(f."normalizedName" = ${normalized}) AS "exactMatch",
         BOOL_OR(
           f."normalizedName" ILIKE ${prefixPattern} ESCAPE '\\'
         ) AS "prefixMatch",
+        BOOL_OR(
+          f."normalizedName" ILIKE ${containsPattern} ESCAPE '\\'
+        ) AS "containsMatch",
+        BOOL_OR(f."normalizedName" % ${normalized}) AS "trigramMatch",
         MAX(
           similarity(f."normalizedName", ${normalized})
         )::double precision AS "bestSimilarity"
-      FROM "EnterpriseFormerName" f
-      WHERE
-        f."normalizedName" = ${normalized}
-        OR f."normalizedName" ILIKE ${prefixPattern} ESCAPE '\\'
-        OR similarity(f."normalizedName", ${normalized}) >=
-          ${NAME_SIMILARITY_THRESHOLD}
+      FROM "formerCandidates" f
       GROUP BY f."enterpriseId"
+    ),
+    "candidateIds" AS MATERIALIZED (
+      SELECT c."enterpriseId" FROM "currentCandidates" c
+      UNION
+      SELECT f."enterpriseId" FROM "formerCandidates" f
     ),
     "matches" AS (
       SELECT
@@ -266,6 +353,8 @@ export function buildEnterpriseFuzzySearchQuery(
           AS "currentSimilarity",
         COALESCE(f."exactMatch", FALSE) AS "formerExact",
         COALESCE(f."prefixMatch", FALSE) AS "formerPrefix",
+        COALESCE(f."containsMatch", FALSE) AS "formerContains",
+        COALESCE(f."trigramMatch", FALSE) AS "formerTrigram",
         COALESCE(f."bestSimilarity", 0)::double precision
           AS "formerSimilarity",
         CASE
@@ -276,6 +365,7 @@ export function buildEnterpriseFuzzySearchQuery(
           )::double precision
         END AS "legalRepresentativeSimilarity"
       FROM "EnterpriseArchive" e
+      JOIN "candidateIds" c ON c."enterpriseId" = e."id"
       LEFT JOIN "formerMatches" f ON f."enterpriseId" = e."id"
       WHERE
         e."deletedAt" IS NULL
@@ -286,10 +376,9 @@ export function buildEnterpriseFuzzySearchQuery(
           OR e."normalizedName" ILIKE ${prefixPattern} ESCAPE '\\'
           OR COALESCE(f."prefixMatch", FALSE)
           OR e."normalizedName" ILIKE ${containsPattern} ESCAPE '\\'
-          OR similarity(e."normalizedName", ${normalized}) >=
-            ${NAME_SIMILARITY_THRESHOLD}
-          OR COALESCE(f."bestSimilarity", 0) >=
-            ${NAME_SIMILARITY_THRESHOLD}
+          OR COALESCE(f."containsMatch", FALSE)
+          OR e."normalizedName" % ${normalized}
+          OR COALESCE(f."trigramMatch", FALSE)
           OR (
             e."normalizedLegalRepresentative" IS NOT NULL
             AND similarity(
@@ -395,16 +484,38 @@ function identifierTypes(
     : [...STANDARD_IDENTIFIER_TYPES];
 }
 
+function identifierLabelForTypes(
+  types: readonly EnterpriseIdentifierType[],
+  options: EnterpriseSearchOptions,
+): string | null {
+  if (!types.includes("OTHER")) return null;
+
+  const label = normalizeEnterpriseIdentifierLabel(
+    options.identifierLabel,
+  );
+  if (!label) {
+    throw new ActionError("自定义企业编号必须填写编号名称");
+  }
+  if ([...label].length > MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH) {
+    throw new ActionError(
+      `企业编号名称不能超过 ${MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH} 个字符`,
+    );
+  }
+  return label;
+}
+
 async function searchIdentifiers(
   db: EnterpriseSearchDatabase,
   normalized: string,
   options: EnterpriseSearchOptions,
 ): Promise<EnterpriseSearchResult[]> {
-  const blindIndexes = identifierTypes(options).map((type) =>
+  const types = identifierTypes(options);
+  const label = identifierLabelForTypes(types, options);
+  const blindIndexes = types.map((type) =>
     blindEnterpriseIdentifier(
       type,
       normalized,
-      type === "OTHER" ? options.identifierLabel : null,
+      type === "OTHER" ? label : null,
     ),
   );
   const rows = await db.enterpriseIdentifier.findMany({
@@ -441,18 +552,23 @@ async function searchContacts(
   const select = {
     enterprise: { select: enterpriseSummarySelect },
   };
+  const orderBy = [
+    { enterprise: { updatedAt: "desc" as const } },
+    { enterprise: { id: "asc" as const } },
+    { id: "asc" as const },
+  ];
   const rows: EnterpriseSummaryRow[] =
     type === "PHONE"
       ? await db.enterprisePhone.findMany({
           where,
           select,
-          orderBy: { createdAt: "desc" },
+          orderBy,
           take: ENTERPRISE_FUZZY_CANDIDATE_LIMIT,
         })
       : await db.enterpriseEmail.findMany({
           where,
           select,
-          orderBy: { createdAt: "desc" },
+          orderBy,
           take: ENTERPRISE_FUZZY_CANDIDATE_LIMIT,
         });
 
@@ -469,21 +585,19 @@ async function searchText(
   normalized: string,
   filters: EnterpriseSearchFilters,
 ): Promise<EnterpriseSearchResult[]> {
-  const exactEnterprises = await db.enterpriseArchive.findMany({
-    where: {
-      ...enterpriseFilterWhere(filters),
-      normalizedName: normalized,
-    },
-    select: enterpriseSummarySelect,
-    orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
-    take: ENTERPRISE_FUZZY_CANDIDATE_LIMIT,
+  const query = buildEnterpriseFuzzySearchQuery(normalized, filters);
+  const fuzzyRows = await db.$transaction(async (tx) => {
+    await tx.$queryRaw(Prisma.sql`
+      SELECT set_config(
+        'pg_trgm.similarity_threshold',
+        ${String(ENTERPRISE_NAME_SIMILARITY_THRESHOLD)},
+        true
+      )
+    `);
+    return tx.$queryRaw<FuzzySearchRow[]>(query);
   });
-  const fuzzyRows = await db.$queryRaw<FuzzySearchRow[]>(
-    buildEnterpriseFuzzySearchQuery(normalized, filters),
-  );
 
   return mergeEnterpriseSearchResults([
-    ...summaryResults(exactEnterprises, 800),
     ...fuzzyRows.map((row) => ({
       id: row.id,
       name: row.name,
@@ -557,7 +671,8 @@ export async function searchEnterpriseArchives(
 ): Promise<EnterpriseSearchResult[]> {
   try {
     return await executeEnterpriseSearch(input, options, db);
-  } catch {
+  } catch (error) {
+    if (error instanceof ActionError) throw error;
     throw new Error(SEARCH_FAILED_MESSAGE);
   }
 }

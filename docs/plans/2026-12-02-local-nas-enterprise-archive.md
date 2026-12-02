@@ -1306,6 +1306,7 @@ git commit -m "feat: add staged enterprise import"
 - Create: `src/server/enterprise/search.ts`
 - Create: `src/tests/server/enterprise-search.test.ts`
 - Create: `src/tests/server/enterprise-search-sql.test.ts`
+- Create: `src/tests/integration/enterprise-search.postgres.test.ts`
 
 **Step 1: Write failing ranking tests**
 
@@ -1396,37 +1397,57 @@ prisma.enterprisePhone.findMany({
 
 **Step 4: Implement fuzzy fallback**
 
-Use one bounded Prisma raw query with trigram similarity:
+Use one bounded Prisma raw query with an indexable candidate stage. Candidate
+conditions may only use equality, escaped `ILIKE`, or the pg_trgm `%` operator;
+`similarity()` is calculated after the candidate set is formed and is used only
+for scoring. Run the query in a transaction and set
+`pg_trgm.similarity_threshold` with transaction-local `set_config`, never at
+session/global scope.
 
 ```ts
-const rows = await prisma.$queryRaw<
-  Array<{
-    id: string;
-    name: string;
-    score: number;
-  }>
->(Prisma.sql`
-  SELECT
-    e."id",
-    e."name",
-    GREATEST(
-      similarity(e."normalizedName", ${query}),
-      COALESCE(MAX(similarity(f."normalizedName", ${query})), 0)
-    ) AS "score"
-  FROM "EnterpriseArchive" e
-  LEFT JOIN "EnterpriseFormerName" f ON f."enterpriseId" = e."id"
-  WHERE e."deletedAt" IS NULL
-    AND (
-      e."normalizedName" ILIKE ${`%${query}%`}
-      OR f."normalizedName" ILIKE ${`%${query}%`}
-      OR similarity(e."normalizedName", ${query}) >= 0.22
-      OR similarity(e."normalizedLegalRepresentative", ${query}) >= 0.35
+await prisma.$transaction(async (tx) => {
+  await tx.$queryRaw(Prisma.sql`
+    SELECT set_config('pg_trgm.similarity_threshold', '0.22', true)
+  `);
+  return tx.$queryRaw(Prisma.sql`
+    WITH "formerCandidates" AS (
+      SELECT f."enterpriseId", f."normalizedName"
+      FROM "EnterpriseFormerName" f
+      WHERE f."normalizedName" = ${query}
+         OR f."normalizedName" ILIKE ${prefixPattern} ESCAPE '\'
+         OR f."normalizedName" ILIKE ${containsPattern} ESCAPE '\'
+         OR f."normalizedName" % ${query}
+    ),
+    "scored" AS (
+      -- similarity() only runs after candidateIds restricts the rows.
+      SELECT e.*, similarity(e."normalizedName", ${query}) AS "nameScore"
+      FROM "EnterpriseArchive" e
+      WHERE e."id" IN (/* candidateIds */)
     )
-  GROUP BY e."id", e."name", e."normalizedName"
-  ORDER BY "score" DESC, e."updatedAt" DESC
-  LIMIT 50
-`);
+    SELECT * FROM "scored"
+    ORDER BY "nameScore" DESC, "updatedAt" DESC, "id" ASC
+    LIMIT 50
+  `);
+});
 ```
+
+Former-name candidates must include middle substrings
+(`ILIKE '%query%'`), not only exact/prefix/similarity matches. Fuzzy filters
+(status/industry/province/city/district) apply inside the raw candidate query.
+PostgreSQL integration tests seed enough synthetic rows and run `EXPLAIN` with
+`enable_seqscan = off`; assert the plan uses a trigram index or contains no
+`Seq Scan` on the enterprise search tables.
+
+Phone/email exact candidates use a deterministic order:
+
+1. `enterprise.updatedAt DESC`
+2. `enterprise.id ASC`
+3. contact record `id ASC`
+
+`OTHER` identifiers require a normalized non-empty label before any HMAC call
+and reject labels longer than 40 Unicode characters with a specific
+`ActionError`. This validation error must not be collapsed into the generic
+search-failure error.
 
 Ranking:
 
@@ -1445,7 +1466,8 @@ Return the top 30 unique enterprises after merging.
 
 ```powershell
 npm run test:run -- src/tests/server/enterprise-search.test.ts src/tests/server/enterprise-search-sql.test.ts
-git add src/server/enterprise/search.ts src/tests/server/enterprise-search.test.ts src/tests/server/enterprise-search-sql.test.ts
+npm run test:run -- src/tests/integration/enterprise-search.postgres.test.ts
+git add src/server/enterprise/search.ts src/tests/server/enterprise-search.test.ts src/tests/server/enterprise-search-sql.test.ts src/tests/integration/enterprise-search.postgres.test.ts docs/plans/2026-12-02-local-nas-enterprise-archive.md
 git commit -m "feat: search enterprise archives across identifiers"
 ```
 
