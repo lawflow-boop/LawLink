@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   mkdtemp,
   mkdir,
@@ -141,6 +141,93 @@ describe("企业导入入口契约", () => {
     await expect(stat(stored)).rejects.toMatchObject({ code: "ENOENT" });
     const workRoot = path.join(root, "enterprise-aiqicha", ".work");
     await expect(readdir(workRoot)).resolves.toEqual([]);
+  });
+
+  it("worker 首次检查后出现 janitor claim 时以 LEASE_LOST 退出", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-enterprise-import-claim-race-"),
+    );
+    tempDirectories.push(root);
+    let claimedWorkPath = "";
+    const db = {
+      enterpriseImportBatch: {
+        findUnique: async () => null,
+        count: async () => 0,
+      },
+    } as unknown as PrismaClient;
+
+    await expect(
+      previewEnterpriseImport({
+        bytes: Buffer.from("not-valid-xlsx"),
+        fileName: "synthetic.xlsx",
+        mimeType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        importedById: "actor-1",
+        importRoot: root,
+        tempDirectory: root,
+        db,
+        workLeaseHooks: {
+          afterFirstCheck: async ({ workspaceId }) => {
+            claimedWorkPath = path.join(
+              root,
+              "enterprise-aiqicha",
+              ".work",
+              workspaceId,
+            );
+            await writeFile(
+              path.join(
+                claimedWorkPath,
+                `claim-${randomUUID()}.json`,
+              ),
+              "{}",
+              { mode: 0o600 },
+            );
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "LEASE_LOST" });
+    await expect(stat(claimedWorkPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("worker 写入新 lease 前目录被接管删除时以 LEASE_LOST 退出", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-enterprise-import-lease-enoent-"),
+    );
+    tempDirectories.push(root);
+    const db = {
+      enterpriseImportBatch: {
+        findUnique: async () => null,
+        count: async () => 0,
+      },
+    } as unknown as PrismaClient;
+
+    await expect(
+      previewEnterpriseImport({
+        bytes: Buffer.from("not-valid-xlsx"),
+        fileName: "synthetic.xlsx",
+        mimeType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        importedById: "actor-1",
+        importRoot: root,
+        tempDirectory: root,
+        db,
+        workLeaseHooks: {
+          afterFirstCheck: async ({ workspaceId }) => {
+            await rm(
+              path.join(
+                root,
+                "enterprise-aiqicha",
+                ".work",
+                workspaceId,
+              ),
+              { recursive: true, force: true },
+            );
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "LEASE_LOST" });
   });
 });
 

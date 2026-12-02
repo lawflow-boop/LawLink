@@ -31,5 +31,12 @@ describe("企业导入源文件备份与恢复契约", () => {
     expect(restore).toContain("sha256sum -c SHA256SUMS");
     expect(restore).toContain("BACKUP_RESTORE_DRY_RUN");
     expect(restore).toContain("DRY_RUN_READY");
+    expect(restore).toContain("pg_restore --list");
+    expect(restore).toContain("trap cleanup_current_staging EXIT");
+    expect(restore).toContain("trap 'exit 130' INT");
+    expect(restore).toContain("chmod 700 \"$STAGING_DIR\"");
+    expect(restore).toContain(
+      'BACKUP_RESTORE_STAGING_MAX_AGE_MINUTES:-360',
+    );
   });
 });

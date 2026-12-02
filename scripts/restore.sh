@@ -22,6 +22,52 @@ STORAGE_DIR="${APP_STORAGE_DIR:-./storage}"
 IMPORT_DIR="${APP_IMPORT_DIR:-./imports}"
 MANIFEST_FILE="${BACKUP_PATH}/manifest.json"
 CHECKSUM_FILE="${BACKUP_PATH}/SHA256SUMS"
+STAGING_BASE="${TMPDIR:-/tmp}"
+STAGING_MAX_AGE_MINUTES="${BACKUP_RESTORE_STAGING_MAX_AGE_MINUTES:-360}"
+STAGING_DIR=""
+
+if ! [[ "$STAGING_MAX_AGE_MINUTES" =~ ^[1-9][0-9]*$ ]]; then
+  echo "错误: BACKUP_RESTORE_STAGING_MAX_AGE_MINUTES 必须是正整数" >&2
+  exit 1
+fi
+
+cleanup_current_staging() {
+  local status=$?
+  if [ -n "$STAGING_DIR" ] && [ -e "$STAGING_DIR" ]; then
+    if ! rm -rf "$STAGING_DIR"; then
+      echo "警告: 临时恢复 staging 清理失败" >&2
+    fi
+  fi
+  exit "$status"
+}
+
+cleanup_expired_staging() {
+  shopt -s nullglob
+  local dir=""
+  for dir in "$STAGING_BASE"/lawlink-restore.*; do
+    [ -d "$dir" ] || continue
+    if [ ! -O "$dir" ]; then
+      echo "错误: 发现非当前用户所有的恢复 staging，拒绝继续" >&2
+      return 1
+    fi
+    if [ -n "$(find "$dir" -maxdepth 0 -mmin +"$STAGING_MAX_AGE_MINUTES" -print -quit)" ]; then
+      if ! rm -rf "$dir"; then
+        echo "错误: 过期恢复 staging 清理失败，拒绝继续" >&2
+        return 1
+      fi
+    fi
+  done
+  return 0
+}
+
+trap cleanup_current_staging EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+if ! cleanup_expired_staging; then
+  exit 1
+fi
 
 if [ -z "$DB_URL" ]; then
   echo "错误: DATABASE_URL 未设置" >&2
@@ -87,8 +133,8 @@ if [ -z "${BACKUP_PASSPHRASE:-}" ]; then
   done
 fi
 
-STAGING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/lawlink-restore.XXXXXX")
-trap 'rm -rf "$STAGING_DIR"' EXIT
+STAGING_DIR=$(mktemp -d "${STAGING_BASE}/lawlink-restore.XXXXXX")
+chmod 700 "$STAGING_DIR"
 
 stage_artifact() {
   local name="$1"
@@ -125,6 +171,7 @@ fi
 if [ -f "${STAGING_DIR}/imports.tar.gz" ]; then
   tar tzf "${STAGING_DIR}/imports.tar.gz" >/dev/null
 fi
+pg_restore --list "${STAGING_DIR}/database.dump" >/dev/null
 
 if [ "${BACKUP_RESTORE_DRY_RUN:-}" = "1" ]; then
   echo "DRY_RUN_READY"

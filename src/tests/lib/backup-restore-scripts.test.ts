@@ -8,6 +8,7 @@ import {
   readdir,
   readFile,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -115,15 +116,32 @@ printf 'synthetic-pg-dump' > "$out"
       await writeFile(
         pgRestore,
         `#!/bin/sh
+if [ "$1" = "--list" ]; then
+  if [ "\${MOCK_PG_RESTORE_LIST_FAIL:-}" = "1" ]; then
+    exit 1
+  fi
+  exit 0
+fi
 printf called > "${pgRestoreMarker}"
 exit 99
 `,
         { mode: 0o755 },
       );
       await chmod(pgRestore, 0o755);
+      const stagingBase = path.join(project, "restore-tmp");
+      await mkdir(stagingBase, { recursive: true, mode: 0o700 });
+      const staleStaging = path.join(
+        stagingBase,
+        "lawlink-restore.stale",
+      );
+      await mkdir(staleStaging, { recursive: true, mode: 0o700 });
+      const old = new Date("2026-01-01T00:00:00.000Z");
+      await utimes(staleStaging, old, old);
+
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         PATH: `${mockBin}:${process.env.PATH ?? ""}`,
+        TMPDIR: stagingBase,
         DATABASE_URL:
           "postgresql://lawlink:secret@localhost:5432/lawlink?schema=public",
         APP_STORAGE_DIR: storageDir,
@@ -182,6 +200,9 @@ exit 99
       );
       expect(dryRun).toContain("DRY_RUN_READY");
       expect(dryRun).not.toContain("恢复完成");
+      await expect(readFile(staleStaging)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       await expect(readFile(pgRestoreMarker)).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -204,6 +225,26 @@ exit 99
       );
       expect(missingPassphraseOutput).not.toContain("恢复完成");
 
+      const listFailureOutput = runExpectFailure(() =>
+        execFileSync(
+          "bash",
+          [path.join(process.cwd(), "scripts/restore.sh"), backupPath],
+          {
+            cwd: project,
+            env: {
+              ...env,
+              BACKUP_RESTORE_DRY_RUN: "1",
+              MOCK_PG_RESTORE_LIST_FAIL: "1",
+            },
+            stdio: "pipe",
+          },
+        ),
+      );
+      expect(listFailureOutput).not.toContain("恢复完成");
+      await expect(readFile(pgRestoreMarker)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+
       await writeFile(
         path.join(backupPath, "storage.tar.gz.enc"),
         "corrupted",
@@ -220,6 +261,7 @@ exit 99
         ),
       );
       expect(checksumFailureOutput).not.toContain("恢复完成");
+      await expect(readdir(stagingBase)).resolves.toEqual([]);
     }, 30_000);
   },
 );

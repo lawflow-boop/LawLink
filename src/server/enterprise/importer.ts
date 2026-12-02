@@ -90,6 +90,9 @@ type ImportRootOptions = {
   logger?: {
     warn(message: string): void;
   };
+  workLeaseHooks?: {
+    afterFirstCheck?: (input: { workspaceId: string }) => Promise<void>;
+  };
 };
 
 export type EnterpriseImportPreviewInput = ImportRootOptions & {
@@ -322,6 +325,7 @@ type PrivateWorkDirectory = {
   id: string;
   createdAt: Date;
   logger: { warn(message: string): void };
+  leaseHooks?: ImportRootOptions["workLeaseHooks"];
 };
 
 type SnapshotFile = {
@@ -383,18 +387,25 @@ async function assertWorkNotClaimed(
 ): Promise<void> {
   const entries = await readdir(work.path).catch(
     (error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return [];
+      if (error.code === "ENOENT") {
+        throw new ImportLeaseLostError(
+          "LEASE_LOST：企业导入私有快照目录已不存在",
+        );
+      }
       throw error;
     },
   );
   if (entries.some((entry) => WORK_CLAIM_FILE.test(entry))) {
-    throw new ActionError("企业导入私有快照已被清理接管，请重试");
+    throw new ImportLeaseLostError(
+      "LEASE_LOST：企业导入私有快照已被清理接管",
+    );
   }
 }
 
 async function createPrivateWorkDirectory(
   importRoot: string,
   logger: { warn(message: string): void },
+  leaseHooks?: ImportRootOptions["workLeaseHooks"],
 ): Promise<PrivateWorkDirectory> {
   const root = resolveImportRoot(importRoot);
   await ensureImportRoot(root);
@@ -433,6 +444,7 @@ async function createPrivateWorkDirectory(
       id,
       createdAt,
       logger,
+      leaseHooks,
     };
   } catch (error) {
     try {
@@ -454,21 +466,48 @@ async function refreshPrivateWorkLease(
   now = new Date(),
 ): Promise<void> {
   await assertWorkNotClaimed(work);
+  await work.leaseHooks?.afterFirstCheck?.({ workspaceId: work.id });
   const leaseId = `lease-${now.getTime()}-${randomUUID()}`;
-  const leaseFile = await writeWorkLeaseFile(
-    work.path,
-    {
-      workspaceId: work.id,
-      leaseId,
-      state: "ACTIVE",
-      pid: process.pid,
-      createdAt: work.createdAt.toISOString(),
-      issuedAt: now.toISOString(),
-      leaseUntil: new Date(
-        now.getTime() + WORK_LEASE_DURATION_MS,
-      ).toISOString(),
-    },
-  );
+  let leaseFile: string;
+  try {
+    leaseFile = await writeWorkLeaseFile(
+      work.path,
+      {
+        workspaceId: work.id,
+        leaseId,
+        state: "ACTIVE",
+        pid: process.pid,
+        createdAt: work.createdAt.toISOString(),
+        issuedAt: now.toISOString(),
+        leaseUntil: new Date(
+          now.getTime() + WORK_LEASE_DURATION_MS,
+        ).toISOString(),
+      },
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new ImportLeaseLostError(
+        "LEASE_LOST：企业导入私有快照目录已不存在",
+      );
+    }
+    throw error;
+  }
+  try {
+    await assertWorkNotClaimed(work);
+  } catch (error) {
+    await unlink(path.join(work.path, leaseFile)).catch((cleanupError) => {
+      reportFsFailure(
+        work.logger,
+        "enterprise_import_work_lease_rollback_failed",
+        work.id,
+        cleanupError,
+      );
+    });
+    if (error instanceof ImportLeaseLostError) throw error;
+    throw new ImportLeaseLostError(
+      "LEASE_LOST：企业导入私有快照 lease 复核失败",
+    );
+  }
   let entries: string[] = [];
   try {
     entries = await readdir(work.path);
@@ -512,8 +551,13 @@ async function withPrivateWorkDirectory<T>(
   importRoot: string,
   run: (work: PrivateWorkDirectory) => Promise<T>,
   logger: { warn(message: string): void } = console,
+  leaseHooks?: ImportRootOptions["workLeaseHooks"],
 ): Promise<T> {
-  const work = await createPrivateWorkDirectory(importRoot, logger);
+  const work = await createPrivateWorkDirectory(
+    importRoot,
+    logger,
+    leaseHooks,
+  );
   let operationError: unknown;
   try {
     return await run(work);
@@ -1321,7 +1365,7 @@ export async function previewEnterpriseImport(
       TRANSACTION_OPTIONS,
     );
     return batchSummary(published.batch, published.reused);
-  }, input.logger);
+  }, input.logger, input.workLeaseHooks);
 }
 
 type ClaimedBatch = {
@@ -1787,7 +1831,9 @@ async function writeParsedRow(
   };
 }
 
-class ImportLeaseLostError extends ActionError {}
+class ImportLeaseLostError extends ActionError {
+  readonly code = "LEASE_LOST";
+}
 class ImportRowHashMismatchError extends ActionError {}
 class ImportRowResultIncompleteError extends ActionError {}
 
@@ -2202,7 +2248,7 @@ export async function applyEnterpriseImport(
       where: { id: input.batchId },
     });
     return batchSummary(finalBatch, false);
-  }, input.logger);
+  }, input.logger, input.workLeaseHooks);
 }
 
 export type EnterpriseImportJanitorOptions = {
