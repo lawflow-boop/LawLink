@@ -13,8 +13,10 @@ import {
   enterpriseContactLast4,
   enterpriseIdentifierLast4,
   enterpriseUsccLast4,
+  MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH,
   normalizeEnterpriseEmail,
   normalizeEnterpriseIdentifierLabel,
+  requireEnterpriseIdentifierLabel,
   sealEnterpriseContact,
   sealEnterpriseIdentifier,
 } from "@/lib/enterprise/contact-crypto";
@@ -117,7 +119,40 @@ describe("企业联系方式加密", () => {
     );
     expect(() =>
       blindEnterpriseIdentifier("OTHER", "91440300MA5T000001", "   "),
-    ).toThrow("label");
+    ).toThrow("自定义企业编号必须填写编号名称");
+  });
+
+  it("共享校验规范化 OTHER label 并限制 40 个 Unicode 字符", () => {
+    expect(
+      requireEnterpriseIdentifierLabel("  Ｃｕｓｔｏｍ　Ａ  "),
+    ).toBe("CUSTOM A");
+    expect([
+      ...requireEnterpriseIdentifierLabel(
+        "😀".repeat(MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH),
+      ),
+    ]).toHaveLength(MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH);
+    expect(() => requireEnterpriseIdentifierLabel("   ")).toThrow(
+      "自定义企业编号必须填写编号名称",
+    );
+    expect(() =>
+      requireEnterpriseIdentifierLabel(
+        "😀".repeat(MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH + 1),
+      ),
+    ).toThrow("企业编号名称不能超过 40 个字符");
+  });
+
+  it("OTHER 写入 helper 在加密和 HMAC 前拒绝超长 label", () => {
+    const identifier = "91440300MA5T000001";
+    const label = "😀".repeat(
+      MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH + 1,
+    );
+
+    expect(() =>
+      sealEnterpriseIdentifier("OTHER", identifier, label),
+    ).toThrow("企业编号名称不能超过 40 个字符");
+    expect(() =>
+      blindEnterpriseIdentifier("OTHER", identifier, label),
+    ).toThrow("企业编号名称不能超过 40 个字符");
   });
 
   it("损坏密文以通用错误拒绝，不回退为明文", () => {

@@ -1307,6 +1307,8 @@ git commit -m "feat: add staged enterprise import"
 - Create: `src/tests/server/enterprise-search.test.ts`
 - Create: `src/tests/server/enterprise-search-sql.test.ts`
 - Create: `src/tests/integration/enterprise-search.postgres.test.ts`
+- Modify: `src/lib/enterprise/contact-crypto.ts`
+- Modify: `src/tests/lib/enterprise-contact-crypto.test.ts`
 
 **Step 1: Write failing ranking tests**
 
@@ -1397,46 +1399,59 @@ prisma.enterprisePhone.findMany({
 
 **Step 4: Implement fuzzy fallback**
 
-Use one bounded Prisma raw query with an indexable candidate stage. Candidate
-conditions may only use equality, escaped `ILIKE`, or the pg_trgm `%` operator;
-`similarity()` is calculated after the candidate set is formed and is used only
-for scoring. Run the query in a transaction and set
-`pg_trgm.similarity_threshold` with transaction-local `set_config`, never at
-session/global scope.
+Use bounded, deterministic candidate branches. Candidate conditions may only
+use equality, escaped `ILIKE`, or the pg_trgm `%` operator. Every exact,
+prefix, contains, trigram and legal-representative branch has its own `LIMIT
+50` and deterministic `ORDER BY`; the outer query only deduplicates and ranks
+the resulting bounded candidate set. Exact and prefix matches therefore have
+their own slots and cannot be displaced by lower-confidence fuzzy rows. The
+final result is still the documented Top 30.
 
 ```ts
 await prisma.$transaction(async (tx) => {
+  // >= 3 字符时才运行名称 trigram 分支。
   await tx.$queryRaw(Prisma.sql`
     SELECT set_config('pg_trgm.similarity_threshold', '0.22', true)
   `);
-  return tx.$queryRaw(Prisma.sql`
-    WITH "formerCandidates" AS (
-      SELECT f."enterpriseId", f."normalizedName"
-      FROM "EnterpriseFormerName" f
-      WHERE f."normalizedName" = ${query}
-         OR f."normalizedName" ILIKE ${prefixPattern} ESCAPE '\'
-         OR f."normalizedName" ILIKE ${containsPattern} ESCAPE '\'
-         OR f."normalizedName" % ${query}
-    ),
-    "scored" AS (
-      -- similarity() only runs after candidateIds restricts the rows.
-      SELECT e.*, similarity(e."normalizedName", ${query}) AS "nameScore"
-      FROM "EnterpriseArchive" e
-      WHERE e."id" IN (/* candidateIds */)
-    )
-    SELECT * FROM "scored"
-    ORDER BY "nameScore" DESC, "updatedAt" DESC, "id" ASC
-    LIMIT 50
+  const names = await tx.$queryRaw(/* 8 bounded name/former branches */);
+
+  // 法人使用独立候选查询，候选和评分共享同一 0.35 阈值。
+  await tx.$queryRaw(Prisma.sql`
+    SELECT set_config('pg_trgm.similarity_threshold', '0.35', true)
   `);
+  const legalRepresentatives = await tx.$queryRaw(
+    /* one bounded legalRepresentative % query returning similarity, LIMIT 50 */
+  );
+  return [...names, ...legalRepresentatives];
 });
 ```
 
-Former-name candidates must include middle substrings
-(`ILIKE '%query%'`), not only exact/prefix/similarity matches. Fuzzy filters
-(status/industry/province/city/district) apply inside the raw candidate query.
-PostgreSQL integration tests seed enough synthetic rows and run `EXPLAIN` with
-`enable_seqscan = off`; assert the plan uses a trigram index or contains no
-`Seq Scan` on the enterprise search tables.
+The legal candidate query returns `similarity`; the final rank is computed by
+the shared `legalRepresentativeRank(0.35)` contract
+(`400 × similarity`, otherwise zero), so candidate generation and scoring
+cannot drift to different thresholds.
+
+For normalized text of two Unicode characters, only current-name exact,
+former-name exact and legal-representative exact branches run. They use the
+existing btree indexes. Two-character queries do **not** run arbitrary middle
+`ILIKE '%xx%'`, prefix `ILIKE` or trigram `%` scans. Three-or-more-character
+queries use prefix and middle-substring `ILIKE` plus trigram candidate branches.
+Former-name middle substrings are explicitly supported and tested with a query
+whose actual pg_trgm similarity is below 0.22, proving the contains branch is
+doing the work.
+
+Fuzzy filters (status/industry/province/city/district) apply inside every raw
+candidate branch. PostgreSQL integration tests must run only against the
+dedicated test database and are skipped locally when
+`ENTERPRISE_SCHEMA_TEST_DATABASE_URL` is absent. CI is required to seed at
+least 3,000 distribution-varied synthetic rows, run `ANALYZE`, and verify
+natural `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` plans separately for current
+name middle substring, former name middle substring and legal representative.
+The assertions require the concrete trigram GIN index name and no full-table
+`Seq Scan` on the primary/former-name tables. A forced `enable_seqscan = off`
+plan may remain only as a supplementary diagnostic, not as the primary proof.
+These PostgreSQL assertions are not considered passed until CI or a dedicated
+test database actually runs them.
 
 Phone/email exact candidates use a deterministic order:
 
@@ -1444,10 +1459,19 @@ Phone/email exact candidates use a deterministic order:
 2. `enterprise.id ASC`
 3. contact record `id ASC`
 
-`OTHER` identifiers require a normalized non-empty label before any HMAC call
-and reject labels longer than 40 Unicode characters with a specific
-`ActionError`. This validation error must not be collapsed into the generic
-search-failure error.
+Identifier exact candidates use the same enterprise/record stable tie-breakers.
+The schema makes each identifier blind index unique, so one query can yield at
+most the standard type matches for an enterprise; the merge-level 30-row
+truncation is still tested with synthetic tied candidates.
+
+`OTHER` identifier label normalization, non-empty validation and the 40-Unicode
+character limit are implemented once in `contact-crypto.ts` and reused by
+search, HMAC/encryption helpers and the import write path. Validation happens
+before HMAC with a specific `ActionError`; the top-level search wrapper must
+rethrow it rather than collapse it into the generic search failure. No database
+migration is added: the schema already enforces non-empty `OTHER` labels, the
+new limit is application validation, and adding a database constraint could
+break existing rows without a separately approved data assessment.
 
 Ranking:
 
@@ -1465,7 +1489,7 @@ Return the top 30 unique enterprises after merging.
 **Step 5: Run tests and commit**
 
 ```powershell
-npm run test:run -- src/tests/server/enterprise-search.test.ts src/tests/server/enterprise-search-sql.test.ts
+npm run test:run -- src/tests/server/enterprise-search.test.ts src/tests/server/enterprise-search-sql.test.ts src/tests/lib/enterprise-contact-crypto.test.ts
 npm run test:run -- src/tests/integration/enterprise-search.postgres.test.ts
 git add src/server/enterprise/search.ts src/tests/server/enterprise-search.test.ts src/tests/server/enterprise-search-sql.test.ts src/tests/integration/enterprise-search.postgres.test.ts docs/plans/2026-12-02-local-nas-enterprise-archive.md
 git commit -m "feat: search enterprise archives across identifiers"

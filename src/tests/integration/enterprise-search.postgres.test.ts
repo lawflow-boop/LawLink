@@ -14,7 +14,10 @@ import {
   sealEnterpriseUscc,
 } from "@/lib/enterprise/contact-crypto";
 import {
-  buildEnterpriseFuzzySearchQuery,
+  buildEnterpriseLegalRepresentativeCandidateQuery,
+  buildEnterpriseNameCandidateQuery,
+  ENTERPRISE_NAME_SIMILARITY_THRESHOLD,
+  LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
   searchEnterpriseArchives,
 } from "@/server/enterprise/search";
 import { resolveEnterpriseSchemaPostgresConfig } from "@/tests/integration/enterprise-schema-postgres-config";
@@ -157,42 +160,155 @@ async function createEnterpriseFixture(input: {
   };
 }
 
-async function createIndexedSearchCorpus(count = 180) {
+async function createLargeSearchCorpus(count = 1_200) {
   const suffix = randomBytes(4).toString("hex").toUpperCase();
   const updatedAt = new Date("2026-11-01T00:00:00.000Z");
-  const ids = Array.from(
+  const currentPrefix = `bulk-current-${suffix}-`;
+  const formerPrefix = `bulk-former-${suffix}-`;
+  const legalPrefix = `bulk-legal-${suffix}-`;
+  const matching = 30;
+  const currentIds = Array.from(
     { length: count },
-    (_, index) =>
-      `enterprise-index-${suffix}-${String(index).padStart(3, "0")}`,
+    (_, index) => `${currentPrefix}${String(index + 1).padStart(5, "0")}`,
+  );
+  const formerIds = Array.from(
+    { length: count },
+    (_, index) => `${formerPrefix}${String(index + 1).padStart(5, "0")}`,
+  );
+  const legalIds = Array.from(
+    { length: count },
+    (_, index) => `${legalPrefix}${String(index + 1).padStart(5, "0")}`,
   );
 
-  await prisma.enterpriseArchive.createMany({
-    data: ids.map((id, index) => ({
-      id,
-      name: `索引验证批量企业${suffix}${String(index).padStart(3, "0")}有限公司`,
-      normalizedName: `索引验证批量企业${suffix}${String(index).padStart(3, "0")}有限公司`,
-      unifiedSocialCreditCodeEncrypted: `test-index-encrypted-${index}`,
-      unifiedSocialCreditCodeBlind: createHash("sha256")
-        .update(id)
-        .digest("hex"),
-      unifiedSocialCreditCodeLast4: "TEST",
-      legalRepresentative: null,
-      normalizedLegalRepresentative: null,
-      registrationStatus: "存续",
-      industry: "软件和信息技术服务业",
-      province: "广东省",
-      city: "广州市",
-      district: "天河区",
-      sourceType: "MANUAL",
-      createdAt: updatedAt,
-      updatedAt,
-    })),
-  });
-  fixtureIds.push(...ids);
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw(Prisma.sql`
+      INSERT INTO "EnterpriseArchive" (
+        "id", "name", "normalizedName",
+        "unifiedSocialCreditCodeEncrypted",
+        "unifiedSocialCreditCodeBlind", "unifiedSocialCreditCodeLast4",
+        "legalRepresentative", "normalizedLegalRepresentative",
+        "registrationStatus", "industry", "province", "city", "district",
+        "sourceType", "createdAt", "updatedAt"
+      )
+      SELECT
+        ${currentPrefix} || lpad(i::text, 5, '0'),
+        CASE
+          WHEN i <= ${matching}
+            THEN ${suffix} || '华东索引科技有限公司' || i::text
+          ELSE ${suffix} || '普通综合服务有限公司' || i::text
+        END,
+        CASE
+          WHEN i <= ${matching}
+            THEN ${suffix} || '华东索引科技有限公司' || i::text
+          ELSE ${suffix} || '普通综合服务有限公司' || i::text
+        END,
+        'bulk-current-encrypted',
+        md5(${currentPrefix} || i::text) ||
+          md5(${currentPrefix} || i::text || '-blind'),
+        'TEST', NULL, NULL,
+        CASE WHEN i % 3 = 0 THEN '注销' ELSE '存续' END,
+        CASE WHEN i % 2 = 0 THEN '软件业' ELSE '商务服务业' END,
+        CASE WHEN i % 2 = 0 THEN '广东省' ELSE '上海市' END,
+        CASE WHEN i % 2 = 0 THEN '广州市' ELSE '上海市' END,
+        CASE WHEN i % 2 = 0 THEN '天河区' ELSE '浦东新区' END,
+        'MANUAL',
+        ${updatedAt} - (i % 60) * interval '1 minute',
+        ${updatedAt} - (i % 60) * interval '1 minute'
+      FROM generate_series(1, ${count}) AS i
+    `);
+
+    await tx.$executeRaw(Prisma.sql`
+      INSERT INTO "EnterpriseArchive" (
+        "id", "name", "normalizedName",
+        "unifiedSocialCreditCodeEncrypted",
+        "unifiedSocialCreditCodeBlind", "unifiedSocialCreditCodeLast4",
+        "registrationStatus", "industry", "province", "city", "district",
+        "sourceType", "createdAt", "updatedAt"
+      )
+      SELECT
+        ${formerPrefix} || lpad(i::text, 5, '0'),
+        ${suffix} || '常规沿革企业有限公司' || i::text,
+        ${suffix} || '常规沿革企业有限公司' || i::text,
+        'bulk-former-encrypted',
+        md5(${formerPrefix} || i::text) ||
+          md5(${formerPrefix} || i::text || '-blind'),
+        'TEST', '存续', '商务服务业', '广东省', '深圳市', '南山区',
+        'MANUAL',
+        ${updatedAt} - (i % 45) * interval '1 minute',
+        ${updatedAt} - (i % 45) * interval '1 minute'
+      FROM generate_series(1, ${count}) AS i
+    `);
+
+    await tx.$executeRaw(Prisma.sql`
+      INSERT INTO "EnterpriseFormerName" (
+        "id", "enterpriseId", "name", "normalizedName",
+        "isSourceManaged", "createdAt"
+      )
+      SELECT
+        ${formerPrefix} || 'former-' || lpad(i::text, 5, '0'),
+        ${formerPrefix} || lpad(i::text, 5, '0'),
+        CASE
+          WHEN i <= ${matching}
+            THEN ${suffix} || '华南档案服务有限公司' || i::text
+          ELSE ${suffix} || '历史普通贸易有限公司' || i::text
+        END,
+        CASE
+          WHEN i <= ${matching}
+            THEN ${suffix} || '华南档案服务有限公司' || i::text
+          ELSE ${suffix} || '历史普通贸易有限公司' || i::text
+        END,
+        false,
+        ${updatedAt}
+      FROM generate_series(1, ${count}) AS i
+    `);
+
+    await tx.$executeRaw(Prisma.sql`
+      INSERT INTO "EnterpriseArchive" (
+        "id", "name", "normalizedName",
+        "unifiedSocialCreditCodeEncrypted",
+        "unifiedSocialCreditCodeBlind", "unifiedSocialCreditCodeLast4",
+        "legalRepresentative", "normalizedLegalRepresentative",
+        "registrationStatus", "industry", "province", "city", "district",
+        "sourceType", "createdAt", "updatedAt"
+      )
+      SELECT
+        ${legalPrefix} || lpad(i::text, 5, '0'),
+        ${suffix} || '法人检索企业有限公司' || i::text,
+        ${suffix} || '法人检索企业有限公司' || i::text,
+        'bulk-legal-encrypted',
+        md5(${legalPrefix} || i::text) ||
+          md5(${legalPrefix} || i::text || '-blind'),
+        'TEST',
+        CASE WHEN i <= ${matching} THEN '周慕云' ELSE '无关人员' || i::text END,
+        CASE WHEN i <= ${matching} THEN '周慕云' ELSE '无关人员' || i::text END,
+        '存续', '商务服务业', '上海市', '上海市', '浦东新区',
+        'MANUAL',
+        ${updatedAt} - (i % 30) * interval '1 minute',
+        ${updatedAt} - (i % 30) * interval '1 minute'
+      FROM generate_series(1, ${count}) AS i
+    `);
+  }, { timeout: 60_000 });
+
+  fixtureIds.push(...currentIds, ...formerIds, ...legalIds);
+  await prisma.$executeRawUnsafe('ANALYZE "EnterpriseArchive"');
+  await prisma.$executeRawUnsafe('ANALYZE "EnterpriseFormerName"');
 
   return {
-    ids,
-    query: "索引",
+    current: {
+      query: "华东索引",
+      expectedIds: currentIds.slice(0, matching),
+    },
+    former: {
+      query: "华南档案",
+      expectedIds: formerIds.slice(0, matching),
+      formerName: formerIds[0]
+        ? `${suffix}华南档案服务有限公司1`
+        : "",
+    },
+    legalRepresentative: {
+      query: "周慕云",
+      expectedIds: legalIds.slice(0, matching),
+    },
   };
 }
 
@@ -253,6 +369,210 @@ async function createStableContactCorpus(count = 55) {
   };
 }
 
+async function createTwoCharExactCorpus(count = 55) {
+  const suffix = randomBytes(4).toString("hex").toUpperCase();
+  const updatedAt = new Date("2026-11-04T00:00:00.000Z");
+  const exactIds = Array.from(
+    { length: count },
+    (_, index) =>
+      `two-char-exact-${suffix}-${String(index).padStart(3, "0")}`,
+  );
+  const internalId = `two-char-internal-${suffix}`;
+
+  await prisma.enterpriseArchive.createMany({
+    data: [
+      ...exactIds.map((id, index) => ({
+        id,
+        name: "索引",
+        normalizedName: "索引",
+        unifiedSocialCreditCodeEncrypted: `two-char-encrypted-${index}`,
+        unifiedSocialCreditCodeBlind: createHash("sha256")
+          .update(id)
+          .digest("hex"),
+        unifiedSocialCreditCodeLast4: "TEST",
+        legalRepresentative: null,
+        normalizedLegalRepresentative: null,
+        registrationStatus: "存续",
+        industry: "软件业",
+        province: "广东省",
+        city: "广州市",
+        district: "天河区",
+        sourceType: "MANUAL" as const,
+        createdAt: updatedAt,
+        updatedAt,
+      })),
+      {
+        id: internalId,
+        name: "华东索引科技有限公司",
+        normalizedName: "华东索引科技有限公司",
+        unifiedSocialCreditCodeEncrypted: "two-char-internal-encrypted",
+        unifiedSocialCreditCodeBlind: createHash("sha256")
+          .update(internalId)
+          .digest("hex"),
+        unifiedSocialCreditCodeLast4: "TEST",
+        legalRepresentative: null,
+        normalizedLegalRepresentative: null,
+        registrationStatus: "存续",
+        industry: "软件业",
+        province: "广东省",
+        city: "广州市",
+        district: "天河区",
+        sourceType: "MANUAL" as const,
+        createdAt: updatedAt,
+        updatedAt,
+      },
+    ],
+  });
+  fixtureIds.push(...exactIds, internalId);
+
+  return {
+    query: "索引",
+    expectedTop30: exactIds.slice(0, 30),
+    internalId,
+  };
+}
+
+async function createHighConfidenceNameCorpus(count = 55) {
+  const suffix = randomBytes(4).toString("hex").toUpperCase();
+  const updatedAt = new Date("2026-11-05T00:00:00.000Z");
+  const exactIds = Array.from(
+    { length: count },
+    (_, index) =>
+      `high-confidence-exact-${suffix}-${String(index).padStart(3, "0")}`,
+  );
+  const prefixIds = Array.from(
+    { length: count },
+    (_, index) =>
+      `high-confidence-prefix-${suffix}-${String(index).padStart(3, "0")}`,
+  );
+
+  await prisma.enterpriseArchive.createMany({
+    data: [
+      ...exactIds.map((id, index) => ({
+        id,
+        name: "高置信保留",
+        normalizedName: "高置信保留",
+        unifiedSocialCreditCodeEncrypted: `high-exact-encrypted-${index}`,
+        unifiedSocialCreditCodeBlind: createHash("sha256")
+          .update(id)
+          .digest("hex"),
+        unifiedSocialCreditCodeLast4: "TEST",
+        legalRepresentative: null,
+        normalizedLegalRepresentative: null,
+        registrationStatus: "存续",
+        industry: "软件业",
+        province: "广东省",
+        city: "广州市",
+        district: "天河区",
+        sourceType: "MANUAL" as const,
+        createdAt: updatedAt,
+        updatedAt,
+      })),
+      ...prefixIds.map((id, index) => ({
+        id,
+        name: `高置信保留科技有限公司${index}`,
+        normalizedName: `高置信保留科技有限公司${index}`,
+        unifiedSocialCreditCodeEncrypted: `high-prefix-encrypted-${index}`,
+        unifiedSocialCreditCodeBlind: createHash("sha256")
+          .update(id)
+          .digest("hex"),
+        unifiedSocialCreditCodeLast4: "TEST",
+        legalRepresentative: null,
+        normalizedLegalRepresentative: null,
+        registrationStatus: "存续",
+        industry: "软件业",
+        province: "广东省",
+        city: "广州市",
+        district: "天河区",
+        sourceType: "MANUAL" as const,
+        createdAt: updatedAt,
+        updatedAt,
+      })),
+    ],
+  });
+  fixtureIds.push(...exactIds, ...prefixIds);
+
+  return {
+    query: "高置信保留",
+    expectedExactTop30: exactIds.slice(0, 30),
+  };
+}
+
+type PlanRow = {
+  "QUERY PLAN": unknown;
+};
+
+type PlanNode = Record<string, unknown> & {
+  "Node Type"?: string;
+  "Relation Name"?: string;
+  "Index Name"?: string;
+};
+
+function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
+  if (Array.isArray(value)) {
+    for (const item of value) collectPlanNodes(item, nodes);
+    return nodes;
+  }
+  if (typeof value === "string" && value.trim().startsWith("[")) {
+    try {
+      collectPlanNodes(JSON.parse(value) as unknown, nodes);
+    } catch {
+      // Non-JSON planner text cannot contain the structured nodes we assert.
+    }
+    return nodes;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record["Node Type"] === "string") {
+      nodes.push(record as PlanNode);
+    }
+    for (const nested of Object.values(record)) {
+      collectPlanNodes(nested, nodes);
+    }
+  }
+  return nodes;
+}
+
+async function explainNaturalPlan(
+  query: Prisma.Sql,
+  threshold: number,
+): Promise<PlanNode[]> {
+  const rows = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`
+      SELECT set_config(
+        'pg_trgm.similarity_threshold',
+        ${String(threshold)},
+        true
+      )
+    `;
+    return tx.$queryRaw<PlanRow[]>(
+      Prisma.sql`
+        EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+        ${query}
+      `,
+    );
+  });
+  return collectPlanNodes(rows);
+}
+
+function expectNaturalTrigramPlan(
+  nodes: PlanNode[],
+  indexName: string,
+) {
+  expect(
+    nodes.some((node) => node["Index Name"] === indexName),
+  ).toBe(true);
+  expect(
+    nodes.some(
+      (node) =>
+        node["Node Type"] === "Seq Scan" &&
+        ["EnterpriseArchive", "EnterpriseFormerName"].includes(
+          String(node["Relation Name"] ?? ""),
+        ),
+    ),
+  ).toBe(false);
+}
+
 async function destroyFixtures() {
   if (!prisma || fixtureIds.length === 0) return;
 
@@ -277,7 +597,7 @@ async function destroyFixtures() {
         where: { id: { in: fixtureIds } },
       });
     },
-    { timeout: 20_000 },
+    { timeout: 60_000 },
   );
 }
 
@@ -293,7 +613,7 @@ beforeAll(() => {
 afterAll(async () => {
   await destroyFixtures();
   await prisma?.$disconnect();
-});
+}, 60_000);
 
 if (postgresConfig.mode === "fail") {
   describe("企业检索 PostgreSQL 测试环境守卫", () => {
@@ -398,6 +718,17 @@ describe.skipIf(postgresConfig.mode !== "run")(
       )?.rank;
       expect(formerContainsRank).toBeGreaterThan(0);
       expect(formerContainsRank).toBeLessThanOrEqual(600);
+      const [formerSimilarity] = await prisma.$queryRaw<
+        Array<{ similarity: number }>
+      >(Prisma.sql`
+        SELECT similarity(
+          ${target.formerName},
+          ${"星河网络"}
+        )::double precision AS "similarity"
+      `);
+      expect(formerSimilarity?.similarity).toBeLessThan(
+        ENTERPRISE_NAME_SIMILARITY_THRESHOLD,
+      );
 
       const legalRepresentative = await searchEnterpriseArchives(
         target.legalRepresentative!,
@@ -417,6 +748,53 @@ describe.skipIf(postgresConfig.mode !== "run")(
         id: nullLegalRepresentative.id,
         rank: 800,
       });
+    });
+
+    it("法人候选与评分共同使用 0.35 阈值并排除阈值下方命中", async () => {
+      const query = "abcdefgh";
+      const candidates = await prisma.$queryRaw<
+        Array<{ similarity: number; value: string }>
+      >(Prisma.sql`
+        SELECT
+          'abcd' || substr(md5(i::text), 1, 8) AS "value",
+          similarity(
+            'abcd' || substr(md5(i::text), 1, 8),
+            ${query}
+          )::double precision AS "similarity"
+        FROM generate_series(1, 10000) AS i
+        ORDER BY abs(
+          similarity(
+            'abcd' || substr(md5(i::text), 1, 8),
+            ${query}
+          ) - ${LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD}
+        )
+        LIMIT 40
+      `);
+      const below = candidates.find(
+        (item) =>
+          item.similarity < LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
+      );
+      const atOrAbove = candidates.find(
+        (item) =>
+          item.similarity >= LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
+      );
+      expect(below).toBeDefined();
+      expect(atOrAbove).toBeDefined();
+
+      const belowFixture = await createEnterpriseFixture({
+        label: "法人阈值下方企业",
+        legalRepresentative: below!.value,
+      });
+      const aboveFixture = await createEnterpriseFixture({
+        label: "法人阈值命中的企业",
+        legalRepresentative: atOrAbove!.value,
+      });
+      const results = await searchEnterpriseArchives(query, {}, prisma);
+
+      expect(results.some((item) => item.id === belowFixture.id)).toBe(false);
+      expect(
+        results.find((item) => item.id === aboveFixture.id)?.rank,
+      ).toBeCloseTo(400 * atOrAbove!.similarity, 6);
     });
 
     it("状态、行业和三级地区筛选同时作用于精确与模糊结果", async () => {
@@ -445,6 +823,21 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(
         included.find((item) => item.id === target.id)?.rank,
       ).toBeGreaterThan(0);
+
+      const exact = await searchEnterpriseArchives(
+        target.name,
+        {
+          filters: {
+            registrationStatus: "存续",
+            industry: "软件和信息技术服务业",
+            province: "广东省",
+            city: "广州市",
+            district: "天河区",
+          },
+        },
+        prisma,
+      );
+      expect(exact[0]).toMatchObject({ id: target.id, rank: 800 });
 
       const excluded = await searchEnterpriseArchives(
         "筛选测试",
@@ -480,39 +873,92 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(results.filter((item) => item.id === target.id)).toHaveLength(1);
     });
 
-    it("两个汉字查询可命中足量合成数据且 EXPLAIN 无全表 Seq Scan", async () => {
-      const corpus = await createIndexedSearchCorpus();
+    it("两字查询只返回精确名称并按稳定顺序截断 Top30", async () => {
+      const corpus = await createTwoCharExactCorpus();
 
       const results = await searchEnterpriseArchives(
         corpus.query,
         {},
         prisma,
       );
-      expect(results).toHaveLength(30);
-      expect(results.some((item) => corpus.ids.includes(item.id))).toBe(true);
 
-      const plan = await prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`
-          SELECT set_config(
-            'pg_trgm.similarity_threshold',
-            ${"0.22"},
-            true
-          )
-        `;
-        await tx.$queryRaw`
-          SELECT set_config('enable_seqscan', ${"off"}, true)
-        `;
-        return tx.$queryRaw<Array<{ "QUERY PLAN": unknown }>>(
-          Prisma.sql`
-            EXPLAIN (FORMAT JSON)
-            ${buildEnterpriseFuzzySearchQuery(corpus.query)}
-          `,
-        );
-      });
-      const planText = JSON.stringify(plan);
-      expect(planText).not.toMatch(/Seq Scan/);
-      expect(planText).toMatch(/Bitmap Index Scan|Index Scan/);
+      expect(results.map((item) => item.id)).toEqual(
+        corpus.expectedTop30,
+      );
+      expect(results.some((item) => item.id === corpus.internalId)).toBe(
+        false,
+      );
     });
+
+    it("超过 50 个精确命中时高置信分支不会被前缀或模糊结果挤出 Top30", async () => {
+      const corpus = await createHighConfidenceNameCorpus();
+
+      const results = await searchEnterpriseArchives(
+        corpus.query,
+        {},
+        prisma,
+      );
+
+      expect(results.map((item) => item.id)).toEqual(
+        corpus.expectedExactTop30,
+      );
+    });
+
+    it("数千行自然计划分别命中当前名、曾用名和法人 trigram GIN 索引", async () => {
+      const corpus = await createLargeSearchCorpus();
+
+      const current = await searchEnterpriseArchives(
+        corpus.current.query,
+        {},
+        prisma,
+      );
+      expect(
+        current.some((item) => corpus.current.expectedIds.includes(item.id)),
+      ).toBe(true);
+      expectNaturalTrigramPlan(
+        await explainNaturalPlan(
+          buildEnterpriseNameCandidateQuery(corpus.current.query),
+          ENTERPRISE_NAME_SIMILARITY_THRESHOLD,
+        ),
+        "EnterpriseArchive_normalizedName_trgm",
+      );
+
+      const former = await searchEnterpriseArchives(
+        corpus.former.query,
+        {},
+        prisma,
+      );
+      expect(
+        former.some((item) => corpus.former.expectedIds.includes(item.id)),
+      ).toBe(true);
+      expectNaturalTrigramPlan(
+        await explainNaturalPlan(
+          buildEnterpriseNameCandidateQuery(corpus.former.query),
+          ENTERPRISE_NAME_SIMILARITY_THRESHOLD,
+        ),
+        "EnterpriseFormerName_normalizedName_trgm",
+      );
+
+      const legalRepresentative = await searchEnterpriseArchives(
+        corpus.legalRepresentative.query,
+        {},
+        prisma,
+      );
+      expect(
+        legalRepresentative.some((item) =>
+          corpus.legalRepresentative.expectedIds.includes(item.id),
+        ),
+      ).toBe(true);
+      expectNaturalTrigramPlan(
+        await explainNaturalPlan(
+          buildEnterpriseLegalRepresentativeCandidateQuery(
+            corpus.legalRepresentative.query,
+          ),
+          LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
+        ),
+        "EnterpriseArchive_legalRepresentative_trgm",
+      );
+    }, 120_000);
 
     it("软删除企业不进入模糊候选和最终结果", async () => {
       const deleted = await createEnterpriseFixture({

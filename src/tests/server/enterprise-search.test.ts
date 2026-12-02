@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyEnterpriseQuery,
+  legalRepresentativeRank,
   mergeEnterpriseSearchResults,
 } from "@/server/enterprise/search";
 
@@ -98,5 +99,15 @@ describe("mergeEnterpriseSearchResults", () => {
     expect(merged).toHaveLength(30);
     expect(merged[0]?.id).toBe("enterprise-0");
     expect(merged[29]?.id).toBe("enterprise-29");
+  });
+});
+
+describe("legalRepresentativeRank", () => {
+  it("法人相似度低于 0.35 不计分", () => {
+    expect(legalRepresentativeRank(0.34)).toBe(0);
+  });
+
+  it("法人相似度达到 0.35 时按 400 × similarity 计分", () => {
+    expect(legalRepresentativeRank(0.35)).toBeCloseTo(140);
   });
 });

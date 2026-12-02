@@ -23,6 +23,8 @@ export type EnterpriseIdentifierType =
   | "ORGANIZATION_CODE"
   | "OTHER";
 
+export const MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH = 40;
+
 const KEY_DERIVATION_SALT = Buffer.from(
   "lawlink:enterprise-contact:key-root:v1",
   "utf8",
@@ -194,6 +196,21 @@ export function normalizeEnterpriseIdentifierLabel(
   return normalized || null;
 }
 
+export function requireEnterpriseIdentifierLabel(
+  label: string | null | undefined,
+): string {
+  const normalized = normalizeEnterpriseIdentifierLabel(label);
+  if (!normalized) {
+    throw new ActionError("自定义企业编号必须填写编号名称");
+  }
+  if ([...normalized].length > MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH) {
+    throw new ActionError(
+      `企业编号名称不能超过 ${MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH} 个字符`,
+    );
+  }
+  return normalized;
+}
+
 function contactDomain(type: EnterpriseContactType): string {
   return `lawlink:enterprise:${type.toLowerCase()}:v1`;
 }
@@ -205,10 +222,7 @@ function identifierDomain(
   label?: string | null,
 ): string {
   if (type === "OTHER") {
-    const normalizedLabel = requireValue(
-      normalizeEnterpriseIdentifierLabel(label),
-      "OTHER 企业编号必须提供非空 label",
-    );
+    const normalizedLabel = requireEnterpriseIdentifierLabel(label);
     return `lawlink:enterprise:identifier:OTHER:${normalizedLabel}:v1`;
   }
   return `lawlink:enterprise:identifier:${type}:v1`;
@@ -402,10 +416,7 @@ export function sealEnterpriseIdentifier(
   );
   const normalizedLabel =
     type === "OTHER"
-      ? requireValue(
-          normalizeEnterpriseIdentifierLabel(label),
-          "OTHER 企业编号必须提供非空 label",
-        )
+      ? requireEnterpriseIdentifierLabel(label)
       : normalizeEnterpriseIdentifierLabel(label);
 
   return {
