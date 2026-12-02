@@ -455,6 +455,38 @@ exit 99
       );
       expect(unsafeLockOutput).not.toContain("恢复完成");
 
+      const lockFileSymlinkDir = path.join(
+        stagingBase,
+        "lock-file-symlink-dir",
+      );
+      const lockTarget = path.join(stagingBase, "lock-target");
+      await mkdir(lockFileSymlinkDir, { recursive: true, mode: 0o700 });
+      await writeFile(lockTarget, "target", { mode: 0o600 });
+      await symlink(
+        lockTarget,
+        path.join(lockFileSymlinkDir, "restore.lock"),
+        "file",
+      );
+      const unsafeLockFileOutput = runExpectFailure(() =>
+        execFileSync(
+          "bash",
+          [path.join(process.cwd(), "scripts/restore.sh"), backupPath],
+          {
+            cwd: project,
+            env: {
+              ...env,
+              BACKUP_RESTORE_DRY_RUN: "1",
+              BACKUP_RESTORE_LOCK_DIR: lockFileSymlinkDir,
+            },
+            stdio: "pipe",
+          },
+        ),
+      );
+      expect(unsafeLockFileOutput).toContain(
+        "RESTORE_ERROR=UNSAFE_LOCK_PATH",
+      );
+      expect(unsafeLockFileOutput).not.toContain("恢复完成");
+
       const failingRmBin = path.join(project, "failing-rm-bin");
       await mkdir(failingRmBin, { recursive: true });
       const failingRm = path.join(failingRmBin, "rm");

@@ -66,6 +66,7 @@ describe("企业导入源文件备份与恢复契约", () => {
     expect(restore).toContain("lawlink-restore-lock-${CURRENT_UID}");
     expect(restore).toContain('stat -c \'%u\' "$LOCK_DIR"');
     expect(restore).toContain("RESTORE_ERROR=UNSAFE_LOCK_PATH");
+    expect(restore).toContain('[ -L "$LOCK_FILE" ]');
     expect(restore).not.toContain('kill -0 "$pid"');
   });
 });
