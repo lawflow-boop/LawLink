@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -30,6 +31,11 @@ export type WorkspaceEvent =
       deletedCount: number;
       failureCount: number;
       fsCodes: string[];
+    }
+  | {
+      type: "mark_abandoned_failed";
+      workspaceId: string;
+      fsCode: string;
     };
 
 export interface WorkspaceDependencies {
@@ -44,13 +50,19 @@ export interface WorkspaceDependencies {
   readFile?: typeof readFile;
   readdir?: typeof readdir;
   realpath?: typeof realpath;
+  rename?: typeof rename;
   rm?: typeof rm;
   writeFile?: typeof writeFile;
 }
 
 interface WorkspaceHandleDependencies {
   emitEvent?: (event: WorkspaceEvent) => void;
+  now?: () => number;
+  readFile?: typeof readFile;
+  realpath?: typeof realpath;
+  rename?: typeof rename;
   rm?: typeof rm;
+  writeFile?: typeof writeFile;
 }
 
 export class WorkspaceCleanupError extends Error {
@@ -140,8 +152,11 @@ function processExists(pid: number): boolean {
 }
 
 interface WorkspaceMarker {
+  abandonedAt: string | null;
   createdAt: string;
   pid: number;
+  state: "ACTIVE" | "ABANDONED";
+  updatedAt: string;
   workspaceId: string;
 }
 
@@ -157,8 +172,16 @@ function parseWorkspaceMarker(
       typeof parsed.pid !== "number" ||
       !Number.isInteger(parsed.pid) ||
       parsed.pid < 1 ||
+      (parsed.state !== "ACTIVE" && parsed.state !== "ABANDONED") ||
       typeof parsed.createdAt !== "string" ||
-      !Number.isFinite(Date.parse(parsed.createdAt))
+      !Number.isFinite(Date.parse(parsed.createdAt)) ||
+      typeof parsed.updatedAt !== "string" ||
+      !Number.isFinite(Date.parse(parsed.updatedAt)) ||
+      (parsed.state === "ABANDONED"
+        ? typeof parsed.abandonedAt !== "string" ||
+          !Number.isFinite(Date.parse(parsed.abandonedAt))
+        : parsed.abandonedAt !== null &&
+          parsed.abandonedAt !== undefined)
     ) {
       return null;
     }
@@ -168,14 +191,28 @@ function parseWorkspaceMarker(
   }
 }
 
+function comparisonPathKey(value: string): string {
+  const normalized = path.normalize(path.resolve(value));
+  return process.platform === "win32"
+    ? normalized.toLowerCase()
+    : normalized;
+}
+
+function comparisonNameKey(value: string): string {
+  return process.platform === "win32" ? value.toLowerCase() : value;
+}
+
 function ownedWorkspacePath(
   workspacePath: string,
   rootPath: string,
 ): boolean {
-  const resolvedWorkspace = path.resolve(workspacePath);
+  const resolvedWorkspace = comparisonPathKey(workspacePath);
+  const resolvedRoot = comparisonPathKey(rootPath);
   return (
-    path.dirname(resolvedWorkspace) === path.resolve(rootPath) &&
-    path.basename(resolvedWorkspace).startsWith(WORKSPACE_PREFIX) &&
+    comparisonPathKey(path.dirname(resolvedWorkspace)) === resolvedRoot &&
+    comparisonNameKey(path.basename(resolvedWorkspace)).startsWith(
+      WORKSPACE_PREFIX.toLowerCase(),
+    ) &&
     path.basename(resolvedWorkspace).length > WORKSPACE_PREFIX.length
   );
 }
@@ -195,7 +232,10 @@ async function initializeWorkspaceDirectory(
     JSON.stringify({
       workspaceId,
       pid: process.pid,
+      state: "ACTIVE",
       createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+      abandonedAt: null,
     }),
     {
       encoding: "utf8",
@@ -211,7 +251,12 @@ export class WorkspaceHandle {
   private closePromise: Promise<void> | null = null;
   private readonly workspaceId: string;
   private readonly emitEvent: (event: WorkspaceEvent) => void;
+  private readonly now: () => number;
+  private readonly readMarker: typeof readFile;
+  private readonly realPath: typeof realpath;
+  private readonly renameMarker: typeof rename;
   private readonly remove: typeof rm;
+  private readonly writeMarker: typeof writeFile;
   private readonly workspacePath: string;
   private readonly rootPath: string;
 
@@ -225,6 +270,11 @@ export class WorkspaceHandle {
     this.workspaceId = path.basename(this.workspacePath);
     this.remove = dependencies.rm ?? rm;
     this.emitEvent = dependencies.emitEvent ?? emitWorkspaceEvent;
+    this.now = dependencies.now ?? Date.now;
+    this.readMarker = dependencies.readFile ?? readFile;
+    this.realPath = dependencies.realpath ?? realpath;
+    this.renameMarker = dependencies.rename ?? rename;
+    this.writeMarker = dependencies.writeFile ?? writeFile;
   }
 
   close(): Promise<void> {
@@ -237,10 +287,20 @@ export class WorkspaceHandle {
   }
 
   private async performClose(): Promise<void> {
+    let ownershipValidated = false;
     try {
-      if (!ownedWorkspacePath(this.workspacePath, this.rootPath)) {
+      const canonicalRoot = await this.realPath(this.rootPath);
+      let canonicalWorkspace: string;
+      try {
+        canonicalWorkspace = await this.realPath(this.workspacePath);
+      } catch (error) {
+        if (rawFsCode(error) !== "ENOENT") throw error;
+        canonicalWorkspace = this.workspacePath;
+      }
+      if (!ownedWorkspacePath(canonicalWorkspace, canonicalRoot)) {
         throw new WorkspaceCleanupError(this.workspaceId, "INVALID_PATH");
       }
+      ownershipValidated = true;
       await this.remove(this.workspacePath, {
         recursive: true,
         force: true,
@@ -256,6 +316,9 @@ export class WorkspaceHandle {
               this.workspaceId,
               safeFsCode(error),
             );
+      if (ownershipValidated) {
+        await this.markAbandonedBestEffort();
+      }
       try {
         this.emitEvent({
           type: "cleanup_failed",
@@ -268,6 +331,64 @@ export class WorkspaceHandle {
       throw cleanupError;
     } finally {
       if (!this.closed) this.closePromise = null;
+    }
+  }
+
+  private async markAbandonedBestEffort(): Promise<void> {
+    const markerPath = path.join(this.workspacePath, WORKSPACE_MARKER);
+    let temporaryPath: string | null = null;
+    try {
+      const marker = parseWorkspaceMarker(
+        await this.readMarker(markerPath, "utf8"),
+        this.workspaceId,
+      );
+      if (!marker) {
+        throw Object.assign(new Error("invalid marker"), {
+          code: "INVALID_MARKER",
+        });
+      }
+      const now = new Date(this.now()).toISOString();
+      temporaryPath = `${markerPath}.${process.pid}.${Date.now()}.tmp`;
+      await this.writeMarker(
+        temporaryPath,
+        JSON.stringify({
+          ...marker,
+          state: "ABANDONED",
+          updatedAt: now,
+          abandonedAt: now,
+        }),
+        {
+          encoding: "utf8",
+          flag: "wx",
+          mode: 0o600,
+        },
+      );
+      await this.renameMarker(temporaryPath, markerPath);
+      temporaryPath = null;
+    } catch (error) {
+      try {
+        this.emitEvent({
+          type: "mark_abandoned_failed",
+          workspaceId: this.workspaceId,
+          fsCode:
+            rawFsCode(error) === "INVALID_MARKER"
+              ? "INVALID_MARKER"
+              : safeFsCode(error),
+        });
+      } catch {
+        // Event consumers must not alter cleanup error semantics.
+      }
+      if (temporaryPath) {
+        try {
+          await this.remove(temporaryPath, {
+            force: true,
+            maxRetries: 1,
+            retryDelay: 10,
+          });
+        } catch {
+          // The original cleanup error remains authoritative.
+        }
+      }
     }
   }
 }
@@ -312,7 +433,9 @@ async function runStaleWorkspaceJanitor(
       throw new WorkspaceSetupError();
     }
     const resolvedRoot = await (dependencies.realpath ?? realpath)(root.path);
-    if (resolvedRoot !== root.path) {
+    if (
+      comparisonPathKey(resolvedRoot) !== comparisonPathKey(root.path)
+    ) {
       throw new WorkspaceSetupError();
     }
 
@@ -360,10 +483,15 @@ async function runStaleWorkspaceJanitor(
           await readMarker(markerPath, "utf8"),
           entry.name,
         );
+        const leaseTimestamp =
+          marker?.state === "ABANDONED"
+            ? marker.abandonedAt
+            : marker?.updatedAt;
         if (
           !marker ||
-          now - Date.parse(marker.createdAt) <= staleMs ||
-          isProcessAlive(marker.pid)
+          !leaseTimestamp ||
+          now - Date.parse(leaseTimestamp) <= staleMs ||
+          (marker.state === "ACTIVE" && isProcessAlive(marker.pid))
         ) {
           continue;
         }
@@ -447,7 +575,8 @@ export async function createAiqichaWorkspace(
     }
     const realRequestedRoot = await resolveRealPath(requestedRoot);
     const privateRootPath =
-      path.basename(realRequestedRoot) === PRIVATE_WORKSPACE_ROOT
+      comparisonNameKey(path.basename(realRequestedRoot)) ===
+        comparisonNameKey(PRIVATE_WORKSPACE_ROOT)
         ? realRequestedRoot
         : path.join(realRequestedRoot, PRIVATE_WORKSPACE_ROOT);
     await makeDirectory(privateRootPath, { recursive: true, mode: 0o700 });
@@ -481,7 +610,12 @@ export async function createAiqichaWorkspace(
       realPrivateRoot,
       {
         emitEvent,
+        now: dependencies.now,
+        readFile: dependencies.readFile,
+        realpath: dependencies.realpath,
+        rename: dependencies.rename,
         rm: dependencies.rm,
+        writeFile: dependencies.writeFile,
       },
     );
     let canonicalWorkspace: string;
@@ -496,7 +630,12 @@ export async function createAiqichaWorkspace(
     }
     const handle = new WorkspaceHandle(canonicalWorkspace, realPrivateRoot, {
       emitEvent,
+      now: dependencies.now,
+      readFile: dependencies.readFile,
+      realpath: dependencies.realpath,
+      rename: dependencies.rename,
       rm: dependencies.rm,
+      writeFile: dependencies.writeFile,
     });
 
     try {
