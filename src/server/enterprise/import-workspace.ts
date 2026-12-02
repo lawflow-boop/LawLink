@@ -1,13 +1,17 @@
+import { constants as fsConstants } from "node:fs";
 import {
   chmod,
+  copyFile,
+  link,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
-  writeFile,
 } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -46,30 +50,35 @@ export type WorkspaceEvent =
 export interface WorkspaceDependencies {
   activeWorkspaceRegistry?: Set<string>;
   chmod?: typeof chmod;
+  copyFile?: typeof copyFile;
   emitEvent?: (event: WorkspaceEvent) => void;
+  link?: typeof link;
   lstat?: typeof lstat;
   logger?: Pick<Console, "warn">;
   mkdir?: typeof mkdir;
   mkdtemp?: typeof mkdtemp;
   now?: () => number;
+  open?: typeof open;
   processToken?: string;
   readFile?: typeof readFile;
   readdir?: typeof readdir;
   realpath?: typeof realpath;
+  rename?: typeof rename;
   rm?: typeof rm;
-  writeFile?: typeof writeFile;
 }
 
 interface WorkspaceHandleDependencies {
   activeWorkspaceRegistry?: Set<string>;
   chmod?: typeof chmod;
   emitEvent?: (event: WorkspaceEvent) => void;
+  lstat?: typeof lstat;
   now?: () => number;
+  open?: typeof open;
   processToken?: string;
   readFile?: typeof readFile;
   realpath?: typeof realpath;
+  rename?: typeof rename;
   rm?: typeof rm;
-  writeFile?: typeof writeFile;
 }
 
 export class WorkspaceCleanupError extends Error {
@@ -126,7 +135,16 @@ function rawFsCode(error: unknown): string {
 
 function safeFsCode(error: unknown): string {
   const code = rawFsCode(error);
-  return ["EACCES", "EBUSY", "ENOTEMPTY", "EPERM"].includes(code)
+  return [
+    "EACCES",
+    "EBUSY",
+    "EEXIST",
+    "EIO",
+    "ENOSPC",
+    "ENOTEMPTY",
+    "EPERM",
+    "EROFS",
+  ].includes(code)
     ? code
     : "UNKNOWN";
 }
@@ -155,6 +173,8 @@ interface WorkspaceMarker {
 
 interface AbandonedSidecar {
   abandonedAt: string;
+  pid: number;
+  processToken: string;
   workspaceId: string;
 }
 
@@ -199,6 +219,11 @@ function parseAbandonedSidecar(
     const parsed = JSON.parse(content) as Partial<AbandonedSidecar>;
     if (
       parsed.workspaceId !== workspaceId ||
+      typeof parsed.processToken !== "string" ||
+      parsed.processToken.length < 8 ||
+      typeof parsed.pid !== "number" ||
+      !Number.isInteger(parsed.pid) ||
+      parsed.pid < 1 ||
       typeof parsed.abandonedAt !== "string" ||
       !Number.isFinite(Date.parse(parsed.abandonedAt))
     ) {
@@ -236,6 +261,79 @@ function ownedWorkspacePath(
   );
 }
 
+async function atomicWriteExclusive(
+  targetPath: string,
+  content: string,
+  dependencies: WorkspaceDependencies,
+): Promise<void> {
+  const openFile = dependencies.open ?? open;
+  const copyExclusive = dependencies.copyFile ?? copyFile;
+  const linkFile = dependencies.link ?? link;
+  const readMetadata = dependencies.lstat ?? lstat;
+  const remove = dependencies.rm ?? rm;
+  const renameFile = dependencies.rename ?? rename;
+  const temporaryPath = `${targetPath}.${randomUUID()}.tmp`;
+  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  let renamed = false;
+
+  try {
+    handle = await openFile(temporaryPath, "wx", 0o600);
+    await handle.writeFile(content, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = null;
+
+    try {
+      await readMetadata(targetPath);
+      throw Object.assign(new Error("target exists"), {
+        code: "EEXIST",
+      });
+    } catch (error) {
+      if (rawFsCode(error) !== "ENOENT") throw error;
+    }
+
+    try {
+      await renameFile(temporaryPath, targetPath);
+      renamed = true;
+    } catch (error) {
+      if (rawFsCode(error) !== "EBADF") throw error;
+      try {
+        await linkFile(temporaryPath, targetPath);
+      } catch (linkError) {
+        if (rawFsCode(linkError) !== "EBADF") throw linkError;
+        await copyExclusive(
+          temporaryPath,
+          targetPath,
+          fsConstants.COPYFILE_EXCL,
+        );
+        const published = await openFile(targetPath, "r+");
+        try {
+          await published.sync();
+        } finally {
+          await published.close();
+        }
+      }
+      await remove(temporaryPath, { force: true });
+      renamed = true;
+    }
+  } finally {
+    if (handle) {
+      try {
+        await handle.close();
+      } catch {
+        // The original write error remains authoritative.
+      }
+    }
+    if (!renamed) {
+      try {
+        await remove(temporaryPath, { force: true });
+      } catch {
+        // A failed atomic write must not expose temporary paths.
+      }
+    }
+  }
+}
+
 async function initializeWorkspaceDirectory(
   workspacePath: string,
   dependencies: WorkspaceDependencies,
@@ -243,11 +341,10 @@ async function initializeWorkspaceDirectory(
   processToken: string,
 ): Promise<void> {
   const applyMode = dependencies.chmod ?? chmod;
-  const writeMarker = dependencies.writeFile ?? writeFile;
   const workspaceId = path.basename(workspacePath);
   const markerPath = path.join(workspacePath, WORKSPACE_MARKER);
   await applyMode(workspacePath, 0o700);
-  await writeMarker(
+  await atomicWriteExclusive(
     markerPath,
     JSON.stringify({
       workspaceId,
@@ -258,11 +355,7 @@ async function initializeWorkspaceDirectory(
       updatedAt: new Date(now).toISOString(),
       abandonedAt: null,
     }),
-    {
-      encoding: "utf8",
-      flag: "wx",
-      mode: 0o600,
-    },
+    dependencies,
   );
   await applyMode(markerPath, 0o600);
 }
@@ -275,11 +368,13 @@ export class WorkspaceHandle {
   private readonly workspaceId: string;
   private readonly emitEvent: (event: WorkspaceEvent) => void;
   private readonly now: () => number;
+  private readonly openFile: typeof open;
   private readonly processToken: string;
+  private readonly readMetadata: typeof lstat;
   private readonly readMarker: typeof readFile;
   private readonly realPath: typeof realpath;
+  private readonly renameFile: typeof rename;
   private readonly remove: typeof rm;
-  private readonly writeMarker: typeof writeFile;
   private readonly workspacePath: string;
   private readonly rootPath: string;
 
@@ -297,10 +392,12 @@ export class WorkspaceHandle {
     this.remove = dependencies.rm ?? rm;
     this.emitEvent = dependencies.emitEvent ?? emitWorkspaceEvent;
     this.now = dependencies.now ?? Date.now;
+    this.openFile = dependencies.open ?? open;
     this.processToken = dependencies.processToken ?? PROCESS_TOKEN;
+    this.readMetadata = dependencies.lstat ?? lstat;
     this.readMarker = dependencies.readFile ?? readFile;
     this.realPath = dependencies.realpath ?? realpath;
-    this.writeMarker = dependencies.writeFile ?? writeFile;
+    this.renameFile = dependencies.rename ?? rename;
     this.activeWorkspaceRegistry.add(this.workspaceId);
   }
 
@@ -377,7 +474,7 @@ export class WorkspaceHandle {
       }
       const now = new Date(this.now()).toISOString();
       try {
-        await this.writeMarker(
+        await atomicWriteExclusive(
           sidecarPath,
           JSON.stringify({
             workspaceId: this.workspaceId,
@@ -386,9 +483,10 @@ export class WorkspaceHandle {
             abandonedAt: now,
           }),
           {
-            encoding: "utf8",
-            flag: "wx",
-            mode: 0o600,
+            lstat: this.readMetadata,
+            open: this.openFile,
+            rename: this.renameFile,
+            rm: this.remove,
           },
         );
       } catch (error) {
@@ -539,7 +637,10 @@ async function runStaleWorkspaceJanitor(
           entry.name,
           dependencies,
         );
-        if (sidecarResult.status === "invalid") continue;
+        if (sidecarResult.status === "invalid") {
+          fsCodes.add("INVALID_SIDECAR");
+          failureCount += 1;
+        }
         if (sidecarResult.status === "valid") {
           if (
             now - Date.parse(sidecarResult.sidecar.abandonedAt) <= staleMs
@@ -564,6 +665,8 @@ async function runStaleWorkspaceJanitor(
             rawFsCode(error) === "ENOENT" ||
             rawFsCode(error) === "ENOTDIR"
           ) {
+            fsCodes.add("INVALID_MARKER");
+            failureCount += 1;
             continue;
           }
           throw error;
@@ -573,6 +676,8 @@ async function runStaleWorkspaceJanitor(
           !markerMetadata.isFile() ||
           markerMetadata.size > 4096
         ) {
+          fsCodes.add("INVALID_MARKER");
+          failureCount += 1;
           continue;
         }
         const marker = parseWorkspaceMarker(
@@ -590,9 +695,13 @@ async function runStaleWorkspaceJanitor(
         if (
           !marker ||
           !leaseTimestamp ||
-          now - Date.parse(leaseTimestamp) <= staleMs ||
-          activelyRegistered
+          activelyRegistered ||
+          now - Date.parse(leaseTimestamp) <= staleMs
         ) {
+          if (!marker || !leaseTimestamp) {
+            fsCodes.add("INVALID_MARKER");
+            failureCount += 1;
+          }
           continue;
         }
         await remove(candidatePath, {
@@ -713,12 +822,14 @@ export async function createAiqichaWorkspace(
         activeWorkspaceRegistry: dependencies.activeWorkspaceRegistry,
         chmod: dependencies.chmod,
         emitEvent,
+        lstat: dependencies.lstat,
         now: dependencies.now,
+        open: dependencies.open,
         processToken,
         readFile: dependencies.readFile,
         realpath: dependencies.realpath,
+        rename: dependencies.rename,
         rm: dependencies.rm,
-        writeFile: dependencies.writeFile,
       },
     );
     let canonicalWorkspace: string;
@@ -735,12 +846,14 @@ export async function createAiqichaWorkspace(
       activeWorkspaceRegistry: dependencies.activeWorkspaceRegistry,
       chmod: dependencies.chmod,
       emitEvent,
+      lstat: dependencies.lstat,
       now: dependencies.now,
+      open: dependencies.open,
       processToken,
       readFile: dependencies.readFile,
       realpath: dependencies.realpath,
+      rename: dependencies.rename,
       rm: dependencies.rm,
-      writeFile: dependencies.writeFile,
     });
 
     try {

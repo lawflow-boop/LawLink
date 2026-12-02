@@ -1025,7 +1025,9 @@ git commit -m "fix: harden enterprise contact storage"
 - 每个导入 workspace 必须创建 `.lawlink-aiqicha-workspace.json` marker，权限 `0600`，包含与目录名一致的随机 `workspaceId`、`pid`、进程启动随机 `processToken`、`createdAt`、`updatedAt` 和 `state=ACTIVE`。
 - 当前 lease 假定单实例/单进程导入；多进程部署必须改用共享 lease，当前不支持。
 - 进程内 active workspace registry 与 `processToken` 同时命中时保守跳过；旧进程、PID 复用、未知 token 或 registry 缺失的 ACTIVE marker 超过 `staleWorkspaceMs` 后可清理。
-- cleanup 失败时使用 `wx` 创建独立 `.lawlink-aiqicha-workspace.abandoned.json` sidecar，权限 `0600`，不覆盖 marker；janitor 优先校验并使用 sidecar，不受 PID/registry 保护。
+- marker 与 abandoned sidecar 均先在同目录随机 `*.tmp` 上以 `wx`/`0600` 创建，完整写入并 `fsync`，目标不存在时才 rename；Windows `rename`/hard-link 返回 EBADF 时使用 `COPYFILE_EXCL` 独占发布并再次 fsync 目标，失败清理 temp，不覆盖已有目标。
+- cleanup 失败时创建独立 `.lawlink-aiqicha-workspace.abandoned.json` sidecar，包含 `workspaceId`、`processToken`、PID 和 `abandonedAt`，不修改 marker；janitor 优先校验 sidecar，不受 PID/registry 保护。
+- invalid sidecar 必须计入 failure count 和安全日志，然后继续按 ACTIVE marker/token/registry 规则判断；invalid marker 同样计数，不能永久静默保留。
 - sidecar 异常或创建失败只发安全事件，原始 cleanup 错误和后续重试语义保持不变。
 - `staleWorkspaceMs` 默认 24 小时；必须是有限整数且至少 1 小时。
 - janitor 失败只输出白名单 FS code 和通用计数，不输出路径、企业数据、电话或邮箱。

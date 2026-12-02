@@ -4,6 +4,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rm,
@@ -1548,8 +1549,75 @@ describe("parseAiqichaWorkbook", () => {
     expect(marker.processToken.length).toBeGreaterThan(10);
     expect(Number.isNaN(Date.parse(marker.createdAt))).toBe(false);
     expect(Number.isNaN(Date.parse(marker.updatedAt))).toBe(false);
+    expect(
+      (await readdir(path.join(privateRoot, workspaces[0]))).filter((name) =>
+        name.endsWith(".tmp"),
+      ),
+    ).toEqual([]);
+    await expect(
+      stat(path.join(privateRoot, workspaces[0], ABANDONED_SIDECAR)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
 
     await session.close();
+  });
+
+  it("marker 原子写入 fsync 失败时不暴露截断目标并清理 temp", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-atomic-marker-"),
+    );
+    tempDirectories.push(root);
+    const workspaceModule = await import(
+      "@/server/enterprise/import-workspace"
+    );
+    const createAiqichaWorkspace = (
+      workspaceModule as typeof workspaceModule & {
+        createAiqichaWorkspace?: (
+          tempDirectory: string,
+          options: {
+            dependencies?: { open?: typeof open };
+            staleMs: number;
+          },
+        ) => Promise<unknown>;
+      }
+    ).createAiqichaWorkspace;
+    if (!createAiqichaWorkspace) return;
+    const failingOpen: typeof open = (async (
+      filePath,
+      flags,
+      mode,
+    ) => {
+      const handle = await open(filePath, flags, mode);
+      return new Proxy(handle, {
+        get(target, property) {
+          if (property === "writeFile") {
+            return async (data: string | Buffer) => {
+              const text = String(data);
+              await target.writeFile(text.slice(0, 7));
+            };
+          }
+          if (property === "sync") {
+            return async () => {
+              throw Object.assign(new Error("synthetic fsync failure"), {
+                code: "EIO",
+              });
+            };
+          }
+          const value = Reflect.get(target, property);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }) as typeof open;
+
+    await expect(
+      createAiqichaWorkspace(root, {
+        staleMs: MIN_STALE_WORKSPACE_MS,
+        dependencies: { open: failingOpen },
+      }),
+    ).rejects.toBeDefined();
+
+    const privateRoot = path.join(root, PRIVATE_WORKSPACE_ROOT);
+    const entries = await readdir(privateRoot, { recursive: true });
+    expect(entries).toEqual([]);
   });
 
   it.each([
@@ -1836,7 +1904,10 @@ describe("parseAiqichaWorkbook", () => {
         activeWorkspaceRegistry: activeRegistry,
         processToken: "test-process-token",
         rm: async (...args) => {
-          if (fail) {
+          if (
+            fail &&
+            path.basename(String(args[0])) === path.basename(workspacePath)
+          ) {
             throw Object.assign(
               new Error(`private path ${workspacePath}`),
               { code: fsCode },
@@ -1888,6 +1959,8 @@ describe("parseAiqichaWorkbook", () => {
         ),
       ).toMatchObject({
         workspaceId: "lawlink-aiqicha-retry",
+        processToken: "test-process-token",
+        pid: process.pid,
         abandonedAt: expect.any(String),
       });
       expect(activeRegistry.has("lawlink-aiqicha-retry")).toBe(false);
@@ -1912,9 +1985,9 @@ describe("parseAiqichaWorkbook", () => {
         dependencies?: {
           activeWorkspaceRegistry?: Set<string>;
           emitEvent?: (event: Record<string, unknown>) => void;
+          open?: typeof open;
           processToken?: string;
           rm?: typeof rm;
-          writeFile?: typeof writeFile;
         },
       ) => { close(): Promise<void> };
     };
@@ -1938,23 +2011,47 @@ describe("parseAiqichaWorkbook", () => {
     let rmShouldFail = true;
     const events: Array<Record<string, unknown>> = [];
     const activeRegistry = new Set(["lawlink-aiqicha-abandon-fail"]);
+    const failingOpen: typeof open = (async (
+      filePath,
+      flags,
+      mode,
+    ) => {
+      const handle = await open(filePath, flags, mode);
+      return new Proxy(handle, {
+        get(target, property) {
+          if (property === "writeFile") {
+            return async (data: string | Buffer) => {
+              await target.writeFile(String(data).slice(0, 9));
+            };
+          }
+          if (property === "sync") {
+            return async () => {
+              throw Object.assign(new Error("synthetic fsync failure"), {
+                code: "EIO",
+              });
+            };
+          }
+          const value = Reflect.get(target, property);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }) as typeof open;
     const handle = new WorkspaceHandle(workspacePath, root, {
       activeWorkspaceRegistry: activeRegistry,
       emitEvent: (event) => events.push(event),
       processToken: "test-process-token",
       rm: async (targetPath, options) => {
-        if (rmShouldFail) {
+        if (
+          rmShouldFail &&
+          path.basename(String(targetPath)) === path.basename(workspacePath)
+        ) {
           throw Object.assign(new Error(`private path ${targetPath}`), {
             code: "EBUSY",
           });
         }
         return rm(targetPath, options);
       },
-      writeFile: async () => {
-        throw Object.assign(new Error("private marker path"), {
-          code: "EACCES",
-        });
-      },
+      open: failingOpen,
     });
 
     let caught: unknown;
@@ -1972,7 +2069,7 @@ describe("parseAiqichaWorkbook", () => {
         expect.objectContaining({ type: "cleanup_failed" }),
         expect.objectContaining({
           type: "mark_abandoned_failed",
-          fsCode: "EACCES",
+          fsCode: "EIO",
         }),
       ]),
     );
@@ -1983,6 +2080,9 @@ describe("parseAiqichaWorkbook", () => {
     await expect(
       stat(path.join(workspacePath, ABANDONED_SIDECAR)),
     ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(
+      (await readdir(workspacePath)).filter((name) => name.endsWith(".tmp")),
+    ).toEqual([]);
     expect(activeRegistry.has("lawlink-aiqicha-abandon-fail")).toBe(false);
 
     rmShouldFail = false;
@@ -2072,6 +2172,8 @@ describe("parseAiqichaWorkbook", () => {
       path.join(sidecarGood, ABANDONED_SIDECAR),
       JSON.stringify({
         workspaceId: "lawlink-aiqicha-sidecar-good",
+        processToken: "old-process-token",
+        pid: process.pid,
         abandonedAt: old.toISOString(),
       }),
       { encoding: "utf8", mode: 0o600 },
@@ -2087,7 +2189,7 @@ describe("parseAiqichaWorkbook", () => {
     );
     await writeFile(
       path.join(sidecarBad, ABANDONED_SIDECAR),
-      '{"workspaceId":"mismatch","abandonedAt":"not-a-date"}',
+      '{"workspaceId":"mismatch","processToken":"","pid":0,"abandonedAt":"not-a-date"}',
       { encoding: "utf8", mode: 0o600 },
     );
     const sidecarOversized = await createMarkedWorkspace(
@@ -2137,8 +2239,12 @@ describe("parseAiqichaWorkbook", () => {
     await expect(stat(noMarker)).resolves.toBeDefined();
     await expect(stat(badMarker)).resolves.toBeDefined();
     await expect(stat(abandonedBadMarker)).resolves.toBeDefined();
-    await expect(stat(sidecarBad)).resolves.toBeDefined();
-    await expect(stat(sidecarOversized)).resolves.toBeDefined();
+    await expect(stat(sidecarBad)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(stat(sidecarOversized)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     await expect(stat(mismatch)).resolves.toBeDefined();
     await expect(stat(unrelated)).resolves.toBeDefined();
     await session.close();
@@ -2242,6 +2348,72 @@ describe("parseAiqichaWorkbook", () => {
     expect(warnings[0]).toContain("fs_codes=EACCES");
     expect(warnings[0]).not.toContain(stale);
     await expect(stat(stale)).resolves.toBeDefined();
+    await workspace.handle.close();
+  });
+
+  it("invalid sidecar 计入 failure 后回退 marker，bad marker 也记录安全日志", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-invalid-metadata-"),
+    );
+    tempDirectories.push(root);
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    const fallback = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-sidecar-fallback",
+      workspaceMarker(
+        "lawlink-aiqicha-sidecar-fallback",
+        process.pid,
+        old,
+        { processToken: "old-process-token" },
+      ),
+    );
+    await writeFile(
+      path.join(fallback, ABANDONED_SIDECAR),
+      "",
+      { encoding: "utf8", mode: 0o600 },
+    );
+    const badMarker = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-invalid-marker-log",
+      "{partial",
+    );
+    const warnings: string[] = [];
+    const workspaceModule = await import(
+      "@/server/enterprise/import-workspace"
+    );
+    const createAiqichaWorkspace = (
+      workspaceModule as typeof workspaceModule & {
+        createAiqichaWorkspace?: (
+          tempDirectory: string,
+          options: {
+            dependencies?: {
+              logger?: { warn(message: string): void };
+            };
+            staleMs: number;
+          },
+        ) => Promise<{ handle: { close(): Promise<void> } }>;
+      }
+    ).createAiqichaWorkspace;
+    if (!createAiqichaWorkspace) return;
+
+    const workspace = await createAiqichaWorkspace(root, {
+      staleMs: MIN_STALE_WORKSPACE_MS,
+      dependencies: {
+        logger: {
+          warn: (message) => warnings.push(message),
+        },
+      },
+    });
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("failure_count=2");
+    expect(warnings[0]).toContain("INVALID_MARKER");
+    expect(warnings[0]).toContain("INVALID_SIDECAR");
+    expect(warnings[0]).not.toContain(fallback);
+    await expect(stat(fallback)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(stat(badMarker)).resolves.toBeDefined();
     await workspace.handle.close();
   });
 
