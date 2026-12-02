@@ -13,9 +13,14 @@ import {
   Contact,
   Compass,
   Megaphone,
-  BookText
+  BookText,
+  Building2
 } from "lucide-react";
 import type { NavCounts } from "@/server/layout/nav-counts";
+import {
+  enterpriseScopeFor,
+  type RoleUser,
+} from "@/lib/roles/catalog";
 
 export type NavItem = {
   label: string;
@@ -35,9 +40,16 @@ export const primaryNav: NavItem[] = [
   { label: "审批", href: "/approvals", icon: SquareCheck, countKey: "approvals" },
   { label: "日程", href: "/schedule", icon: CalendarDays },
   { label: "客户", href: "/clients", icon: Users, countKey: "clients" },
+  { label: "企业档案", href: "/enterprise", icon: Building2 },
   { label: "财务", href: "/finance", icon: CreditCard },
   { label: "报表", href: "/reports", icon: ChartColumn }
 ];
+
+export function canSeeEnterpriseNavigation(
+  user: RoleUser | null | undefined,
+) {
+  return Boolean(user && enterpriseScopeFor(user, "enterprise.read"));
+}
 
 // 原顶栏「应用」聚合入口：实务工具=全局弹窗；法律导航=外链；其余为独立页
 export const APP_ITEMS: { label: string; icon: LucideIcon; kind: "tools" | "link" | "external"; href?: string }[] = [

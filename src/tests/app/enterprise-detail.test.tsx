@@ -1,0 +1,170 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  revealEmail: vi.fn(),
+  revealPhone: vi.fn(),
+  search: vi.fn(),
+}));
+
+vi.mock("@/server/enterprise/client-actions", () => ({
+  revealEnterpriseEmailAction: mocks.revealEmail,
+  revealEnterprisePhoneAction: mocks.revealPhone,
+  searchEnterpriseArchiveAction: mocks.search,
+}));
+
+import { EnterpriseDetail } from "@/app/(app)/enterprise/_components/enterprise-detail";
+import type { EnterpriseArchiveDetail } from "@/server/enterprise/detail";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, reject, resolve };
+}
+
+const DETAIL: EnterpriseArchiveDetail = {
+  id: "enterprise-1",
+  name: "测试科技有限公司",
+  unifiedSocialCreditCode: "91440300MA5T000001",
+  legalRepresentative: "测试法人",
+  registrationStatus: "存续",
+  enterpriseType: "有限责任公司",
+  registeredCapital: {
+    raw: "1000万人民币",
+    amount: "10000000.0000",
+    currency: "CNY",
+    unit: "万",
+  },
+  paidCapital: {
+    raw: "500万人民币",
+    amount: "5000000.0000",
+    currency: "CNY",
+    unit: "万",
+  },
+  establishedAt: new Date("2020-01-02T00:00:00.000Z"),
+  approvedAt: new Date("2026-01-02T00:00:00.000Z"),
+  businessTermRaw: "2020-01-02 至 长期",
+  province: "广东省",
+  city: "深圳市",
+  district: "南山区",
+  registeredAddress: "深圳市南山区注册地址",
+  annualReportAddress: "深圳市南山区年报地址",
+  industry: "软件和信息技术服务业",
+  insuredCount: 18,
+  website: "https://example.test",
+  businessScope:
+    "软件开发；信息技术咨询；数据处理和存储支持服务；依法须经批准的项目，经相关部门批准后方可开展经营活动。",
+  updatedAt: new Date("2026-12-03T08:00:00.000Z"),
+  formerNames: [{ id: "former-1", name: "测试科技旧名有限公司" }],
+  identifiers: [
+    {
+      type: "TAXPAYER_ID",
+      label: null,
+      last4: "0001",
+      maskedValue: "***0001",
+    },
+  ],
+  phones: [
+    {
+      id: "phone-1",
+      kind: "PRIMARY",
+      maskedValue: "***0000",
+      last4: "0000",
+      verifiedAt: new Date("2026-12-01T00:00:00.000Z"),
+      isSourceManaged: false,
+    },
+    {
+      id: "phone-2",
+      kind: "OTHER",
+      maskedValue: "***1111",
+      last4: "1111",
+      verifiedAt: null,
+      isSourceManaged: true,
+    },
+  ],
+  emails: [
+    {
+      id: "email-1",
+      kind: "PRIMARY",
+      maskedValue: "***ecom",
+      last4: "ecom",
+      verifiedAt: null,
+      isSourceManaged: false,
+    },
+  ],
+  linkedClients: [{ id: "client-1", name: "已关联客户有限公司" }],
+  salesLeads: [],
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+afterEach(cleanup);
+
+describe("企业档案详情", () => {
+  it("按分区展示完整信息，联系方式默认只显示 mask 且不出现内部备注", () => {
+    render(<EnterpriseDetail detail={DETAIL} />);
+
+    expect(screen.getByRole("heading", { name: "测试科技有限公司" })).toBeVisible();
+    expect(screen.getByText("91440300MA5T000001")).toBeVisible();
+    expect(screen.getByText(/软件开发；信息技术咨询/)).toBeInTheDocument();
+    expect(screen.getByText("深圳市南山区注册地址")).toBeVisible();
+    expect(screen.getByText("深圳市南山区年报地址")).toBeVisible();
+    expect(screen.getByText("广东省 · 深圳市 · 南山区")).toBeVisible();
+    expect(screen.getByText("测试科技旧名有限公司")).toBeVisible();
+    expect(screen.getByText("***0001")).toBeVisible();
+    expect(screen.getByText("***0000")).toBeVisible();
+    expect(screen.getByText("***ecom")).toBeVisible();
+    expect(screen.queryByText("内部备注")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "已关联客户有限公司" })).toHaveAttribute(
+      "href",
+      "/clients/client-1",
+    );
+    expect(screen.getByText(/销售机会将在后续 CRM 阶段接入/)).toBeVisible();
+  });
+
+  it("电话只揭示所点击行，显示 loading 后替换为该行完整值", async () => {
+    const pending = deferred<string>();
+    mocks.revealPhone.mockReturnValueOnce(pending.promise);
+    render(<EnterpriseDetail detail={DETAIL} />);
+    const phoneList = screen.getByRole("list", { name: "企业电话" });
+    const first = within(phoneList).getByRole("listitem", { name: /尾号 0000/ });
+    const second = within(phoneList).getByRole("listitem", { name: /尾号 1111/ });
+
+    fireEvent.click(
+      within(first).getByRole("button", { name: "查看完整电话，尾号 0000" }),
+    );
+    expect(
+      within(first).getByRole("button", { name: /正在读取完整电话/ }),
+    ).toBeDisabled();
+
+    await act(async () => pending.resolve("13800000000"));
+    expect(await within(first).findByText("13800000000")).toBeVisible();
+    expect(within(second).getByText("***1111")).toBeVisible();
+    expect(screen.queryByText("13911111111")).not.toBeInTheDocument();
+    expect(mocks.revealPhone).toHaveBeenCalledWith("phone-1");
+  });
+
+  it("邮箱揭示失败只显示该行错误，不暴露多余值", async () => {
+    mocks.revealEmail.mockRejectedValueOnce(new Error("raw audit failure"));
+    render(<EnterpriseDetail detail={DETAIL} />);
+    const emailList = screen.getByRole("list", { name: "企业邮箱" });
+    const row = within(emailList).getByRole("listitem", { name: /尾号 ecom/ });
+
+    fireEvent.click(
+      within(row).getByRole("button", { name: "查看完整邮箱，尾号 ecom" }),
+    );
+
+    await waitFor(() =>
+      expect(within(row).getByRole("alert")).toHaveTextContent(/读取失败/),
+    );
+    expect(within(row).getByText("***ecom")).toBeVisible();
+    expect(within(row).queryByText("raw audit failure")).not.toBeInTheDocument();
+    expect(mocks.revealEmail).toHaveBeenCalledWith("email-1");
+  });
+});

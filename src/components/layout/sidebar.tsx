@@ -22,7 +22,12 @@ import {
   DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { primaryNav, APP_ITEMS, type NavItem } from "./nav-config";
+import {
+  primaryNav,
+  APP_ITEMS,
+  canSeeEnterpriseNavigation,
+  type NavItem,
+} from "./nav-config";
 
 /** v0.42 项1: 侧栏品牌（可在管理后台 → 律所信息配置） */
 export type FirmBrand = {
@@ -85,6 +90,9 @@ export function NavContent({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools
   }, [user, pathname]);
 
   const visible = (item: NavItem) => {
+    if (item.href === "/enterprise") {
+      return Boolean(user && canSeeEnterpriseNavigation(user));
+    }
     if (!PERMISSION_BY_HREF[item.href]) return true;
     if (!user) return false;
     // 报表页按页面同口径判定（内置岗位仅主任律师可进入），避免入口可见但点进去被重定向回工作台
