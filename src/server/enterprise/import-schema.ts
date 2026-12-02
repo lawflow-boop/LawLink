@@ -43,12 +43,6 @@ export const AIQICHA_HEADERS = AIQICHA_COLUMNS.map(
   (column) => column.header,
 ) as readonly string[];
 
-export const AIQICHA_COLUMN_NUMBER = Object.freeze(
-  Object.fromEntries(
-    AIQICHA_COLUMNS.map((column, index) => [column.key, index + 1]),
-  ),
-) as Readonly<Record<AiqichaColumnKey, number>>;
-
 export type AiqichaHeaderValidation =
   | { ok: true }
   | {

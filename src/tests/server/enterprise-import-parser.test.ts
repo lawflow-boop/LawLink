@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import ExcelJS from "exceljs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -78,6 +80,17 @@ const COLUMN = {
 const FAKE_USCC = "91310101MA1FL00001";
 const SECOND_FAKE_USCC = "91310101MA1FL00002";
 const tempDirectories: string[] = [];
+const nodeRequire = createRequire(import.meta.url);
+
+interface TestZipArchive {
+  file(name: string, content: string | Buffer): void;
+  generate(options: {
+    type: "nodebuffer";
+    compression: "DEFLATE";
+  }): Buffer;
+}
+
+const PizZip = nodeRequire("pizzip") as new () => TestZipArchive;
 
 function makeRow(values: Partial<Record<number, unknown>> = {}): unknown[] {
   return Array.from({ length: AIQICHA_COLUMN_COUNT }, (_, index) =>
@@ -89,11 +102,15 @@ async function workbookBuffer(options: {
   headers?: readonly unknown[];
   rows?: readonly unknown[][];
   extraHeaderValue?: string;
+  preludeRows?: readonly unknown[][];
 } = {}): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet("公司查询导出数据");
-  sheet.addRow(["企业查询导出数据"]);
-  sheet.addRow(["导出说明"]);
+  const preludeRows = options.preludeRows ?? [
+    ["企业查询导出数据"],
+    ["导出说明"],
+  ];
+  for (const row of preludeRows) sheet.addRow(row);
 
   const headers = [...(options.headers ?? EXPECTED_HEADERS)];
   if (options.extraHeaderValue) headers.push(options.extraHeaderValue);
@@ -101,6 +118,14 @@ async function workbookBuffer(options: {
 
   for (const row of options.rows ?? []) sheet.addRow(row);
   return Buffer.from(await workbook.xlsx.writeBuffer());
+}
+
+function zipBuffer(files: Record<string, string | Buffer>): Buffer {
+  const zip = new PizZip();
+  for (const [name, content] of Object.entries(files)) {
+    zip.file(name, content);
+  }
+  return zip.generate({ type: "nodebuffer", compression: "DEFLATE" });
 }
 
 function validRow(overrides: Partial<Record<number, unknown>> = {}): unknown[] {
@@ -406,11 +431,41 @@ describe("parseAiqichaWorkbook", () => {
     );
   });
 
+  it("把常见中文数字参保人数解析为整数", async () => {
+    const buffer = await workbookBuffer({
+      rows: [
+        validRow({
+          [COLUMN.name]: "中文参保一测试有限公司",
+          [COLUMN.uscc]: "91310101MA1FL00061",
+          [COLUMN.insuredCount]: "一人",
+        }),
+        validRow({
+          [COLUMN.name]: "中文参保十二测试有限公司",
+          [COLUMN.uscc]: "91310101MA1FL00062",
+          [COLUMN.insuredCount]: "十二人",
+        }),
+        validRow({
+          [COLUMN.name]: "中文参保百人测试有限公司",
+          [COLUMN.uscc]: "91310101MA1FL00063",
+          [COLUMN.insuredCount]: "一百零二人",
+        }),
+      ],
+    });
+
+    const result = await parseAiqichaWorkbook(buffer);
+
+    expect(result.rows.map((row) => row.insuredCount)).toEqual([1, 12, 102]);
+    expect(result.errors).toEqual([]);
+  });
+
   it("保留重复 USCC 的两行并仅报告后续重复源行，交由导入器分类", async () => {
     const buffer = await workbookBuffer({
       rows: [
         validRow({ [COLUMN.name]: "重复甲测试有限公司" }),
-        validRow({ [COLUMN.name]: "重复乙测试有限公司" }),
+        validRow({
+          [COLUMN.name]: "重复乙测试有限公司",
+          [COLUMN.uscc]: " 91-310101-ma1fl00001 ",
+        }),
       ],
     });
 
@@ -423,6 +478,23 @@ describe("parseAiqichaWorkbook", () => {
     ]);
     expect(result.duplicateUsccRows).toEqual([5]);
     expect(result.errors).toEqual([]);
+  });
+
+  it("把 USCC 统一返回为规范化 18 位值，非法值返回 null", async () => {
+    const buffer = await workbookBuffer({
+      rows: [
+        validRow({ [COLUMN.uscc]: " 91-310101-ma1fl00001 " }),
+        validRow({
+          [COLUMN.name]: "非法 USCC 测试有限公司",
+          [COLUMN.uscc]: "PRIVATE-INVALID-USCC",
+        }),
+      ],
+    });
+
+    const result = await parseAiqichaWorkbook(buffer);
+
+    expect(result.rows[0].unifiedSocialCreditCode).toBe(FAKE_USCC);
+    expect(result.rows[1].unifiedSocialCreditCode).toBeNull();
   });
 
   it("按指定批大小 yield 数据行批次", async () => {
@@ -475,6 +547,218 @@ describe("parseAiqichaWorkbook", () => {
     await expect(
       parseAiqichaWorkbook(oleBuffer, { fileName: "data.xlsx" }),
     ).rejects.toMatchObject({ code: "INVALID_FILE_TYPE" });
+  });
+
+  it("拒绝 DOCX 和普通 ZIP 伪装为 xlsx", async () => {
+    const docxLike = zipBuffer({
+      "[Content_Types].xml":
+        '<Types><Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      "_rels/.rels": "<Relationships/>",
+      "word/document.xml": "<document>synthetic</document>",
+      "xl/workbook.xml": "<workbook/>",
+    });
+    const ordinaryZip = zipBuffer({
+      "notes.txt": "synthetic",
+      "assets/data.bin": Buffer.from([1, 2, 3]),
+    });
+
+    await expect(
+      parseAiqichaWorkbook(docxLike, { fileName: "renamed.xlsx" }),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+    await expect(
+      parseAiqichaWorkbook(ordinaryZip, { fileName: "renamed.xlsx" }),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
+  it("第 28 列或更远存在内容时返回行错误并计入失败行", async () => {
+    const row = validRow();
+    row[27] = "UNEXPECTED-SYNTHETIC-VALUE";
+    const buffer = await workbookBuffer({ rows: [row] });
+
+    const result = await parseAiqichaWorkbook(buffer);
+
+    expect(result.rows).toHaveLength(1);
+    expect(result.errors).toContainEqual({
+      row: 4,
+      column: 28,
+      header: null,
+      reason: "UNEXPECTED_COLUMN_DATA",
+    });
+    expect(result.failedRows).toBe(1);
+  });
+
+  it("表头必须严格位于第 3 行，表头下移到第 4 行时拒绝", async () => {
+    const buffer = await workbookBuffer({
+      preludeRows: [
+        ["企业查询导出数据"],
+        ["导出说明"],
+        [null],
+      ],
+      rows: [validRow()],
+    });
+
+    await expect(parseAiqichaWorkbook(buffer)).rejects.toMatchObject({
+      code: "INVALID_HEADER",
+    });
+  });
+
+  it("表头列下移或第 3 行为空时同样拒绝", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("公司查询导出数据");
+    sheet.addRow(["企业查询导出数据"]);
+    sheet.addRow(["导出说明"]);
+    sheet.addRow([]);
+    sheet.getCell("A4").value = EXPECTED_HEADERS[0];
+    for (let index = 1; index < EXPECTED_HEADERS.length; index += 1) {
+      sheet.getCell(4, index + 1).value = EXPECTED_HEADERS[index];
+    }
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+
+    await expect(parseAiqichaWorkbook(buffer)).rejects.toMatchObject({
+      code: "INVALID_HEADER",
+    });
+  });
+
+  it("有界读取 stream 并执行签名与结构预检", async () => {
+    const validBuffer = await workbookBuffer({ rows: [validRow()] });
+    const stream = Readable.from([
+      validBuffer.subarray(0, 11),
+      validBuffer.subarray(11),
+    ]);
+
+    const result = await parseAiqichaWorkbook(stream, {
+      fileName: "stream-synthetic.xlsx",
+    });
+
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].unifiedSocialCreditCode).toBe(FAKE_USCC);
+  });
+
+  it("stream 缺少文件名或签名错误时拒绝，且不能绕过结构预检", async () => {
+    await expect(
+      parseAiqichaWorkbook(Readable.from([Buffer.from("not-a-zip")])),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED_FILE_TYPE" });
+
+    await expect(
+      parseAiqichaWorkbook(Readable.from([Buffer.from("not-a-zip")]), {
+        fileName: "renamed.xlsx",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_FILE_TYPE" });
+
+    await expect(
+      parseAiqichaWorkbook(
+        Readable.from([zipBuffer({ "notes.txt": "synthetic" })]),
+        { fileName: "ordinary.xlsx" },
+      ),
+    ).rejects.toMatchObject({ code: "INVALID_XLSX_STRUCTURE" });
+  });
+
+  it("拒绝无效 MIME 类型", async () => {
+    const buffer = await workbookBuffer({ rows: [validRow()] });
+
+    await expect(
+      parseAiqichaWorkbook(buffer, {
+        fileName: "synthetic.xlsx",
+        mimeType: "application/pdf",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_MIME_TYPE" });
+  });
+
+  it("限制压缩文件大小、entry 数、单 entry 和总解压大小", async () => {
+    const buffer = await workbookBuffer({ rows: [validRow()] });
+
+    await expect(
+      parseAiqichaWorkbook(buffer, {
+        limits: { maxCompressedBytes: buffer.length - 1 },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+    await expect(
+      parseAiqichaWorkbook(buffer, {
+        limits: { maxEntries: 2 },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+    await expect(
+      parseAiqichaWorkbook(buffer, {
+        limits: { maxEntryUncompressedBytes: 128 },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+    await expect(
+      parseAiqichaWorkbook(buffer, {
+        limits: { maxTotalUncompressedBytes: 128 },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+  });
+
+  it("拒绝超过压缩比限制的工作簿", async () => {
+    const buffer = await workbookBuffer({ rows: [validRow()] });
+
+    await expect(
+      parseAiqichaWorkbook(buffer, {
+        limits: { maxCompressionRatio: 1 },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+  });
+
+  it("拒绝超长单元格、超过最大行/列和收集行数限制", async () => {
+    const longCell = validRow({
+      [COLUMN.name]: `合成${"长".repeat(200)}有限公司`,
+    });
+    const wideRow = validRow();
+    wideRow.length = 32;
+    wideRow[30] = "synthetic-column";
+    const threeRows = await workbookBuffer({
+      rows: [
+        validRow({
+          [COLUMN.name]: "限制一测试有限公司",
+          [COLUMN.uscc]: "91310101MA1FL00041",
+        }),
+        validRow({
+          [COLUMN.name]: "限制二测试有限公司",
+          [COLUMN.uscc]: "91310101MA1FL00042",
+        }),
+        validRow({
+          [COLUMN.name]: "限制三测试有限公司",
+          [COLUMN.uscc]: "91310101MA1FL00043",
+        }),
+      ],
+    });
+
+    await expect(
+      parseAiqichaWorkbook(await workbookBuffer({ rows: [longCell] }), {
+        limits: { maxCellCharacters: 50 },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+    await expect(
+      parseAiqichaWorkbook(await workbookBuffer({ rows: [wideRow] }), {
+        limits: { maxColumns: 29 },
+      }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+    await expect(
+      parseAiqichaWorkbook(threeRows, { limits: { maxRows: 5 } }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+    await expect(
+      parseAiqichaWorkbook(threeRows, { limits: { maxCollectedRows: 1 } }),
+    ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
+  });
+
+  it("重复读取同一安全重封装工作簿保持确定性", async () => {
+    const buffer = await workbookBuffer({
+      rows: [
+        validRow({
+          [COLUMN.name]: "确定性测试有限公司",
+          [COLUMN.uscc]: "91310101MA1FL00051",
+        }),
+      ],
+    });
+
+    for (let iteration = 0; iteration < 12; iteration += 1) {
+      const result = await parseAiqichaWorkbook(buffer);
+      expect(result.rows).toHaveLength(1);
+      expect(result.rows[0].sourceRow).toBe(4);
+      expect(result.rows[0].unifiedSocialCreditCode).toBe(
+        "91310101MA1FL00051",
+      );
+    }
   });
 
   it("支持从 .xlsx 路径流式读取而不是读取整个工作簿到内存", async () => {

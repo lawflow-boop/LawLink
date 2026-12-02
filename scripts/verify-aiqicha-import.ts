@@ -39,6 +39,7 @@ async function main(): Promise<void> {
   const result = await parseAiqichaWorkbook(filePath);
   console.log(`rows=${result.totalRows}`);
   console.log(`headers=${AIQICHA_COLUMN_COUNT}`);
+  console.log(`failed_rows=${result.failedRows}`);
   console.log(`valid_uscc=${result.validUsccRows}`);
   console.log(`invalid_uscc=${result.invalidUsccRows}`);
   console.log(`duplicate_uscc=${result.duplicateUsccRows.length}`);

@@ -1,4 +1,4 @@
-import { open } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -20,15 +20,76 @@ import {
 } from "@/server/enterprise/import-schema";
 
 const DEFAULT_BATCH_SIZE = 500;
+const XLSX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const XLSX_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const OLE_SIGNATURE = Buffer.from([
   0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1,
 ]);
 const USCC_PATTERN = /^[0-9A-HJ-NPQRTUWXY]{18}$/;
-const UNZIPPER_END_FIX = Symbol.for(
-  "lawlink.exceljs.unzipper-buffered-end-fix",
-);
+const MIN_COMPRESSION_RATIO_CHECK_BYTES = 1024;
+const CHINESE_DIGITS: Readonly<Record<string, number>> = {
+  零: 0,
+  〇: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+const CHINESE_SMALL_UNITS: Readonly<Record<string, number>> = {
+  十: 10,
+  百: 100,
+  千: 1000,
+};
+
+const REQUIRED_XLSX_PARTS = [
+  "[Content_Types].xml",
+  "_rels/.rels",
+  "xl/workbook.xml",
+  "xl/_rels/workbook.xml.rels",
+] as const;
+
+const SAFE_REPACK_ORDER = [
+  "[Content_Types].xml",
+  "_rels/.rels",
+  "xl/workbook.xml",
+  "xl/_rels/workbook.xml.rels",
+  "xl/sharedStrings.xml",
+  "xl/styles.xml",
+] as const;
+
 const nodeRequire = createRequire(import.meta.url);
+
+export interface AiqichaImportLimits {
+  maxCompressedBytes: number;
+  maxEntryUncompressedBytes: number;
+  maxTotalUncompressedBytes: number;
+  maxEntries: number;
+  maxCompressionRatio: number;
+  maxRows: number;
+  maxColumns: number;
+  maxCellCharacters: number;
+  maxCollectedRows: number;
+}
+
+export const DEFAULT_AIQICHA_LIMITS: Readonly<AiqichaImportLimits> =
+  Object.freeze({
+    maxCompressedBytes: 64 * 1024 * 1024,
+    maxEntryUncompressedBytes: 64 * 1024 * 1024,
+    maxTotalUncompressedBytes: 256 * 1024 * 1024,
+    maxEntries: 4096,
+    maxCompressionRatio: 120,
+    maxRows: 100_000,
+    maxColumns: 1024,
+    maxCellCharacters: 32_767,
+    maxCollectedRows: 50_000,
+  });
 
 export type AiqichaWorkbookInput =
   | string
@@ -37,17 +98,22 @@ export type AiqichaWorkbookInput =
   | NodeJS.ReadableStream;
 
 export interface AiqichaParseOptions {
-  /** Used to validate the original extension for stream or buffer inputs. */
+  /** Required for generic streams; fs.ReadStream paths are inferred automatically. */
   fileName?: string;
+  mimeType?: string;
   batchSize?: number;
+  limits?: Partial<AiqichaImportLimits>;
 }
 
 export type AiqichaImportErrorCode =
   | "UNSUPPORTED_FILE_TYPE"
+  | "INVALID_MIME_TYPE"
   | "INVALID_FILE_TYPE"
+  | "INVALID_XLSX_STRUCTURE"
   | "INVALID_XLSX"
   | "INVALID_HEADER"
-  | "INVALID_BATCH_SIZE";
+  | "INVALID_BATCH_SIZE"
+  | "WORKBOOK_LIMIT_EXCEEDED";
 
 export class AiqichaImportError extends Error {
   readonly code: AiqichaImportErrorCode;
@@ -107,6 +173,7 @@ export interface AiqichaParsedRow {
   emails: string[];
   primaryEmail: string | null;
   moreEmails: string[];
+  /** 仅返回通过格式校验并规范化为大写、无空白的 18 位 USCC。 */
   unifiedSocialCreditCode: string | null;
   taxpayerId: string | null;
   registrationNumber: string | null;
@@ -129,15 +196,11 @@ export interface AiqichaParseBatch {
 
 export interface AiqichaParseResult extends AiqichaParseBatch {
   totalRows: number;
+  failedRows: number;
   validUsccRows: number;
   invalidUsccRows: number;
   missingPhoneRows: number;
   validDateValues: number;
-}
-
-interface PreparedWorkbookInput {
-  source: string | Readable;
-  fileName: string | null;
 }
 
 interface ParsedCapitalFields {
@@ -145,6 +208,65 @@ interface ParsedCapitalFields {
   amount: string | null;
   unit: string | null;
   currency: string | null;
+}
+
+interface ActualRowValues {
+  values: (string | null)[];
+  extraColumns: number[];
+  hasContent: boolean;
+}
+
+interface PizZipEntryData {
+  compressedSize?: number;
+  uncompressedSize?: number;
+}
+
+interface PizZipEntry {
+  dir: boolean;
+  _data?: PizZipEntryData | null;
+  asNodeBuffer(): Buffer;
+}
+
+interface PizZipArchive {
+  files: Record<string, PizZipEntry>;
+  file(name: string): PizZipEntry | null;
+  file(name: string, content: Buffer): void;
+  generate(options: {
+    type: "nodebuffer";
+    compression: "DEFLATE";
+  }): Buffer | Uint8Array;
+}
+
+type PizZipConstructor = new (
+  input?: Buffer | Uint8Array | string,
+) => PizZipArchive;
+
+const PizZip = nodeRequire("pizzip") as PizZipConstructor;
+
+function workbookLimitError(): AiqichaImportError {
+  return new AiqichaImportError(
+    "WORKBOOK_LIMIT_EXCEEDED",
+    "工作簿超过允许的安全处理限制",
+  );
+}
+
+function resolveLimits(
+  overrides: Partial<AiqichaImportLimits> = {},
+): AiqichaImportLimits {
+  const limits = { ...DEFAULT_AIQICHA_LIMITS, ...overrides };
+  for (const value of Object.values(limits)) {
+    if (!Number.isInteger(value) || value < 1) {
+      throw workbookLimitError();
+    }
+  }
+  if (
+    limits.maxColumns < AIQICHA_COLUMN_COUNT ||
+    limits.maxRows < AIQICHA_HEADER_ROW ||
+    limits.maxCompressionRatio < 1
+  ) {
+    throw workbookLimitError();
+  }
+  return limits;
 }
 
 function fileExtension(fileName: string): string {
@@ -160,12 +282,25 @@ function assertXlsxExtension(fileName: string | null): void {
   }
 }
 
+function assertXlsxMimeType(mimeType: string | undefined): void {
+  if (!mimeType) return;
+  const normalized = mimeType.split(";", 1)[0].trim().toLowerCase();
+  if (normalized !== XLSX_MIME_TYPE) {
+    throw new AiqichaImportError(
+      "INVALID_MIME_TYPE",
+      "文件 MIME 类型不是标准 XLSX 工作簿",
+    );
+  }
+}
+
 function assertZipSignature(signature: Buffer): void {
   if (
     signature.length < XLSX_SIGNATURE.length ||
     !signature.subarray(0, XLSX_SIGNATURE.length).equals(XLSX_SIGNATURE)
   ) {
-    const isOle = signature.subarray(0, OLE_SIGNATURE.length).equals(OLE_SIGNATURE);
+    const isOle = signature
+      .subarray(0, OLE_SIGNATURE.length)
+      .equals(OLE_SIGNATURE);
     throw new AiqichaImportError(
       "INVALID_FILE_TYPE",
       isOle
@@ -175,43 +310,277 @@ function assertZipSignature(signature: Buffer): void {
   }
 }
 
-async function readPathSignature(filePath: string): Promise<Buffer> {
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    handle = await open(filePath, "r");
-    const buffer = Buffer.alloc(8);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, bytesRead);
-  } catch {
-    throw new AiqichaImportError(
-      "INVALID_FILE_TYPE",
-      "无法读取指定的 .xlsx 文件",
-    );
-  } finally {
-    await handle?.close();
-  }
+function streamFileName(input: NodeJS.ReadableStream): string | null {
+  const streamPath = (input as { path?: unknown }).path;
+  return typeof streamPath === "string" ? streamPath : null;
 }
 
-async function prepareWorkbookInput(
+function streamChunkBuffer(chunk: unknown): Buffer | null {
+  if (Buffer.isBuffer(chunk)) return chunk;
+  if (typeof chunk === "string") return Buffer.from(chunk);
+  if (ArrayBuffer.isView(chunk)) {
+    return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  }
+  return null;
+}
+
+async function readStreamBounded(
+  input: NodeJS.ReadableStream,
+  maxBytes: number,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+
+  try {
+    for await (const chunk of input as NodeJS.ReadableStream &
+      AsyncIterable<unknown>) {
+      const buffer = streamChunkBuffer(chunk);
+      if (!buffer) {
+        throw new AiqichaImportError(
+          "INVALID_FILE_TYPE",
+          "文件流返回了不支持的数据块",
+        );
+      }
+      total += buffer.length;
+      if (total > maxBytes) {
+        (input as NodeJS.ReadableStream & { destroy?: () => void }).destroy?.();
+        throw workbookLimitError();
+      }
+      chunks.push(buffer);
+    }
+  } catch (error) {
+    if (error instanceof AiqichaImportError) throw error;
+    throw new AiqichaImportError(
+      "INVALID_FILE_TYPE",
+      "读取 .xlsx 文件流失败",
+    );
+  }
+
+  return Buffer.concat(chunks, total);
+}
+
+async function readWorkbookBytes(
   input: AiqichaWorkbookInput,
   options: AiqichaParseOptions,
-): Promise<PreparedWorkbookInput> {
+  limits: AiqichaImportLimits,
+): Promise<Buffer> {
+  assertXlsxMimeType(options.mimeType);
+
+  let bytes: Buffer;
   if (typeof input === "string") {
     assertXlsxExtension(input);
     assertXlsxExtension(options.fileName ?? null);
-    assertZipSignature(await readPathSignature(input));
-    return { source: input, fileName: options.fileName ?? input };
+    try {
+      const info = await stat(input);
+      if (!info.isFile() || info.size > limits.maxCompressedBytes) {
+        throw workbookLimitError();
+      }
+      bytes = await readFile(input);
+    } catch (error) {
+      if (error instanceof AiqichaImportError) throw error;
+      throw new AiqichaImportError(
+        "INVALID_FILE_TYPE",
+        "无法读取指定的 .xlsx 文件",
+      );
+    }
+  } else if (Buffer.isBuffer(input) || input instanceof Uint8Array) {
+    assertXlsxExtension(options.fileName ?? null);
+    bytes = Buffer.isBuffer(input) ? input : Buffer.from(input);
+  } else {
+    const fileName = options.fileName ?? streamFileName(input);
+    if (!fileName) {
+      throw new AiqichaImportError(
+        "UNSUPPORTED_FILE_TYPE",
+        "文件流必须提供 .xlsx 文件名",
+      );
+    }
+    assertXlsxExtension(fileName);
+    bytes = await readStreamBounded(input, limits.maxCompressedBytes);
   }
 
-  assertXlsxExtension(options.fileName ?? null);
+  if (bytes.length > limits.maxCompressedBytes) {
+    throw workbookLimitError();
+  }
+  assertZipSignature(bytes);
+  return bytes;
+}
 
-  if (Buffer.isBuffer(input) || input instanceof Uint8Array) {
-    const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input);
-    assertZipSignature(buffer);
-    return { source: Readable.from([buffer]), fileName: options.fileName ?? null };
+function entrySizes(entry: PizZipEntry): {
+  compressed: number;
+  uncompressed: number;
+} {
+  const compressed = entry._data?.compressedSize;
+  const uncompressed = entry._data?.uncompressedSize;
+  if (
+    typeof compressed !== "number" ||
+    !Number.isFinite(compressed) ||
+    compressed < 0 ||
+    typeof uncompressed !== "number" ||
+    !Number.isFinite(uncompressed) ||
+    uncompressed < 0
+  ) {
+    throw new AiqichaImportError(
+      "INVALID_XLSX_STRUCTURE",
+      "XLSX ZIP 条目元数据无效",
+    );
+  }
+  return { compressed, uncompressed };
+}
+
+function isDocxMarker(fileName: string): boolean {
+  const normalized = fileName.toLowerCase();
+  return (
+    normalized === "word/document.xml" ||
+    normalized.startsWith("word/") ||
+    normalized === "xl/vbaproject.bin"
+  );
+}
+
+function hasRequiredStructure(fileNames: readonly string[]): boolean {
+  const names = new Set(fileNames);
+  return REQUIRED_XLSX_PARTS.every((required) => names.has(required));
+}
+
+function firstWorksheetName(fileNames: readonly string[]): string | null {
+  const worksheets = fileNames
+    .map((name) => {
+      const match = name.match(/^xl\/worksheets\/sheet(\d+)\.xml$/i);
+      return match ? { name, number: Number(match[1]) } : null;
+    })
+    .filter(
+      (item): item is {
+        name: string;
+        number: number;
+      } => Boolean(item),
+    )
+    .sort((left, right) => left.number - right.number);
+  return worksheets[0]?.name ?? null;
+}
+
+function createDeterministicWorkbookBuffer(
+  bytes: Buffer,
+  limits: AiqichaImportLimits,
+): Buffer {
+  let zip: PizZipArchive;
+  try {
+    zip = new PizZip(bytes);
+  } catch {
+    throw new AiqichaImportError(
+      "INVALID_XLSX_STRUCTURE",
+      "无法解析 XLSX ZIP 结构",
+    );
   }
 
-  return { source: input as Readable, fileName: options.fileName ?? null };
+  const fileEntries = Object.entries(zip.files).filter(
+    ([, entry]) => !entry.dir,
+  );
+  const fileNames = fileEntries.map(([name]) => name);
+
+  if (fileEntries.length > limits.maxEntries) {
+    throw workbookLimitError();
+  }
+  if (!hasRequiredStructure(fileNames) || fileNames.some(isDocxMarker)) {
+    throw new AiqichaImportError(
+      "INVALID_XLSX_STRUCTURE",
+      "文件不是标准 XLSX 工作簿结构",
+    );
+  }
+
+  let totalUncompressed = 0;
+  for (const [, entry] of fileEntries) {
+    const { compressed, uncompressed } = entrySizes(entry);
+    if (uncompressed > limits.maxEntryUncompressedBytes) {
+      throw workbookLimitError();
+    }
+    totalUncompressed += uncompressed;
+    if (totalUncompressed > limits.maxTotalUncompressedBytes) {
+      throw workbookLimitError();
+    }
+    if (
+      uncompressed >= MIN_COMPRESSION_RATIO_CHECK_BYTES &&
+      uncompressed / Math.max(compressed, 1) > limits.maxCompressionRatio
+    ) {
+      throw workbookLimitError();
+    }
+  }
+
+  const worksheetName = firstWorksheetName(fileNames);
+  if (!worksheetName) {
+    throw new AiqichaImportError(
+      "INVALID_XLSX_STRUCTURE",
+      "XLSX 工作簿缺少工作表",
+    );
+  }
+
+  const loadedEntries = new Map<string, Buffer>();
+  let totalActualUncompressed = 0;
+  const readEntry = (name: string): Buffer => {
+    const cached = loadedEntries.get(name);
+    if (cached) return cached;
+
+    const entry = zip.file(name);
+    if (!entry || entry.dir) {
+      throw new AiqichaImportError(
+        "INVALID_XLSX_STRUCTURE",
+        "XLSX 工作簿缺少必要条目",
+      );
+    }
+
+    let buffer: Buffer;
+    try {
+      buffer = Buffer.from(entry.asNodeBuffer());
+    } catch {
+      throw new AiqichaImportError(
+        "INVALID_XLSX_STRUCTURE",
+        "XLSX ZIP 条目无法安全解压",
+      );
+    }
+    if (buffer.length > limits.maxEntryUncompressedBytes) {
+      throw workbookLimitError();
+    }
+    totalActualUncompressed += buffer.length;
+    if (totalActualUncompressed > limits.maxTotalUncompressedBytes) {
+      throw workbookLimitError();
+    }
+    loadedEntries.set(name, buffer);
+    return buffer;
+  };
+
+  const contentTypes = readEntry("[Content_Types].xml").toString("utf8");
+  if (
+    !/spreadsheetml\.sheet\.main\+xml/i.test(contentTypes) ||
+    /wordprocessingml|macroEnabled/i.test(contentTypes)
+  ) {
+    throw new AiqichaImportError(
+      "INVALID_XLSX_STRUCTURE",
+      "文件内容类型不是标准 XLSX 工作簿",
+    );
+  }
+
+  const safeEntries = [
+    ...SAFE_REPACK_ORDER.filter((name) => zip.file(name)),
+    worksheetName,
+  ];
+  const safeZip = new PizZip();
+  for (const name of safeEntries) {
+    safeZip.file(name, readEntry(name));
+  }
+
+  let safeBuffer: Buffer;
+  try {
+    safeBuffer = Buffer.from(
+      safeZip.generate({ type: "nodebuffer", compression: "DEFLATE" }),
+    );
+  } catch {
+    throw new AiqichaImportError(
+      "INVALID_XLSX_STRUCTURE",
+      "无法创建安全 XLSX 读取流",
+    );
+  }
+  if (safeBuffer.length > limits.maxCompressedBytes) {
+    throw workbookLimitError();
+  }
+  return safeBuffer;
 }
 
 function normalizedBatchSize(batchSize: number | undefined): number {
@@ -278,22 +647,39 @@ function cellText(cell: Cell): string {
   return direct || (typeof cell.text === "string" ? cell.text : "");
 }
 
-function cleanCellText(cell: Cell): string | null {
-  return cleanEnterpriseText(cellText(cell));
-}
+function readActualRow(
+  row: ExcelJS.Row,
+  limits: AiqichaImportLimits,
+): ActualRowValues {
+  const values = Array<string | null>(AIQICHA_COLUMN_COUNT).fill(null);
+  const extraColumns: number[] = [];
+  let hasContent = false;
 
-function rowCellCount(row: ExcelJS.Row): number {
-  return Math.max(AIQICHA_COLUMN_COUNT, row.cellCount);
-}
+  row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
+    if (columnNumber > limits.maxColumns) {
+      throw workbookLimitError();
+    }
 
-function rowValues(row: ExcelJS.Row): (string | null)[] {
-  return Array.from({ length: rowCellCount(row) }, (_, index) =>
-    cleanCellText(row.getCell(index + 1)),
-  );
-}
+    const rawText = cellText(cell);
+    if (rawText.length > limits.maxCellCharacters) {
+      throw workbookLimitError();
+    }
+    const cleaned = cleanEnterpriseText(rawText);
+    if (!cleaned) return;
 
-function rowHasContent(values: readonly (string | null)[]): boolean {
-  return values.slice(0, AIQICHA_COLUMN_COUNT).some(Boolean);
+    if (columnNumber <= AIQICHA_COLUMN_COUNT) {
+      values[columnNumber - 1] = cleaned;
+      hasContent = true;
+    } else {
+      extraColumns.push(columnNumber);
+    }
+  });
+
+  return {
+    values,
+    extraColumns,
+    hasContent: hasContent || extraColumns.length > 0,
+  };
 }
 
 function rowError(
@@ -367,17 +753,59 @@ function parsedInsuredCount(
 ): number | null {
   if (!value) return null;
   const compact = value.replace(/[,\s]/g, "");
-  if (!/^\d+$/.test(compact)) {
+  const numericText = compact.endsWith("人")
+    ? compact.slice(0, -1)
+    : compact;
+  const parsed = /^\d+$/.test(numericText)
+    ? Number(numericText)
+    : parseChineseInteger(numericText);
+  if (
+    parsed === null ||
+    !Number.isSafeInteger(parsed) ||
+    parsed < 0 ||
+    parsed > 2_147_483_647
+  ) {
     fieldError(errors, sourceRow, "insuredCount", "INVALID_INSURED_COUNT");
+    return null;
+  }
+  return parsed;
+}
+
+function parseChineseInteger(value: string): number | null {
+  if (!/^[零〇一二两三四五六七八九十百千万]+$/.test(value)) {
     return null;
   }
 
-  const count = Number(compact);
-  if (!Number.isSafeInteger(count) || count > 2_147_483_647) {
-    fieldError(errors, sourceRow, "insuredCount", "INVALID_INSURED_COUNT");
+  let total = 0;
+  let section = 0;
+  let number = 0;
+
+  for (const character of value) {
+    const digit = CHINESE_DIGITS[character];
+    if (digit !== undefined) {
+      number = digit;
+      continue;
+    }
+
+    const smallUnit = CHINESE_SMALL_UNITS[character];
+    if (smallUnit !== undefined) {
+      section += (number || 1) * smallUnit;
+      number = 0;
+      continue;
+    }
+
+    if (character === "万") {
+      section += number;
+      total += (section || 1) * 10_000;
+      section = 0;
+      number = 0;
+      continue;
+    }
     return null;
   }
-  return count;
+
+  const result = total + section + number;
+  return Number.isSafeInteger(result) ? result : null;
 }
 
 function normalizedUscc(value: string | null): string | null {
@@ -451,7 +879,10 @@ function parsedEmails(
   return emails;
 }
 
-function combinedValues(primary: readonly string[], extra: readonly string[]): string[] {
+function combinedValues(
+  primary: readonly string[],
+  extra: readonly string[],
+): string[] {
   const combined: string[] = [];
   const seen = new Set<string>();
   for (const value of [...primary, ...extra]) uniquePush(combined, seen, value);
@@ -459,10 +890,10 @@ function combinedValues(primary: readonly string[], extra: readonly string[]): s
 }
 
 function parseDataRow(
-  row: ExcelJS.Row,
+  sourceRow: number,
   values: readonly (string | null)[],
+  extraColumns: readonly number[],
 ): { parsed: AiqichaParsedRow; errors: AiqichaRowError[] } {
-  const sourceRow = row.number;
   const errors: AiqichaRowError[] = [];
   const raw = (key: AiqichaColumnKey): string | null => {
     const index = AIQICHA_COLUMNS.findIndex((column) => column.key === key);
@@ -487,8 +918,8 @@ function parseDataRow(
     "paidCapital",
   );
 
-  const unifiedSocialCreditCode = raw("uscc");
-  if (!normalizedUscc(unifiedSocialCreditCode)) {
+  const unifiedSocialCreditCode = normalizedUscc(raw("uscc"));
+  if (!unifiedSocialCreditCode) {
     fieldError(errors, sourceRow, "uscc", "INVALID_USCC");
   }
 
@@ -522,20 +953,10 @@ function parseDataRow(
   const emails = combinedValues(primaryEmailValues, moreEmailValues);
   const primaryEmail = primaryEmailValues[0] ?? null;
 
-  if (values.length > AIQICHA_COLUMN_COUNT) {
-    const extraColumn = values.findIndex(
-      (value, index) => index >= AIQICHA_COLUMN_COUNT && Boolean(value),
+  for (const column of extraColumns) {
+    errors.push(
+      rowError(sourceRow, column, null, "UNEXPECTED_COLUMN_DATA"),
     );
-    if (extraColumn >= 0) {
-      errors.push(
-        rowError(
-          sourceRow,
-          extraColumn + 1,
-          null,
-          "UNEXPECTED_COLUMN_DATA",
-        ),
-      );
-    }
   }
 
   return {
@@ -598,73 +1019,24 @@ function parseDataRow(
   };
 }
 
-function validateHeaderRow(row: ExcelJS.Row): void {
-  const headers = rowValues(row);
-  const validation = validateAiqichaHeaders(headers);
-  if (!validation.ok) {
+function validateHeaderRow(
+  row: ExcelJS.Row,
+  limits: AiqichaImportLimits,
+): void {
+  const actual = readActualRow(row, limits);
+  const validation = validateAiqichaHeaders(actual.values);
+  if (!validation.ok || actual.extraColumns.length > 0) {
     throw new AiqichaImportError(
       "INVALID_HEADER",
-      `第 ${validation.column} 列固定表头校验失败`,
+      validation.ok
+        ? "固定表头不能包含第 28 列或更远的内容"
+        : `第 ${validation.column} 列固定表头校验失败`,
     );
   }
 }
 
-type UnzipperEntryStream = NodeJS.ReadableStream & {
-  read(size?: number): unknown;
-};
-
-type UnzipperParse = (
-  this: unknown,
-  ...args: unknown[]
-) => UnzipperEntryStream;
-
-/**
- * ExcelJS 4.4 的流式读取器在 Node >= 18 上会因 unzipper 提前发出 end
- * 而丢掉最后缓冲的 workbook.xml；工作表随后读取 this.model.sheets 时崩溃。
- * 这里采用上游 issue #3064 / PR #3086 的修复思路，在 end 监听器触发前
- * 排空流缓冲。只替换一次，不改变 ExcelJS 的逐行流式消费方式。
- */
-function installExcelJsStreamEndFix(): void {
-  const unzipper = nodeRequire("unzipper") as {
-    Parse: UnzipperParse;
-  } & Record<PropertyKey, unknown>;
-  if (unzipper[UNZIPPER_END_FIX]) return;
-
-  const originalParse = unzipper.Parse;
-  unzipper.Parse = function patchedParse(
-    this: unknown,
-    ...args: unknown[]
-  ): UnzipperEntryStream {
-    const stream = originalParse.apply(this, args);
-    const originalOn = stream.on.bind(stream);
-
-    stream.on = function patchedOn(
-      event: string,
-      listener: (...listenerArgs: unknown[]) => void,
-    ): UnzipperEntryStream {
-      if (event !== "end") return originalOn(event, listener);
-
-      return originalOn("end", function onEnd(
-        this: unknown,
-        ...listenerArgs: unknown[]
-      ) {
-        while (stream.read() !== null) {
-          // Pending entries are collected by ExcelJS' active data listener.
-        }
-        return listener.apply(this, listenerArgs);
-      });
-    } as UnzipperEntryStream["on"];
-    return stream;
-  };
-
-  unzipper[UNZIPPER_END_FIX] = true;
-}
-
-function workbookReader(
-  input: PreparedWorkbookInput,
-): ExcelJS.stream.xlsx.WorkbookReader {
-  installExcelJsStreamEndFix();
-  return new ExcelJS.stream.xlsx.WorkbookReader(input.source, {
+function workbookReader(buffer: Buffer): ExcelJS.stream.xlsx.WorkbookReader {
+  return new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([buffer]), {
     entries: "ignore",
     sharedStrings: "cache",
     hyperlinks: "ignore",
@@ -677,35 +1049,48 @@ export async function* parseAiqichaWorkbookBatches(
   input: AiqichaWorkbookInput,
   options: AiqichaParseOptions = {},
 ): AsyncGenerator<AiqichaParseBatch> {
+  const limits = resolveLimits(options.limits);
   const batchSize = normalizedBatchSize(options.batchSize);
-  const prepared = await prepareWorkbookInput(input, options);
+  const inputBytes = await readWorkbookBytes(input, options, limits);
+  const safeWorkbook = createDeterministicWorkbookBuffer(inputBytes, limits);
   const seenUscc = new Set<string>();
   const pendingRows: AiqichaParsedRow[] = [];
   const pendingErrors: AiqichaRowError[] = [];
   const pendingDuplicates: number[] = [];
-  let sawWorksheet = false;
   let sawHeader = false;
 
   try {
-    for await (const worksheet of workbookReader(prepared)) {
-      sawWorksheet = true;
+    for await (const worksheet of workbookReader(safeWorkbook)) {
       for await (const row of worksheet) {
+        if (row.number > limits.maxRows) {
+          throw workbookLimitError();
+        }
         if (row.number < AIQICHA_HEADER_ROW) continue;
 
-        if (!sawHeader) {
-          validateHeaderRow(row);
+        if (row.number === AIQICHA_HEADER_ROW) {
+          validateHeaderRow(row, limits);
           sawHeader = true;
           continue;
         }
+        if (!sawHeader) {
+          throw new AiqichaImportError(
+            "INVALID_HEADER",
+            `${AIQICHA_HEADER_ROW} 行缺少固定表头`,
+          );
+        }
 
-        const values = rowValues(row);
-        if (!rowHasContent(values)) continue;
+        const actual = readActualRow(row, limits);
+        if (!actual.hasContent) continue;
 
-        const parsed = parseDataRow(row, values);
+        const parsed = parseDataRow(
+          row.number,
+          actual.values,
+          actual.extraColumns,
+        );
         pendingRows.push(parsed.parsed);
         pendingErrors.push(...parsed.errors);
 
-        const uscc = normalizedUscc(parsed.parsed.unifiedSocialCreditCode);
+        const uscc = parsed.parsed.unifiedSocialCreditCode;
         if (uscc) {
           if (seenUscc.has(uscc)) {
             pendingDuplicates.push(row.number);
@@ -732,7 +1117,7 @@ export async function* parseAiqichaWorkbookBatches(
     );
   }
 
-  if (!sawWorksheet || !sawHeader) {
+  if (!sawHeader) {
     throw new AiqichaImportError(
       "INVALID_HEADER",
       `${AIQICHA_HEADER_ROW} 行缺少固定表头`,
@@ -752,11 +1137,15 @@ export async function parseAiqichaWorkbook(
   input: AiqichaWorkbookInput,
   options: AiqichaParseOptions = {},
 ): Promise<AiqichaParseResult> {
+  const limits = resolveLimits(options.limits);
   const rows: AiqichaParsedRow[] = [];
   const errors: AiqichaRowError[] = [];
   const duplicateUsccRows: number[] = [];
 
   for await (const batch of parseAiqichaWorkbookBatches(input, options)) {
+    if (rows.length + batch.rows.length > limits.maxCollectedRows) {
+      throw workbookLimitError();
+    }
     rows.push(...batch.rows);
     errors.push(...batch.errors);
     duplicateUsccRows.push(...batch.duplicateUsccRows);
@@ -768,7 +1157,7 @@ export async function parseAiqichaWorkbook(
   let validDateValues = 0;
 
   for (const row of rows) {
-    if (normalizedUscc(row.unifiedSocialCreditCode)) {
+    if (row.unifiedSocialCreditCode) {
       validUsccRows += 1;
     } else {
       invalidUsccRows += 1;
@@ -783,6 +1172,7 @@ export async function parseAiqichaWorkbook(
     errors,
     duplicateUsccRows,
     totalRows: rows.length,
+    failedRows: new Set(errors.map((error) => error.row)).size,
     validUsccRows,
     invalidUsccRows,
     missingPhoneRows,
