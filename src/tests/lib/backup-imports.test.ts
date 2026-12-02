@@ -60,7 +60,12 @@ describe("企业导入源文件备份与恢复契约", () => {
     expect(restore).toContain("RESTORE_ERROR=RESTORE_LOCKED");
     expect(restore).toContain("flock -n 9");
     expect(restore).toContain(".lawlink-restore-meta");
-    expect(restore).toContain("started_at=$(sed -n '2p'");
-    expect(restore).toContain('kill -0 "$pid"');
+    expect(restore).toContain(
+      `printf '%s\\n%s\\n' "$$" "$(date -Iseconds)"`,
+    );
+    expect(restore).toContain("lawlink-restore-lock-${CURRENT_UID}");
+    expect(restore).toContain('stat -c \'%u\' "$LOCK_DIR"');
+    expect(restore).toContain("RESTORE_ERROR=UNSAFE_LOCK_PATH");
+    expect(restore).not.toContain('kill -0 "$pid"');
   });
 });

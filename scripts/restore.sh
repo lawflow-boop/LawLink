@@ -26,7 +26,9 @@ CHECKSUM_FILE="${BACKUP_PATH}/SHA256SUMS"
 STAGING_BASE="${TMPDIR:-/tmp}"
 STAGING_MAX_AGE_MINUTES="${BACKUP_RESTORE_STAGING_MAX_AGE_MINUTES:-360}"
 STAGING_META=".lawlink-restore-meta"
-LOCK_FILE="${BACKUP_RESTORE_LOCK_FILE:-${STAGING_BASE}/lawlink-restore.lock}"
+CURRENT_UID=$(id -u)
+LOCK_DIR="${BACKUP_RESTORE_LOCK_DIR:-${STAGING_BASE}/lawlink-restore-lock-${CURRENT_UID}}"
+LOCK_FILE="${LOCK_DIR}/restore.lock"
 STAGING_DIR=""
 
 if ! [[ "$STAGING_MAX_AGE_MINUTES" =~ ^[1-9][0-9]*$ ]]; then
@@ -57,22 +59,6 @@ cleanup_expired_staging() {
       return 1
     fi
     if [ -n "$(find "$dir" -maxdepth 0 -mmin +"$STAGING_MAX_AGE_MINUTES" -print -quit)" ]; then
-      local meta_file="${dir}/${STAGING_META}"
-      if [ -L "$meta_file" ] || [ ! -f "$meta_file" ]; then
-        echo "RESTORE_ERROR=STAGING_METADATA_INVALID" >&2
-        return 1
-      fi
-      local pid
-      local started_at
-      pid=$(sed -n '1p' "$meta_file")
-      started_at=$(sed -n '2p' "$meta_file")
-      if ! [[ "$pid" =~ ^[1-9][0-9]*$ ]] || [ -z "$started_at" ]; then
-        echo "RESTORE_ERROR=STAGING_METADATA_INVALID" >&2
-        return 1
-      fi
-      if kill -0 "$pid" 2>/dev/null; then
-        continue
-      fi
       if ! rm -rf "$dir"; then
         echo "错误: 过期恢复 staging 清理失败，拒绝继续" >&2
         return 1
@@ -87,7 +73,35 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-exec 9>"$LOCK_FILE"
+check_lock_paths() {
+  if [ -L "$LOCK_DIR" ] || [ ! -d "$LOCK_DIR" ]; then
+    echo "RESTORE_ERROR=UNSAFE_LOCK_PATH" >&2
+    return 1
+  fi
+  if [ "$(stat -c '%u' "$LOCK_DIR")" != "$CURRENT_UID" ]; then
+    echo "RESTORE_ERROR=UNSAFE_LOCK_PATH" >&2
+    return 1
+  fi
+  if [ -e "$LOCK_FILE" ] || [ -L "$LOCK_FILE" ]; then
+    if [ -L "$LOCK_FILE" ] || [ ! -f "$LOCK_FILE" ]; then
+      echo "RESTORE_ERROR=UNSAFE_LOCK_PATH" >&2
+      return 1
+    fi
+    if [ "$(stat -c '%u' "$LOCK_FILE")" != "$CURRENT_UID" ]; then
+      echo "RESTORE_ERROR=UNSAFE_LOCK_PATH" >&2
+      return 1
+    fi
+  fi
+}
+
+if [ -e "$LOCK_DIR" ] || [ -L "$LOCK_DIR" ]; then
+  check_lock_paths
+else
+  mkdir -p "$LOCK_DIR"
+fi
+chmod 700 "$LOCK_DIR"
+check_lock_paths
+exec 9>>"$LOCK_FILE"
 chmod 600 "$LOCK_FILE"
 if ! flock -n 9; then
   echo "RESTORE_ERROR=RESTORE_LOCKED" >&2

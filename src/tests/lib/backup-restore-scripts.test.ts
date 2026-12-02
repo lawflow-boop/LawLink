@@ -13,6 +13,7 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -57,6 +58,85 @@ function waitForProcessOutput(
       resolve();
     });
   });
+}
+
+async function backupFailureHarness() {
+  const project = await mkdtemp(
+    path.join(tmpdir(), "lawlink-backup-failure-"),
+  );
+  tempDirectories.push(project);
+  const mockBin = path.join(project, "mock-bin");
+  const storageDir = path.join(project, "storage");
+  const importDir = path.join(project, "imports");
+  const backupRoot = path.join(project, "backups");
+  await mkdir(mockBin, { recursive: true });
+  await mkdir(storageDir, { recursive: true });
+  await mkdir(
+    path.join(importDir, "enterprise-aiqicha", "202612"),
+    { recursive: true },
+  );
+  await writeFile(path.join(storageDir, "attachment.txt"), "attachment");
+  const source = Buffer.from("failure-source");
+  const sourceHash = createHash("sha256").update(source).digest("hex");
+  await writeFile(
+    path.join(
+      importDir,
+      "enterprise-aiqicha",
+      "202612",
+      `${sourceHash}.xlsx`,
+    ),
+    source,
+  );
+
+  const pgDump = path.join(mockBin, "pg_dump");
+  await writeFile(
+    pgDump,
+    `#!/bin/sh
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-f" ]; then out="$2"; shift 2; else shift; fi
+done
+printf partial > "$out"
+if [ "\${MOCK_PG_DUMP_FAIL:-}" = "1" ]; then exit 1; fi
+`,
+    { mode: 0o755 },
+  );
+  await chmod(pgDump, 0o755);
+  const realTar = execFileSync("bash", ["-c", "command -v tar"], {
+    encoding: "utf8",
+  }).trim();
+  const tarMock = path.join(mockBin, "tar");
+  await writeFile(
+    tarMock,
+    `#!/bin/sh
+output=""
+case "$1" in *f*) output="$2" ;; esac
+case " $* " in
+  *"storage.tar.gz"*)
+    if [ "\${MOCK_STORAGE_TAR_FAIL:-}" = "1" ]; then
+      printf partial > "$output"; exit 1
+    fi ;;
+  *"imports.tar.gz"*)
+    if [ "\${MOCK_IMPORTS_TAR_FAIL:-}" = "1" ]; then
+      printf partial > "$output"; exit 1
+    fi ;;
+esac
+exec "${realTar}" "$@"
+`,
+    { mode: 0o755 },
+  );
+  await chmod(tarMock, 0o755);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${mockBin}:${process.env.PATH ?? ""}`,
+    DATABASE_URL:
+      "postgresql://lawlink:secret@localhost:5432/lawlink?schema=public",
+    APP_STORAGE_DIR: storageDir,
+    APP_IMPORT_DIR: importDir,
+    BACKUP_PASSPHRASE: "synthetic-passphrase",
+    BACKUP_ALLOW_PLAINTEXT: "false",
+  };
+  return { project, env, backupRoot };
 }
 
 afterEach(async () => {
@@ -301,12 +381,18 @@ exit 99
           env: { ...env, BACKUP_RESTORE_DRY_RUN: "1" },
         },
       );
-      await expect(stat(activeStaging)).resolves.toBeDefined();
-      await rm(activeStaging, { recursive: true, force: true });
+      await expect(stat(activeStaging)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
 
-      const competitionLock = path.join(
+      const competitionLockDir = path.join(
         stagingBase,
-        "restore-competition.lock",
+        "restore-competition-lock",
+      );
+      await mkdir(competitionLockDir, { recursive: true, mode: 0o700 });
+      const competitionLock = path.join(
+        competitionLockDir,
+        "restore.lock",
       );
       const lockHolder = spawn(
         "bash",
@@ -333,7 +419,7 @@ exit 99
               env: {
                 ...env,
                 BACKUP_RESTORE_DRY_RUN: "1",
-                BACKUP_RESTORE_LOCK_FILE: competitionLock,
+                BACKUP_RESTORE_LOCK_DIR: competitionLockDir,
               },
               stdio: "pipe",
             },
@@ -344,6 +430,30 @@ exit 99
       } finally {
         lockHolder.kill("SIGTERM");
       }
+
+      const realLockDir = path.join(stagingBase, "real-lock-dir");
+      const symlinkLockDir = path.join(stagingBase, "symlink-lock-dir");
+      await mkdir(realLockDir, { recursive: true, mode: 0o700 });
+      await symlink(realLockDir, symlinkLockDir, "dir");
+      const unsafeLockOutput = runExpectFailure(() =>
+        execFileSync(
+          "bash",
+          [path.join(process.cwd(), "scripts/restore.sh"), backupPath],
+          {
+            cwd: project,
+            env: {
+              ...env,
+              BACKUP_RESTORE_DRY_RUN: "1",
+              BACKUP_RESTORE_LOCK_DIR: symlinkLockDir,
+            },
+            stdio: "pipe",
+          },
+        ),
+      );
+      expect(unsafeLockOutput).toContain(
+        "RESTORE_ERROR=UNSAFE_LOCK_PATH",
+      );
+      expect(unsafeLockOutput).not.toContain("恢复完成");
 
       const failingRmBin = path.join(project, "failing-rm-bin");
       await mkdir(failingRmBin, { recursive: true });
@@ -372,6 +482,23 @@ exit 99
       );
       expect(cleanupFailure).not.toContain(project);
       expect(cleanupFailure).not.toContain("恢复完成");
+      const residualStaging = (await readdir(stagingBase)).find((name) =>
+        name.startsWith("lawlink-restore."),
+      );
+      expect(residualStaging).toBeTruthy();
+      const residualPath = path.join(stagingBase, residualStaging!);
+      const residualMeta = await readFile(
+        path.join(residualPath, ".lawlink-restore-meta"),
+        "utf8",
+      );
+      expect(residualMeta).toMatch(
+        /^[1-9][0-9]*\n[^\n]+\n$/,
+      );
+      expect((await stat(residualPath)).mode & 0o777).toBe(0o700);
+      expect(
+        (await stat(path.join(residualPath, ".lawlink-restore-meta")))
+          .mode & 0o777,
+      ).toBe(0o600);
       for (const name of await readdir(stagingBase)) {
         if (name.startsWith("lawlink-restore.")) {
           await rm(path.join(stagingBase, name), {
@@ -513,6 +640,16 @@ exit 99
         project,
         "encryption-failure-backups",
       );
+      const encryptionHistorical = path.join(
+        encryptionFailureRoot,
+        "historical-backup",
+      );
+      await mkdir(encryptionHistorical, { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(encryptionHistorical, "keep.txt"),
+        "historical",
+        { mode: 0o600 },
+      );
       const encryptionFailure = runExpectFailure(() =>
         execFileSync(
           "bash",
@@ -534,63 +671,66 @@ exit 99
         "BACKUP_ERROR=ENCRYPTION_FAILED",
       );
       expect(encryptionFailure).not.toContain("备份完成");
-      const [failedBackup] = await readdir(encryptionFailureRoot);
-      const failedArtifacts = await readdir(
-        path.join(encryptionFailureRoot, failedBackup),
-      );
-      for (const name of [
-        "database.dump",
-        "storage.tar.gz",
-        "imports.tar.gz",
-      ]) {
-        expect(failedArtifacts).not.toContain(name);
-      }
+      await expect(readdir(encryptionFailureRoot)).resolves.toEqual([
+        "historical-backup",
+      ]);
+      await expect(
+        readFile(path.join(encryptionHistorical, "keep.txt")),
+      ).resolves.toEqual(Buffer.from("historical"));
+    }, 30_000);
+  },
+);
 
-      for (const scenario of [
-        {
-          flag: "MOCK_PG_DUMP_FAIL",
-          expected: "BACKUP_ERROR=PG_DUMP_FAILED",
-        },
-        {
-          flag: "MOCK_STORAGE_TAR_FAIL",
-          expected: "BACKUP_ERROR=STORAGE_ARCHIVE_FAILED",
-        },
-        {
-          flag: "MOCK_IMPORTS_TAR_FAIL",
-          expected: "BACKUP_ERROR=IMPORTS_ARCHIVE_FAILED",
-        },
-      ]) {
-        const failureRoot = path.join(
-          project,
-          `failure-${scenario.flag}`,
-        );
-        const historical = path.join(failureRoot, "historical-backup");
+describe.skipIf(process.platform === "win32")(
+  "backup 中途失败清理",
+  () => {
+    it.each([
+      ["pg_dump", "MOCK_PG_DUMP_FAIL", "BACKUP_ERROR=PG_DUMP_FAILED"],
+      [
+        "storage tar",
+        "MOCK_STORAGE_TAR_FAIL",
+        "BACKUP_ERROR=STORAGE_ARCHIVE_FAILED",
+      ],
+      [
+        "imports tar",
+        "MOCK_IMPORTS_TAR_FAIL",
+        "BACKUP_ERROR=IMPORTS_ARCHIVE_FAILED",
+      ],
+    ])(
+      "%s 失败时删除本次目录并保留历史备份",
+      async (_label, flag, expected) => {
+        const { project, env, backupRoot } =
+          await backupFailureHarness();
+        const historical = path.join(backupRoot, "historical-backup");
         await mkdir(historical, { recursive: true, mode: 0o700 });
         await writeFile(
           path.join(historical, "keep.txt"),
           "historical",
           { mode: 0o600 },
         );
+
         const output = runExpectFailure(() =>
           execFileSync(
             "bash",
-            [path.join(process.cwd(), "scripts/backup.sh"), failureRoot],
+            [path.join(process.cwd(), "scripts/backup.sh"), backupRoot],
             {
               cwd: project,
-              env: { ...env, [scenario.flag]: "1" },
+              env: { ...env, [flag]: "1" },
               stdio: "pipe",
             },
           ),
         );
+
+        expect(output).toContain(expected);
         expect(output).not.toContain("备份完成");
-        expect(output).toContain(scenario.expected);
-        await expect(readdir(failureRoot)).resolves.toEqual([
+        await expect(readdir(backupRoot)).resolves.toEqual([
           "historical-backup",
         ]);
         await expect(
           readFile(path.join(historical, "keep.txt")),
         ).resolves.toEqual(Buffer.from("historical"));
-      }
-    }, 30_000);
+      },
+      30_000,
+    );
   },
 );
