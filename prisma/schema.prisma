@@ -410,6 +410,32 @@ enum Urgency {
   URGENT
 }
 
+enum EnterpriseSourceType {
+  AIQICHA_ENTERPRISE_EXPORT
+  MANUAL
+  YUANDIAN_ENRICHMENT
+}
+
+enum EnterpriseContactKind {
+  PRIMARY
+  OTHER
+}
+
+enum EnterpriseIdentifierType {
+  USCC
+  TAXPAYER_ID
+  REGISTRATION_NUMBER
+  ORGANIZATION_CODE
+  OTHER
+}
+
+enum EnterpriseImportStatus {
+  PREVIEW
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
 // ============================================================
 // 用户与权限
 // ============================================================
@@ -538,6 +564,7 @@ model User {
   leadProcedures            MatterProcedure[]             @relation("ProcedureLeadLawyer")
   identityDocuments         UserIdentityDocument[]        @relation("IdentityOwner")
   uploadedIdentityDocuments UserIdentityDocument[]        @relation("IdentityUploader")
+  enterpriseImportBatches   EnterpriseImportBatch[]       @relation("EnterpriseImporter")
   createdAt                 DateTime                      @default(now())
   updatedAt                 DateTime                      @updatedAt
 
@@ -621,6 +648,8 @@ model Client {
   industry          String? // 所属行业
   gender            ClientGender? // 性别（个人客户）
   ethnicity         String? // 民族（个人客户）
+  enterpriseArchiveId String?
+  enterpriseArchive   EnterpriseArchive? @relation(fields: [enterpriseArchiveId], references: [id], onDelete: SetNull)
   contacts          Contact[]
   intakes           Intake[]
   matterLinks       MatterClient[]
@@ -632,6 +661,7 @@ model Client {
 
   @@index([name])
   @@index([idType, idNumberBlind])
+  @@index([enterpriseArchiveId])
 }
 
 model Contact {
@@ -649,6 +679,155 @@ model Contact {
   updatedAt DateTime @updatedAt
 
   @@index([clientId])
+}
+
+// ============================================================
+// 企业档案
+// ============================================================
+
+model EnterpriseArchive {
+  id                            String                    @id @default(cuid())
+  name                          String
+  normalizedName                String
+  unifiedSocialCreditCode       String                    @unique
+  legalRepresentative           String?
+  normalizedLegalRepresentative String?
+  registrationStatus            String?
+  enterpriseType                String?
+  registeredCapitalRaw          String?
+  registeredCapitalAmount       Decimal?                  @db.Decimal(24, 4)
+  registeredCapitalCurrency     String?
+  registeredCapitalUnit         String?
+  paidCapitalRaw                String?
+  paidCapitalAmount             Decimal?                  @db.Decimal(24, 4)
+  paidCapitalCurrency           String?
+  paidCapitalUnit               String?
+  establishedAt                 DateTime?
+  approvedAt                    DateTime?
+  businessTermRaw               String?
+  province                      String?
+  city                          String?
+  district                      String?
+  registeredAddress             String?
+  annualReportAddress           String?
+  industry                      String?
+  insuredCount                  Int?
+  website                       String?
+  businessScope                 String?
+  sourceType                    EnterpriseSourceType      @default(AIQICHA_ENTERPRISE_EXPORT)
+  sourceBatchId                 String?
+  sourceBatch                   EnterpriseImportBatch?    @relation(fields: [sourceBatchId], references: [id], onDelete: SetNull)
+  sourceFileSha256              String?
+  sourceRowNumber               Int?
+  firstImportedAt               DateTime                  @default(now())
+  lastImportedAt                DateTime                  @default(now())
+  deletedAt                     DateTime?
+  phones                        EnterprisePhone[]
+  emails                        EnterpriseEmail[]
+  formerNames                   EnterpriseFormerName[]
+  identifiers                   EnterpriseIdentifier[]
+  clients                       Client[]
+  createdAt                     DateTime                  @default(now())
+  updatedAt                     DateTime                  @updatedAt
+
+  @@index([normalizedName])
+  @@index([normalizedLegalRepresentative])
+  @@index([province, city, district])
+  @@index([industry])
+  @@index([registrationStatus])
+}
+
+model EnterprisePhone {
+  id              String                @id @default(cuid())
+  enterpriseId    String
+  enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  encryptedValue  String
+  blindIndex      String
+  last4           String
+  kind            EnterpriseContactKind @default(OTHER)
+  sourceIndex     Int?
+  isSourceManaged Boolean               @default(true)
+  sourceRowNumber Int?
+  verifiedAt      DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  @@unique([enterpriseId, blindIndex])
+  @@index([blindIndex])
+}
+
+model EnterpriseEmail {
+  id              String                @id @default(cuid())
+  enterpriseId    String
+  enterprise      EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  encryptedValue  String
+  blindIndex      String
+  domain          String?
+  kind            EnterpriseContactKind @default(OTHER)
+  sourceIndex     Int?
+  isSourceManaged Boolean               @default(true)
+  sourceRowNumber Int?
+  verifiedAt      DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  @@unique([enterpriseId, blindIndex])
+  @@index([blindIndex])
+}
+
+model EnterpriseFormerName {
+  id              String            @id @default(cuid())
+  enterpriseId    String
+  enterprise      EnterpriseArchive @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  name            String
+  normalizedName  String
+  sourceBatchId   String?
+  isSourceManaged Boolean           @default(true)
+  sourceRowNumber Int?
+  createdAt       DateTime          @default(now())
+
+  @@unique([enterpriseId, normalizedName])
+  @@index([normalizedName])
+}
+
+model EnterpriseIdentifier {
+  id              String                   @id @default(cuid())
+  enterpriseId    String
+  enterprise      EnterpriseArchive        @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  type            EnterpriseIdentifierType
+  rawValue        String
+  normalizedValue String
+  sourceBatchId   String?
+  isSourceManaged Boolean                  @default(true)
+  sourceRowNumber Int?
+  createdAt       DateTime                 @default(now())
+
+  @@unique([type, normalizedValue])
+  @@index([enterpriseId])
+  @@index([normalizedValue])
+}
+
+model EnterpriseImportBatch {
+  id            String                 @id @default(cuid())
+  fileName      String
+  fileSha256    String                 @unique
+  storagePath   String
+  importedById  String
+  importedBy    User                   @relation("EnterpriseImporter", fields: [importedById], references: [id], onDelete: Restrict)
+  status        EnterpriseImportStatus @default(PREVIEW)
+  totalRows     Int                    @default(0)
+  insertedRows  Int                    @default(0)
+  updatedRows   Int                    @default(0)
+  skippedRows   Int                    @default(0)
+  failedRows    Int                    @default(0)
+  errorSummary  Json?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  enterprises   EnterpriseArchive[]
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+
+  @@index([status, createdAt])
 }
 
 // ============================================================
