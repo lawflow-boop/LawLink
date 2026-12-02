@@ -5,6 +5,8 @@
  * 决定是否记录行级警告。金额只做字符串归一，不经过 Number 或浮点运算。
  */
 
+import { parsePhoneNumberFromString } from "libphonenumber-js";
+
 const EMPTY_PLACEHOLDERS = new Set(["-", "--", "---", "暂无", "无", "/"]);
 const PURE_INVISIBLE = /^[\s\p{M}\u200C\u200D]+$/u;
 const WHITESPACE = /\s+/g;
@@ -161,6 +163,18 @@ function normalizeChinaNumber(
     : null;
 }
 
+function normalizeInternationalPhone(value: string): string | null {
+  const parsed = parsePhoneNumberFromString(value);
+  if (parsed?.isValid()) return parsed.number;
+
+  const hyphenExtension = value.match(/-\s*\d{1,6}\s*$/);
+  if (!hyphenExtension || hyphenExtension.index === undefined) return null;
+
+  const mainNumber = value.slice(0, hyphenExtension.index).trimEnd();
+  const parsedMain = parsePhoneNumberFromString(mainNumber);
+  return parsedMain?.isValid() ? parsedMain.number : null;
+}
+
 /**
  * 返回可检索的电话字符串：国内号码保留数字，国际号码保留前导 "+"。
  * 公共契约不携带分机；只有前段能形成合法中国主号时才剥离 1-6 位尾部分机，
@@ -173,18 +187,16 @@ export function normalizeEnterprisePhone(
   if (!cleaned) return null;
 
   const compact = cleaned.replace(/[\s()\-－—–]/g, "");
-  if (!/^\+?\d+$/.test(compact)) return null;
 
   if (compact.startsWith("+86") || compact.startsWith("0086")) {
     return normalizeChinaNumber(cleaned, compact, true);
   }
 
-  if (compact.startsWith("+")) {
-    const internationalDigits = compact.slice(1);
-    return /^[1-9]\d{6,14}$/.test(internationalDigits)
-      ? `+${internationalDigits}`
-      : null;
+  if (cleaned.startsWith("+")) {
+    return normalizeInternationalPhone(cleaned);
   }
+
+  if (!/^\+?\d+$/.test(compact)) return null;
 
   return normalizeChinaNumber(cleaned, compact, false);
 }

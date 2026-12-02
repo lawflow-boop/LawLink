@@ -247,6 +247,19 @@ describe("normalizeEnterprisePhone", () => {
     expect(normalizeEnterprisePhone(value)).toBe(expected);
   });
 
+  it.each([
+    ["+44 20 7946 0958-123", "+442079460958"],
+    ["+1 415 555 2671-123", "+14155552671"],
+    ["+44 (0)20 7946 0958", "+442079460958"],
+    ["+44 20 7946 0958 ext. 123", "+442079460958"],
+  ])("国际号码剥离分机并输出 E.164：%s", (value, expected) => {
+    expect(normalizeEnterprisePhone(value)).toBe(expected);
+  });
+
+  it("无法解析的国际号码保守返回 null", () => {
+    expect(normalizeEnterprisePhone("+99912345678")).toBeNull();
+  });
+
   it("拒绝超过 E.164 上限的国际号码", () => {
     expect(normalizeEnterprisePhone("+1 234 5678 9012 3456")).toBeNull();
   });
