@@ -1022,9 +1022,11 @@ git commit -m "fix: harden enterprise contact storage"
 **Workspace security contract:**
 
 - 临时文件统一放在配置 temp root 下的 `.lawlink-aiqicha-root/`，目录权限 `0700`；若配置值本身已是该目录则直接使用。
-- 每个导入 workspace 必须创建 `.lawlink-aiqicha-workspace.json` marker，权限 `0600`，包含与目录名一致的随机 `workspaceId`、`pid`、`createdAt`、`updatedAt`、`state`（`ACTIVE`/`ABANDONED`）和 `abandonedAt`。
-- stale janitor 只扫描该私有 root 的 `lawlink-aiqicha-*` 普通目录，并要求 marker 有效、workspace ID 匹配且超过 `staleWorkspaceMs`：`ACTIVE` 仅在 PID 已退出时清理；`ABANDONED` 不受 PID 存活保护。
-- cleanup 失败时先尽力原子标记 `ABANDONED`；标记失败只发安全事件，原始 cleanup 错误和后续重试语义保持不变。
+- 每个导入 workspace 必须创建 `.lawlink-aiqicha-workspace.json` marker，权限 `0600`，包含与目录名一致的随机 `workspaceId`、`pid`、进程启动随机 `processToken`、`createdAt`、`updatedAt` 和 `state=ACTIVE`。
+- 当前 lease 假定单实例/单进程导入；多进程部署必须改用共享 lease，当前不支持。
+- 进程内 active workspace registry 与 `processToken` 同时命中时保守跳过；旧进程、PID 复用、未知 token 或 registry 缺失的 ACTIVE marker 超过 `staleWorkspaceMs` 后可清理。
+- cleanup 失败时使用 `wx` 创建独立 `.lawlink-aiqicha-workspace.abandoned.json` sidecar，权限 `0600`，不覆盖 marker；janitor 优先校验并使用 sidecar，不受 PID/registry 保护。
+- sidecar 异常或创建失败只发安全事件，原始 cleanup 错误和后续重试语义保持不变。
 - `staleWorkspaceMs` 默认 24 小时；必须是有限整数且至少 1 小时。
 - janitor 失败只输出白名单 FS code 和通用计数，不输出路径、企业数据、电话或邮箱。
 

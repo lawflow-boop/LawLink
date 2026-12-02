@@ -94,6 +94,8 @@ const FAKE_USCC = "91310101MA1FL00001";
 const SECOND_FAKE_USCC = "91310101MA1FL00002";
 const PRIVATE_WORKSPACE_ROOT = ".lawlink-aiqicha-root";
 const WORKSPACE_MARKER = ".lawlink-aiqicha-workspace.json";
+const ABANDONED_SIDECAR =
+  ".lawlink-aiqicha-workspace.abandoned.json";
 const MIN_STALE_WORKSPACE_MS = 60 * 60 * 1000;
 const tempDirectories: string[] = [];
 
@@ -244,6 +246,7 @@ function workspaceMarker(
   createdAt: Date,
   options: {
     state?: "ACTIVE" | "ABANDONED";
+    processToken?: string;
     updatedAt?: Date;
     abandonedAt?: Date | null;
   } = {},
@@ -253,6 +256,7 @@ function workspaceMarker(
     workspaceId,
     pid,
     state: options.state ?? "ACTIVE",
+    processToken: options.processToken ?? "old-process-token",
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
     abandonedAt:
@@ -1530,6 +1534,7 @@ describe("parseAiqichaWorkbook", () => {
       workspaceId: string;
       pid: number;
       state: string;
+      processToken: string;
       createdAt: string;
       updatedAt: string;
       abandonedAt: string | null;
@@ -1540,6 +1545,7 @@ describe("parseAiqichaWorkbook", () => {
       state: "ACTIVE",
       abandonedAt: null,
     });
+    expect(marker.processToken.length).toBeGreaterThan(10);
     expect(Number.isNaN(Date.parse(marker.createdAt))).toBe(false);
     expect(Number.isNaN(Date.parse(marker.updatedAt))).toBe(false);
 
@@ -1794,8 +1800,10 @@ describe("parseAiqichaWorkbook", () => {
             workspacePath: string,
             rootPath: string,
             dependencies?: {
+              activeWorkspaceRegistry?: Set<string>;
               rm?: typeof rm;
               emitEvent?: (event: Record<string, unknown>) => void;
+              processToken?: string;
             },
           ) => { close(): Promise<void> };
           WorkspaceCleanupError: new (...args: never[]) => Error & {
@@ -1817,12 +1825,16 @@ describe("parseAiqichaWorkbook", () => {
           "lawlink-aiqicha-retry",
           process.pid,
           new Date(),
+          { processToken: "test-process-token" },
         ),
         { encoding: "utf8", mode: 0o600 },
       );
       let fail = true;
       const events: Array<Record<string, unknown>> = [];
+      const activeRegistry = new Set(["lawlink-aiqicha-retry"]);
       const handle = new WorkspaceHandle(workspacePath, root, {
+        activeWorkspaceRegistry: activeRegistry,
+        processToken: "test-process-token",
         rm: async (...args) => {
           if (fail) {
             throw Object.assign(
@@ -1847,12 +1859,14 @@ describe("parseAiqichaWorkbook", () => {
         fsCode,
       });
       expect(String(caught)).not.toContain(workspacePath);
-      expect(events).toEqual([
+      expect(events).toEqual(
+        expect.arrayContaining([
         expect.objectContaining({
           type: "cleanup_failed",
           fsCode,
         }),
-      ]);
+        ]),
+      );
       expect(JSON.stringify(events)).not.toContain(workspacePath);
       expect(
         JSON.parse(
@@ -1861,7 +1875,22 @@ describe("parseAiqichaWorkbook", () => {
             "utf8",
           ),
         ),
-      ).toMatchObject({ state: "ABANDONED" });
+      ).toMatchObject({
+        state: "ACTIVE",
+        processToken: "test-process-token",
+      });
+      expect(
+        JSON.parse(
+          await readFile(
+            path.join(workspacePath, ABANDONED_SIDECAR),
+            "utf8",
+          ),
+        ),
+      ).toMatchObject({
+        workspaceId: "lawlink-aiqicha-retry",
+        abandonedAt: expect.any(String),
+      });
+      expect(activeRegistry.has("lawlink-aiqicha-retry")).toBe(false);
       await expect(stat(workspacePath)).resolves.toBeDefined();
 
       fail = false;
@@ -1881,7 +1910,9 @@ describe("parseAiqichaWorkbook", () => {
         workspacePath: string,
         rootPath: string,
         dependencies?: {
+          activeWorkspaceRegistry?: Set<string>;
           emitEvent?: (event: Record<string, unknown>) => void;
+          processToken?: string;
           rm?: typeof rm;
           writeFile?: typeof writeFile;
         },
@@ -1896,13 +1927,21 @@ describe("parseAiqichaWorkbook", () => {
     const markerPath = path.join(workspacePath, WORKSPACE_MARKER);
     await writeFile(
       markerPath,
-      workspaceMarker("lawlink-aiqicha-abandon-fail", process.pid, new Date()),
+      workspaceMarker(
+        "lawlink-aiqicha-abandon-fail",
+        process.pid,
+        new Date(),
+        { processToken: "test-process-token" },
+      ),
       { encoding: "utf8", mode: 0o600 },
     );
     let rmShouldFail = true;
     const events: Array<Record<string, unknown>> = [];
+    const activeRegistry = new Set(["lawlink-aiqicha-abandon-fail"]);
     const handle = new WorkspaceHandle(workspacePath, root, {
+      activeWorkspaceRegistry: activeRegistry,
       emitEvent: (event) => events.push(event),
+      processToken: "test-process-token",
       rm: async (targetPath, options) => {
         if (rmShouldFail) {
           throw Object.assign(new Error(`private path ${targetPath}`), {
@@ -1941,6 +1980,10 @@ describe("parseAiqichaWorkbook", () => {
     expect(
       JSON.parse(await readFile(markerPath, "utf8")),
     ).toMatchObject({ state: "ACTIVE" });
+    await expect(
+      stat(path.join(workspacePath, ABANDONED_SIDECAR)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(activeRegistry.has("lawlink-aiqicha-abandon-fail")).toBe(false);
 
     rmShouldFail = false;
     await handle.close();
@@ -1965,10 +2008,15 @@ describe("parseAiqichaWorkbook", () => {
         old,
       ),
     );
-    const activeLong = await createMarkedWorkspace(
+    const activeOldToken = await createMarkedWorkspace(
       root,
-      "lawlink-aiqicha-active-long",
-      workspaceMarker("lawlink-aiqicha-active-long", process.pid, old),
+      "lawlink-aiqicha-active-old-token",
+      workspaceMarker(
+        "lawlink-aiqicha-active-old-token",
+        process.pid,
+        old,
+        { processToken: "old-process-token" },
+      ),
     );
     const abandonedLiveOld = await createMarkedWorkspace(
       root,
@@ -2011,6 +2059,51 @@ describe("parseAiqichaWorkbook", () => {
         abandonedAt: "not-a-date",
       }),
     );
+    const sidecarGood = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-sidecar-good",
+      workspaceMarker(
+        "lawlink-aiqicha-sidecar-good",
+        process.pid,
+        old,
+      ),
+    );
+    await writeFile(
+      path.join(sidecarGood, ABANDONED_SIDECAR),
+      JSON.stringify({
+        workspaceId: "lawlink-aiqicha-sidecar-good",
+        abandonedAt: old.toISOString(),
+      }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    const sidecarBad = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-sidecar-bad",
+      workspaceMarker(
+        "lawlink-aiqicha-sidecar-bad",
+        process.pid,
+        old,
+      ),
+    );
+    await writeFile(
+      path.join(sidecarBad, ABANDONED_SIDECAR),
+      '{"workspaceId":"mismatch","abandonedAt":"not-a-date"}',
+      { encoding: "utf8", mode: 0o600 },
+    );
+    const sidecarOversized = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-sidecar-large",
+      workspaceMarker(
+        "lawlink-aiqicha-sidecar-large",
+        process.pid,
+        old,
+      ),
+    );
+    await writeFile(
+      path.join(sidecarOversized, ABANDONED_SIDECAR),
+      "x".repeat(5000),
+      { encoding: "utf8", mode: 0o600 },
+    );
     const mismatch = await createMarkedWorkspace(
       root,
       "lawlink-aiqicha-mismatch",
@@ -2034,14 +2127,59 @@ describe("parseAiqichaWorkbook", () => {
     await expect(stat(abandonedLiveOld)).rejects.toMatchObject({
       code: "ENOENT",
     });
-    await expect(stat(activeLong)).resolves.toBeDefined();
+    await expect(stat(activeOldToken)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(stat(sidecarGood)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     await expect(stat(freshDead)).resolves.toBeDefined();
     await expect(stat(noMarker)).resolves.toBeDefined();
     await expect(stat(badMarker)).resolves.toBeDefined();
     await expect(stat(abandonedBadMarker)).resolves.toBeDefined();
+    await expect(stat(sidecarBad)).resolves.toBeDefined();
+    await expect(stat(sidecarOversized)).resolves.toBeDefined();
     await expect(stat(mismatch)).resolves.toBeDefined();
     await expect(stat(unrelated)).resolves.toBeDefined();
     await session.close();
+  });
+
+  it("ACTIVE 且 processToken/registry 命中时即使 marker 超时也不删", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-active-registry-"),
+    );
+    tempDirectories.push(root);
+    const security = await import("@/server/enterprise/import-security");
+    const first = await security.openAiqichaWorkbook(
+      await workbookBuffer({ rows: [validRow()] }),
+      { tempDirectory: root, staleWorkspaceMs: MIN_STALE_WORKSPACE_MS },
+    );
+    const privateRoot = path.join(root, PRIVATE_WORKSPACE_ROOT);
+    const firstWorkspace = path.join(
+      privateRoot,
+      (await readdir(privateRoot))[0],
+    );
+    const markerPath = path.join(firstWorkspace, WORKSPACE_MARKER);
+    const marker = JSON.parse(await readFile(markerPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const old = new Date(
+      Date.now() - 2 * MIN_STALE_WORKSPACE_MS,
+    ).toISOString();
+    await writeFile(
+      markerPath,
+      JSON.stringify({ ...marker, createdAt: old, updatedAt: old }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+
+    const second = await security.openAiqichaWorkbook(
+      await workbookBuffer({ rows: [validRow()] }),
+      { tempDirectory: root, staleWorkspaceMs: MIN_STALE_WORKSPACE_MS },
+    );
+    await expect(stat(firstWorkspace)).resolves.toBeDefined();
+    await second.close();
+    await first.close();
   });
 
   it("janitor 删除失败输出通用 console 日志和安全 fsCode", async () => {
@@ -2069,7 +2207,6 @@ describe("parseAiqichaWorkbook", () => {
           options: {
             dependencies?: {
               chmod?: typeof chmod;
-              isProcessAlive?: (pid: number) => boolean;
               logger?: { warn(message: string): void };
               rm?: typeof rm;
             };
@@ -2084,12 +2221,13 @@ describe("parseAiqichaWorkbook", () => {
     const workspace = await createAiqichaWorkspace(root, {
       staleMs: 24 * 60 * 60 * 1000,
       dependencies: {
-        isProcessAlive: () => false,
         logger: {
           warn: (message) => warnings.push(message),
         },
         rm: async (targetPath, options) => {
-          if (String(targetPath) === stale) {
+          if (
+            path.basename(String(targetPath)) === path.basename(stale)
+          ) {
             throw Object.assign(new Error(`private path ${stale}`), {
               code: "EACCES",
             });
@@ -2157,7 +2295,6 @@ describe("parseAiqichaWorkbook", () => {
           tempDirectory: string,
           options: {
             dependencies?: {
-              isProcessAlive?: (pid: number) => boolean;
               logger?: { warn(message: string): void };
             };
             staleMs: number;
@@ -2178,7 +2315,6 @@ describe("parseAiqichaWorkbook", () => {
                 await chmod(privateRoot, 0o500);
               }
             },
-            isProcessAlive: () => false,
             logger: {
               warn: (message) => warnings.push(message),
             },
@@ -2193,4 +2329,47 @@ describe("parseAiqichaWorkbook", () => {
     expect(warnings[0]).not.toContain(stale);
     await expect(stat(stale)).resolves.toBeDefined();
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "Linux janitor 拒绝权限过宽的 ABANDONED sidecar",
+    async () => {
+      const root = await mkdtemp(
+        path.join(tmpdir(), "lawlink-aiqicha-sidecar-mode-"),
+      );
+      tempDirectories.push(root);
+      const workspacePath = await createMarkedWorkspace(
+        root,
+        "lawlink-aiqicha-sidecar-mode",
+        workspaceMarker(
+          "lawlink-aiqicha-sidecar-mode",
+          process.pid,
+          new Date(Date.now() - 48 * 60 * 60 * 1000),
+        ),
+      );
+      const sidecarPath = path.join(workspacePath, ABANDONED_SIDECAR);
+      await writeFile(
+        sidecarPath,
+        JSON.stringify({
+          workspaceId: "lawlink-aiqicha-sidecar-mode",
+          abandonedAt: new Date(
+            Date.now() - 48 * 60 * 60 * 1000,
+          ).toISOString(),
+        }),
+        { encoding: "utf8", mode: 0o644 },
+      );
+      await chmod(sidecarPath, 0o644);
+
+      const session = await (
+        await import("@/server/enterprise/import-security")
+      ).openAiqichaWorkbook(
+        await workbookBuffer({ rows: [validRow()] }),
+        {
+          tempDirectory: root,
+          staleWorkspaceMs: MIN_STALE_WORKSPACE_MS,
+        },
+      );
+      await expect(stat(workspacePath)).resolves.toBeDefined();
+      await session.close();
+    },
+  );
 });
