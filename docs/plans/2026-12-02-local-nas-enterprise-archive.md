@@ -1664,11 +1664,19 @@ All actions:
 - `atLimit=true` means the underlying search reached its Top30 cap and may have
   more matches; exactly 30 can also be true.
 - Audit search only when the query matches a unique USCC/phone or a detail is opened; do not log ordinary search text.
-- Search projection runs in a second `RepeatableRead` transaction with a 5s
-  timeout. It holds no row locks: archive summaries and PRIMARY phones are
-  re-read from one MVCC snapshot, and only snapshot fields form the DTO.
-- MVCC means concurrent soft deletion does not block an in-flight search. The
-  current response follows its snapshot; a later request excludes the row.
+- `searchEnterprises` starts exactly one outer `RepeatableRead` interactive
+  transaction with a 5s timeout; Task9 search and result projection are not run
+  in separate transactions.
+- Task9 search receives a flat `$transaction` wrapper that reuses the same
+  outer `tx` and invokes its callback directly. It must not start a nested
+  Prisma transaction.
+- Task9 rank/result set, archive summary re-read, PRIMARY phone query, DTO
+  schema parse and unique USCC/PHONE `auditTx` all use this one MVCC snapshot.
+- Search takes no row locks. Concurrent soft deletion does not block an
+  in-flight search: the current response follows its snapshot and a later
+  request excludes the row.
+- Because search holds no enterprise row locks, concurrent B→A import locking
+  cannot form a `40P01` deadlock with an A/B search.
 - Detail keeps one `EnterpriseArchive FOR SHARE` lock with an explicit 5s
   timeout, then performs same-transaction detail reads, DTO/schema construction
   and `auditTx`.
