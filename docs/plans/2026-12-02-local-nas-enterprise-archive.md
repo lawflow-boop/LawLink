@@ -1692,6 +1692,21 @@ git add src/server/enterprise/actions.ts src/server/enterprise/detail.ts src/tes
 git commit -m "feat: expose enterprise archive queries"
 ```
 
+**Task 11 verification boundary（2026-12-03）**
+
+- 服务端查询实现为 `src/server/enterprise/actions.ts` 与 `detail.ts`，输入和输出
+  均由 strict Zod schema 校验；搜索列表使用批量 archive + PRIMARY phone 查询，
+  不逐企业查询。
+- `getEnterpriseSession` 提供 API-safe 判权：未登录返回 `null`，无企业权限抛
+  `ActionError`；现有 `requireEnterpriseSession` 的 redirect 行为保持不变。
+- 新增 `enterprise-actions.postgres.test.ts` 3 例，已在隔离 PostgreSQL 18.1
+  临时库实际通过：唯一 USCC 搜索审计、详情解密与 Client 关联、软删除剔除。
+- CI 目标 PostgreSQL 16 尚未执行；未设置 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL`
+  时集成测试 skipped，不能表述为 PostgreSQL 通过。
+- `SalesLead` 仍未建模，详情固定返回 `salesLeads: []`；CLIENT_ADVISOR 真实
+  `UserRole`/`BUILTIN_ROLES` 和 OWN predicate 仍属后续 CRM 依赖。
+- 本任务不修改 Schema、migration、企业搜索核心或增加依赖。
+
 ## Task 12: Add enterprise search and detail UI
 
 **Files:**

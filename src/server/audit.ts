@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 
-type AuditParams = {
+export type AuditParams = {
   userId?: string | null;
   action: string;
   targetType?: string;

@@ -66,6 +66,12 @@ describe("审计动作标签", () => {
     expect(auditActionLabel("ENTERPRISE_PHONE_REVEAL")).toBe(
       "企业 · 电话 · 查看明文",
     );
+    expect(auditActionLabel("ENTERPRISE_SEARCH_EXACT")).toBe(
+      "企业 · 检索 · 精确",
+    );
+    expect(auditActionLabel("ENTERPRISE_DETAIL_OPEN")).toBe(
+      "企业 · 详情 · 打开",
+    );
     expect(auditTargetLabel("EnterprisePhone")).toBe("企业电话");
     expect(auditTargetLabel("EnterpriseArchive")).toBe("企业档案");
   });

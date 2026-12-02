@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
-import { requireSession } from "@/lib/auth/session";
+import { getSession, requireSession } from "@/lib/auth/session";
 import {
   decryptEnterpriseContact,
 } from "@/lib/enterprise/contact-crypto";
@@ -22,6 +22,7 @@ export type EnterpriseSessionSource = (
 
 export type EnterpriseAccessDeps = {
   requireSession?: EnterpriseSessionSource;
+  getSession?: () => Promise<EnterpriseSession | null>;
 };
 
 export type EnterprisePhoneIdentityRow = {
@@ -82,6 +83,29 @@ export type EnterprisePhoneRevealDeps = {
 const ENTERPRISE_ACCESS_DENIED = "当前角色无权访问企业档案功能";
 const ENTERPRISE_REVEAL_DENIED = "当前角色无权查看该企业联系方式";
 
+function enterpriseSessionFor(
+  session: EnterpriseSession | null,
+  permission: EnterprisePermissionKey,
+): EnterpriseSession {
+  if (!session?.user?.id || !enterpriseScopeFor(session.user, permission)) {
+    throw new ActionError(ENTERPRISE_ACCESS_DENIED);
+  }
+  return { user: session.user };
+}
+
+/**
+ * API-safe 企业会话查询：未登录返回 null，由 Route Handler 映射 401；
+ * 已登录但无权限抛 ActionError，由 Route Handler 映射 403。不会 redirect。
+ */
+export async function getEnterpriseSession(
+  permission: EnterprisePermissionKey,
+  deps: EnterpriseAccessDeps = {},
+): Promise<EnterpriseSession | null> {
+  const session = await (deps.getSession ?? getSession)();
+  if (!session?.user?.id) return null;
+  return enterpriseSessionFor(session, permission);
+}
+
 /**
  * 企业档案必须使用独立角色矩阵判权。
  * requireSession("personal") 只建立登录态；内建角色也在此按 enterpriseScopeFor fail-closed。
@@ -91,10 +115,7 @@ export async function requireEnterpriseSession(
   deps: EnterpriseAccessDeps = {},
 ): Promise<EnterpriseSession> {
   const session = await (deps.requireSession ?? requireSession)("personal");
-  if (!session?.user?.id || !enterpriseScopeFor(session.user, permission)) {
-    throw new ActionError(ENTERPRISE_ACCESS_DENIED);
-  }
-  return { user: session.user };
+  return enterpriseSessionFor(session, permission);
 }
 
 /**

@@ -1,0 +1,339 @@
+// @vitest-environment node
+import { randomUUID } from "node:crypto";
+import { Prisma, PrismaClient } from "@prisma/client";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+} from "vitest";
+import {
+  sealEnterpriseContact,
+  sealEnterpriseIdentifier,
+  sealEnterpriseUscc,
+} from "@/lib/enterprise/contact-crypto";
+import {
+  searchEnterprises,
+  type EnterpriseSearchActionDatabase,
+} from "@/server/enterprise/actions";
+import {
+  getEnterpriseArchive,
+  type EnterpriseDetailDatabase,
+} from "@/server/enterprise/detail";
+import type { AuditParams } from "@/server/audit";
+import { resolveEnterpriseSchemaPostgresConfig } from "@/tests/integration/enterprise-schema-postgres-config";
+
+const postgresConfig = resolveEnterpriseSchemaPostgresConfig(process.env);
+const testDatabaseUrl =
+  postgresConfig.mode === "run" ? postgresConfig.url : undefined;
+const PII_PHONE = "13800000000";
+const FULL_USCC = "91440300MA5T000001";
+
+let prisma: PrismaClient;
+let actorId: string;
+const enterpriseIds: string[] = [];
+const clientIds: string[] = [];
+
+function actorSession() {
+  return {
+    user: {
+      id: actorId,
+      role: "PRINCIPAL_LAWYER",
+    },
+  };
+}
+
+async function auditWith(params: AuditParams) {
+  await prisma.auditLog.create({
+    data: {
+      userId: params.userId,
+      action: params.action,
+      targetType: params.targetType,
+      targetId: params.targetId,
+      detail: params.detail as Prisma.InputJsonValue | undefined,
+    },
+  });
+}
+
+async function createFixture(options: { deletedAt?: Date | null } = {}) {
+  const suffix = randomUUID();
+  const uscc = sealEnterpriseUscc(FULL_USCC);
+  const phone = sealEnterpriseContact("PHONE", PII_PHONE);
+  const email = sealEnterpriseContact(
+    "EMAIL",
+    `enterprise-${suffix}@example.test`,
+  );
+  const identifier = sealEnterpriseIdentifier(
+    "TAXPAYER_ID",
+    "91350100MA00000001",
+  );
+  const enterprise = await prisma.enterpriseArchive.create({
+    data: {
+      id: `enterprise-actions-${suffix}`,
+      name: "企业查询接口集成测试有限公司",
+      normalizedName: "企业查询接口集成测试有限公司",
+      unifiedSocialCreditCodeEncrypted: uscc.encryptedValue,
+      unifiedSocialCreditCodeBlind: uscc.blindIndex,
+      unifiedSocialCreditCodeLast4: uscc.last4,
+      legalRepresentative: "测试法人",
+      registrationStatus: "存续",
+      enterpriseType: "有限责任公司",
+      registeredCapitalRaw: "1000万人民币",
+      registeredCapitalAmount: "10000000.0000",
+      registeredCapitalCurrency: "CNY",
+      registeredCapitalUnit: "万",
+      province: "广东省",
+      city: "深圳市",
+      district: "南山区",
+      registeredAddress: "注册地址",
+      annualReportAddress: "年报地址",
+      industry: "软件和信息技术服务业",
+      insuredCount: 18,
+      website: "https://example.test",
+      businessScope: "软件开发与技术服务",
+      notes: "人工备注",
+      sourceType: "MANUAL",
+      deletedAt: options.deletedAt ?? null,
+      phones: {
+        create: {
+          encryptedValue: phone.encryptedValue,
+          blindIndex: phone.blindIndex,
+          last4: phone.last4,
+          kind: "PRIMARY",
+          isSourceManaged: false,
+        },
+      },
+      emails: {
+        create: {
+          encryptedValue: email.encryptedValue,
+          blindIndex: email.blindIndex,
+          last4: email.last4,
+          kind: "PRIMARY",
+          isSourceManaged: false,
+        },
+      },
+      formerNames: {
+        create: {
+          name: "企业查询接口旧名有限公司",
+          normalizedName: "企业查询接口旧名有限公司",
+          isSourceManaged: false,
+        },
+      },
+      identifiers: {
+        create: {
+          type: "TAXPAYER_ID",
+          encryptedValue: identifier.encryptedValue,
+          blindIndex: identifier.blindIndex,
+          last4: identifier.last4,
+          isSourceManaged: false,
+        },
+      },
+    },
+    select: { id: true },
+  });
+  enterpriseIds.push(enterprise.id);
+  const client = await prisma.client.create({
+    data: {
+      name: "企业查询关联客户有限公司",
+      type: "COMPANY",
+      enterpriseArchiveId: enterprise.id,
+    },
+    select: { id: true },
+  });
+  clientIds.push(client.id);
+  return {
+    clientId: client.id,
+    enterpriseId: enterprise.id,
+    encryptedUscc: uscc.encryptedValue,
+    encryptedPhone: phone.encryptedValue,
+  };
+}
+
+async function destroyFixtures() {
+  if (!prisma) return;
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(
+      "SET LOCAL session_replication_role = replica",
+    );
+    if (enterpriseIds.length > 0) {
+      await tx.auditLog.deleteMany({
+        where: { targetId: { in: enterpriseIds } },
+      });
+      await tx.enterprisePhone.deleteMany({
+        where: { enterpriseId: { in: enterpriseIds } },
+      });
+      await tx.enterpriseEmail.deleteMany({
+        where: { enterpriseId: { in: enterpriseIds } },
+      });
+      await tx.enterpriseFormerName.deleteMany({
+        where: { enterpriseId: { in: enterpriseIds } },
+      });
+      await tx.enterpriseIdentifier.deleteMany({
+        where: { enterpriseId: { in: enterpriseIds } },
+      });
+    }
+    if (clientIds.length > 0) {
+      await tx.client.deleteMany({ where: { id: { in: clientIds } } });
+    }
+    if (enterpriseIds.length > 0) {
+      await tx.enterpriseArchive.deleteMany({
+        where: { id: { in: enterpriseIds } },
+      });
+    }
+  });
+  enterpriseIds.length = 0;
+  clientIds.length = 0;
+}
+
+beforeAll(async () => {
+  if (!testDatabaseUrl) return;
+  process.env.STORAGE_ENCRYPTION_KEY ??=
+    Buffer.alloc(32, 19).toString("base64");
+  prisma = new PrismaClient({
+    datasources: { db: { url: testDatabaseUrl } },
+  });
+  const actor = await prisma.user.create({
+    data: {
+      name: "企业查询接口集成测试",
+      email: `enterprise-actions-${randomUUID()}@example.test`,
+      passwordHash: "integration-test",
+      role: "PRINCIPAL_LAWYER",
+    },
+    select: { id: true },
+  });
+  actorId = actor.id;
+});
+
+afterEach(async () => {
+  await destroyFixtures();
+}, 30_000);
+
+afterAll(async () => {
+  if (!prisma) return;
+  await destroyFixtures();
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(
+      "SET LOCAL session_replication_role = replica",
+    );
+    await tx.auditLog.deleteMany({ where: { userId: actorId } });
+    await tx.user.delete({ where: { id: actorId } });
+  });
+  await prisma.$disconnect();
+});
+
+if (postgresConfig.mode === "fail") {
+  describe("企业查询接口 PostgreSQL 测试环境守卫", () => {
+    it("CI 专用测试数据库配置有效", () => {
+      throw new Error(postgresConfig.reason);
+    });
+  });
+}
+
+describe.skipIf(postgresConfig.mode !== "run")(
+  "企业查询接口 PostgreSQL 集成",
+  () => {
+    it("唯一 USCC 搜索解密 DTO、mask 电话并写入无 PII 精确审计", async () => {
+      const fixture = await createFixture();
+
+      const result = await searchEnterprises(
+        { query: FULL_USCC },
+        {
+          requireEnterpriseSession: async () => actorSession(),
+          db: prisma as unknown as EnterpriseSearchActionDatabase,
+          auditStrict: auditWith,
+        },
+      );
+
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0]).toMatchObject({
+        id: fixture.enterpriseId,
+        unifiedSocialCreditCode: FULL_USCC,
+        maskedPrimaryPhone: "***0000",
+      });
+      expect(JSON.stringify(result)).not.toContain(PII_PHONE);
+      expect(JSON.stringify(result)).not.toContain(fixture.encryptedPhone);
+      const audit = await prisma.auditLog.findFirstOrThrow({
+        where: {
+          action: "ENTERPRISE_SEARCH_EXACT",
+          targetId: fixture.enterpriseId,
+        },
+      });
+      expect(audit.detail).toEqual({ matchType: "USCC" });
+      expect(JSON.stringify(audit)).not.toContain(FULL_USCC);
+      expect(JSON.stringify(audit)).not.toContain(PII_PHONE);
+    });
+
+    it("详情返回完整 USCC、mask 联系方式、关联 Client 和空 SalesLead", async () => {
+      const fixture = await createFixture();
+
+      const detail = await getEnterpriseArchive(
+        fixture.enterpriseId,
+        {
+          requireEnterpriseSession: async () => actorSession(),
+          db: prisma as unknown as EnterpriseDetailDatabase,
+          auditStrict: auditWith,
+        },
+      );
+
+      expect(detail).toMatchObject({
+        id: fixture.enterpriseId,
+        unifiedSocialCreditCode: FULL_USCC,
+        linkedClients: [
+          {
+            id: fixture.clientId,
+            name: "企业查询关联客户有限公司",
+          },
+        ],
+        salesLeads: [],
+      });
+      expect(detail.phones[0]).toMatchObject({
+        maskedValue: "***0000",
+        last4: "0000",
+      });
+      expect(detail.emails[0].maskedValue).toMatch(/^\*\*\*/);
+      const serialized = JSON.stringify(detail);
+      expect(serialized).not.toContain(fixture.encryptedUscc);
+      expect(serialized).not.toContain(fixture.encryptedPhone);
+      expect(serialized).not.toContain(PII_PHONE);
+      expect(
+        await prisma.auditLog.count({
+          where: {
+            action: "ENTERPRISE_DETAIL_OPEN",
+            targetId: fixture.enterpriseId,
+          },
+        }),
+      ).toBe(1);
+    });
+
+    it("软删除企业不进入搜索且详情返回不存在", async () => {
+      const fixture = await createFixture({
+        deletedAt: new Date("2026-12-03T00:00:00.000Z"),
+      });
+
+      const search = await searchEnterprises(
+        { query: FULL_USCC },
+        {
+          requireEnterpriseSession: async () => actorSession(),
+          db: prisma as unknown as EnterpriseSearchActionDatabase,
+          auditStrict: auditWith,
+        },
+      );
+      expect(search.items).toEqual([]);
+      expect(search.total).toBe(0);
+      await expect(
+        getEnterpriseArchive(fixture.enterpriseId, {
+          requireEnterpriseSession: async () => actorSession(),
+          db: prisma as unknown as EnterpriseDetailDatabase,
+          auditStrict: auditWith,
+        }),
+      ).rejects.toThrow("企业档案不存在");
+      expect(
+        await prisma.auditLog.count({
+          where: { targetId: fixture.enterpriseId },
+        }),
+      ).toBe(0);
+    });
+  },
+);

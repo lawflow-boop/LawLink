@@ -1,0 +1,288 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from "vitest";
+import { ActionError } from "@/lib/action-error";
+import {
+  getEnterpriseArchive,
+  type EnterpriseDetailRow,
+  type EnterpriseDetailDeps,
+} from "@/server/enterprise/detail";
+import { requireEnterpriseSession } from "@/server/enterprise/access";
+
+const NOW = new Date("2026-12-03T08:00:00.000Z");
+const FULL_USCC = "91440300MA5T000001";
+const CIPHERTEXT = "v1.ciphertext-must-not-leak";
+
+function session(role: string) {
+  return {
+    user: {
+      id: "user-1",
+      role,
+    },
+  };
+}
+
+function requireFor(role: string) {
+  return vi.fn((permission: Parameters<typeof requireEnterpriseSession>[0]) =>
+    requireEnterpriseSession(permission, {
+      requireSession: async () => session(role),
+    }),
+  );
+}
+
+function detailRow() {
+  return {
+    id: "enterprise-1",
+    name: "测试科技有限公司",
+    unifiedSocialCreditCodeEncrypted: CIPHERTEXT,
+    legalRepresentative: "测试法人",
+    registrationStatus: "存续",
+    enterpriseType: "有限责任公司",
+    registeredCapitalRaw: "1000万人民币",
+    registeredCapitalAmount: { toString: () => "10000000.0000" },
+    registeredCapitalCurrency: "CNY",
+    registeredCapitalUnit: "万",
+    paidCapitalRaw: "500万人民币",
+    paidCapitalAmount: { toString: () => "5000000.0000" },
+    paidCapitalCurrency: "CNY",
+    paidCapitalUnit: "万",
+    establishedAt: new Date("2020-01-02T00:00:00.000Z"),
+    approvedAt: new Date("2026-01-02T00:00:00.000Z"),
+    businessTermRaw: "2020-01-02 至 长期",
+    province: "广东省",
+    city: "深圳市",
+    district: "南山区",
+    registeredAddress: "注册地址",
+    annualReportAddress: "年报地址",
+    industry: "软件和信息技术服务业",
+    insuredCount: 18,
+    website: "https://example.test",
+    businessScope: "软件开发与技术服务",
+    notes: "人工备注",
+    updatedAt: NOW,
+    formerNames: [
+      { id: "former-1", name: "测试科技旧名有限公司" },
+    ],
+    identifiers: [
+      {
+        type: "TAXPAYER_ID",
+        label: null,
+        last4: "0001",
+      },
+    ],
+    phones: [
+      {
+        id: "phone-1",
+        kind: "PRIMARY",
+        last4: "0000",
+        verifiedAt: NOW,
+        isSourceManaged: false,
+      },
+    ],
+    emails: [
+      {
+        id: "email-1",
+        kind: "OTHER",
+        last4: "ecom",
+        verifiedAt: null,
+        isSourceManaged: true,
+      },
+    ],
+    clients: [
+      {
+        id: "client-1",
+        name: "已关联客户有限公司",
+      },
+    ],
+  };
+}
+
+function createDetailHarness(input: {
+  role?: string;
+  row?: ReturnType<typeof detailRow> | null;
+  auditFailure?: boolean;
+} = {}) {
+  const findFirst = vi.fn(
+    async (): Promise<EnterpriseDetailRow | null> =>
+      Object.hasOwn(input, "row") ? input.row ?? null : detailRow(),
+  );
+  const decryptUscc = vi.fn(() => FULL_USCC);
+  const auditStrict = vi.fn(async () => {
+    if (input.auditFailure) throw new Error("raw database path");
+  });
+  const deps: EnterpriseDetailDeps = {
+    requireEnterpriseSession: requireFor(input.role ?? "PRINCIPAL_LAWYER"),
+    db: {
+      enterpriseArchive: { findFirst },
+    },
+    decryptUscc,
+    auditStrict,
+  };
+  return { auditStrict, decryptUscc, deps, findFirst };
+}
+
+describe("企业档案详情", () => {
+  it("要求 enterprise.read，客户顾问与合伙人返回一致 DTO", async () => {
+    const outputs = [];
+    for (const role of ["CLIENT_ADVISOR", "PRINCIPAL_LAWYER"]) {
+      const harness = createDetailHarness({ role });
+      outputs.push(await getEnterpriseArchive(" enterprise-1 ", harness.deps));
+      expect(harness.deps.requireEnterpriseSession).toHaveBeenCalledWith(
+        "enterprise.read",
+      );
+    }
+    expect(outputs[0]).toEqual(outputs[1]);
+  });
+
+  it("普通律师没有企业读取权限时拒绝且不查询", async () => {
+    const harness = createDetailHarness({ role: "LAWYER" });
+
+    await expect(
+      getEnterpriseArchive("enterprise-1", harness.deps),
+    ).rejects.toThrow("无权访问企业档案");
+    expect(harness.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("软删除和不存在统一返回不存在", async () => {
+    const harness = createDetailHarness({ row: null });
+
+    await expect(
+      getEnterpriseArchive("enterprise-1", harness.deps),
+    ).rejects.toThrow("企业档案不存在");
+    expect(harness.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "enterprise-1", deletedAt: null },
+      }),
+    );
+  });
+
+  it("返回完整解密 USCC 和业务字段，但不返回密文/盲索引/联系明文", async () => {
+    const harness = createDetailHarness();
+
+    const detail = await getEnterpriseArchive("enterprise-1", harness.deps);
+
+    expect(detail).toMatchObject({
+      id: "enterprise-1",
+      name: "测试科技有限公司",
+      unifiedSocialCreditCode: FULL_USCC,
+      legalRepresentative: "测试法人",
+      registrationStatus: "存续",
+      enterpriseType: "有限责任公司",
+      registeredCapital: {
+        raw: "1000万人民币",
+        amount: "10000000.0000",
+        currency: "CNY",
+        unit: "万",
+      },
+      paidCapital: {
+        raw: "500万人民币",
+        amount: "5000000.0000",
+        currency: "CNY",
+        unit: "万",
+      },
+      registeredAddress: "注册地址",
+      annualReportAddress: "年报地址",
+      businessScope: "软件开发与技术服务",
+      notes: "人工备注",
+      identifiers: [
+        {
+          type: "TAXPAYER_ID",
+          label: null,
+          last4: "0001",
+          maskedValue: "***0001",
+        },
+      ],
+      phones: [
+        {
+          id: "phone-1",
+          kind: "PRIMARY",
+          maskedValue: "***0000",
+          last4: "0000",
+        },
+      ],
+      emails: [
+        {
+          id: "email-1",
+          kind: "OTHER",
+          maskedValue: "***ecom",
+          last4: "ecom",
+        },
+      ],
+      linkedClients: [
+        { id: "client-1", name: "已关联客户有限公司" },
+      ],
+      salesLeads: [],
+    });
+    const serialized = JSON.stringify(detail);
+    expect(serialized).not.toContain(CIPHERTEXT);
+    expect(serialized).not.toContain("encryptedValue");
+    expect(serialized).not.toContain("blindIndex");
+    expect(serialized).not.toContain("domain");
+    expect(serialized).not.toContain("13800000000");
+  });
+
+  it("详情严格审计使用空对象 detail，且不写 PII", async () => {
+    const harness = createDetailHarness();
+
+    await getEnterpriseArchive("enterprise-1", harness.deps);
+
+    expect(harness.auditStrict).toHaveBeenCalledOnce();
+    expect(harness.auditStrict).toHaveBeenCalledWith({
+      userId: "user-1",
+      action: "ENTERPRISE_DETAIL_OPEN",
+      targetType: "EnterpriseArchive",
+      targetId: "enterprise-1",
+      detail: {},
+    });
+    const payload = JSON.stringify(
+      (harness.auditStrict.mock.calls as unknown as Array<[unknown]>)[0]?.[0],
+    );
+    expect(payload).not.toContain(FULL_USCC);
+    expect(payload).not.toContain(CIPHERTEXT);
+    expect(payload).not.toContain("13800000000");
+  });
+
+  it("严格审计失败时不返回详情，也不泄露底层错误", async () => {
+    const harness = createDetailHarness({ auditFailure: true });
+
+    const failure = await getEnterpriseArchive(
+      "enterprise-1",
+      harness.deps,
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ActionError);
+    expect((failure as Error).message).toBe("企业档案读取失败");
+    expect((failure as Error).message).not.toContain("raw database");
+    expect((failure as Error).message).not.toContain(FULL_USCC);
+  });
+
+  it("id 经 NFKC trim，空值和超长值被 Zod 拒绝", async () => {
+    const harness = createDetailHarness();
+
+    await getEnterpriseArchive("　enterprise-1　", harness.deps);
+    expect(harness.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "enterprise-1", deletedAt: null } }),
+    );
+    await expect(
+      getEnterpriseArchive("   ", harness.deps),
+    ).rejects.toBeInstanceOf(Error);
+    await expect(
+      getEnterpriseArchive("x".repeat(101), harness.deps),
+    ).rejects.toBeInstanceOf(Error);
+  });
+
+  it("详情首查数据库异常返回通用错误", async () => {
+    const harness = createDetailHarness();
+    harness.findFirst.mockRejectedValueOnce(
+      new Error("SELECT encryptedValue FROM secret"),
+    );
+
+    const failure = await getEnterpriseArchive(
+      "enterprise-1",
+      harness.deps,
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ActionError);
+    expect((failure as Error).message).toBe("企业档案读取失败");
+    expect((failure as Error).message).not.toContain("encryptedValue");
+  });
+});

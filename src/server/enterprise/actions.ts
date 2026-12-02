@@ -1,0 +1,463 @@
+import { z } from "zod";
+import { ActionError } from "@/lib/action-error";
+import {
+  decryptEnterpriseUscc,
+} from "@/lib/enterprise/contact-crypto";
+import { prisma } from "@/lib/prisma";
+import { auditStrict } from "@/server/audit";
+import {
+  classifyEnterpriseQuery,
+  MAX_ENTERPRISE_SEARCH_QUERY_LENGTH,
+  searchEnterpriseArchives,
+  type EnterpriseSearchDatabase,
+  type EnterpriseSearchFilters,
+  type EnterpriseSearchOptions,
+  type EnterpriseSearchResult,
+} from "@/server/enterprise/search";
+import {
+  requireEnterpriseSession,
+  type EnterpriseSession,
+} from "@/server/enterprise/access";
+
+export const ENTERPRISE_SEARCH_PAGE_SIZE = 30;
+const ENTERPRISE_SEARCH_FAILED = "企业档案检索失败";
+const ENTERPRISE_IMPORT_BATCH_FAILED = "企业导入批次读取失败";
+const FILTER_MAX_LENGTH = 100;
+
+const normalizedText = (max: number) =>
+  z
+    .string()
+    .transform((value) => value.normalize("NFKC").trim())
+    .pipe(z.string().max(max));
+
+const searchInputSchema = z
+  .object({
+    query: normalizedText(MAX_ENTERPRISE_SEARCH_QUERY_LENGTH),
+    page: z.number().int().min(1).default(1),
+    filters: z
+      .object({
+        status: normalizedText(FILTER_MAX_LENGTH).optional(),
+        industry: normalizedText(FILTER_MAX_LENGTH).optional(),
+        province: normalizedText(FILTER_MAX_LENGTH).optional(),
+        city: normalizedText(FILTER_MAX_LENGTH).optional(),
+        district: normalizedText(FILTER_MAX_LENGTH).optional(),
+      })
+      .strict()
+      .default({}),
+  })
+  .strict();
+
+const nullableString = z.string().nullable();
+
+const enterpriseSearchItemSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    unifiedSocialCreditCode: z.string(),
+    legalRepresentative: nullableString,
+    registrationStatus: nullableString,
+    province: nullableString,
+    city: nullableString,
+    district: nullableString,
+    industry: nullableString,
+    maskedPrimaryPhone: nullableString,
+    rank: z.number(),
+    updatedAt: z.date(),
+  })
+  .strict();
+
+const enterpriseSearchResponseSchema = z
+  .object({
+    items: z.array(enterpriseSearchItemSchema),
+    total: z.number().int().nonnegative(),
+    page: z.number().int().min(1),
+    pageSize: z.literal(ENTERPRISE_SEARCH_PAGE_SIZE),
+  })
+  .strict();
+
+type EnterpriseSearchArchiveRow = {
+  id: string;
+  unifiedSocialCreditCodeEncrypted: string;
+};
+
+type EnterpriseSearchPhoneRow = {
+  enterpriseId: string;
+  last4: string;
+};
+
+export type EnterpriseSearchActionDatabase = {
+  enterpriseArchive: {
+    findMany: (args: {
+      where: {
+        id: { in: string[] };
+        deletedAt: null;
+      };
+      select: {
+        id: true;
+        unifiedSocialCreditCodeEncrypted: true;
+      };
+    }) => Promise<EnterpriseSearchArchiveRow[]>;
+  };
+  enterprisePhone: {
+    findMany: (args: {
+      where: {
+        enterpriseId: { in: string[] };
+        kind: "PRIMARY";
+      };
+      select: {
+        enterpriseId: true;
+        last4: true;
+      };
+    }) => Promise<EnterpriseSearchPhoneRow[]>;
+  };
+};
+
+export type EnterpriseSearchActionDeps = {
+  requireEnterpriseSession?: (
+    permission: "enterprise.read",
+  ) => Promise<EnterpriseSession>;
+  searchEnterpriseArchives?: (
+    input: string,
+    options: EnterpriseSearchOptions,
+    db: EnterpriseSearchActionDatabase,
+  ) => Promise<EnterpriseSearchResult[]>;
+  db?: EnterpriseSearchActionDatabase;
+  decryptUscc?: typeof decryptEnterpriseUscc;
+  auditStrict?: typeof auditStrict;
+};
+
+export type SearchEnterprisesInput = z.input<typeof searchInputSchema>;
+export type EnterpriseSearchItem = z.infer<typeof enterpriseSearchItemSchema>;
+export type EnterpriseSearchResponse = z.infer<
+  typeof enterpriseSearchResponseSchema
+>;
+
+function mappedFilters(
+  filters: z.output<typeof searchInputSchema>["filters"],
+): EnterpriseSearchFilters {
+  return {
+    registrationStatus: filters.status || undefined,
+    industry: filters.industry || undefined,
+    province: filters.province || undefined,
+    city: filters.city || undefined,
+    district: filters.district || undefined,
+  };
+}
+
+function maskedValue(last4: string): string {
+  return `***${last4}`;
+}
+
+export async function searchEnterprises(
+  input: SearchEnterprisesInput,
+  deps: EnterpriseSearchActionDeps = {},
+): Promise<EnterpriseSearchResponse> {
+  const session = await (
+    deps.requireEnterpriseSession ?? requireEnterpriseSession
+  )("enterprise.read");
+  const parsed = searchInputSchema.parse(input);
+  if (!parsed.query) {
+    return enterpriseSearchResponseSchema.parse({
+      items: [],
+      total: 0,
+      page: parsed.page,
+      pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+    });
+  }
+
+  const db =
+    deps.db ?? (prisma as unknown as EnterpriseSearchActionDatabase);
+  const search =
+    deps.searchEnterpriseArchives ??
+    ((
+      query: string,
+      options: EnterpriseSearchOptions,
+      searchDb: EnterpriseSearchActionDatabase,
+    ) =>
+      searchEnterpriseArchives(
+        query,
+        options,
+        searchDb as unknown as EnterpriseSearchDatabase,
+      ));
+  const decryptUscc = deps.decryptUscc ?? decryptEnterpriseUscc;
+  const writeAudit = deps.auditStrict ?? auditStrict;
+
+  try {
+    const results = await search(
+      parsed.query,
+      { filters: mappedFilters(parsed.filters) },
+      db,
+    );
+    const resultIds = [...new Set(results.map((result) => result.id))];
+    if (resultIds.length === 0) {
+      return enterpriseSearchResponseSchema.parse({
+        items: [],
+        total: 0,
+        page: parsed.page,
+        pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+      });
+    }
+
+    const archiveRows = await db.enterpriseArchive.findMany({
+      where: { id: { in: resultIds }, deletedAt: null },
+      select: {
+        id: true,
+        unifiedSocialCreditCodeEncrypted: true,
+      },
+    });
+    const archivesById = new Map(
+      archiveRows.map((row) => [row.id, row]),
+    );
+    const visibleResults = results.filter((result) =>
+      archivesById.has(result.id),
+    );
+    const total = visibleResults.length;
+    const start = (parsed.page - 1) * ENTERPRISE_SEARCH_PAGE_SIZE;
+    const pageResults = visibleResults.slice(
+      start,
+      start + ENTERPRISE_SEARCH_PAGE_SIZE,
+    );
+    if (pageResults.length === 0) {
+      return enterpriseSearchResponseSchema.parse({
+        items: [],
+        total,
+        page: parsed.page,
+        pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+      });
+    }
+
+    const pageIds = pageResults.map((result) => result.id);
+    const phoneRows = await db.enterprisePhone.findMany({
+      where: { enterpriseId: { in: pageIds }, kind: "PRIMARY" },
+      select: { enterpriseId: true, last4: true },
+    });
+    const primaryPhoneByEnterprise = new Map(
+      phoneRows.map((row) => [row.enterpriseId, row.last4]),
+    );
+    const items = pageResults.map((result): EnterpriseSearchItem => {
+      const archive = archivesById.get(result.id)!;
+      const last4 = primaryPhoneByEnterprise.get(result.id);
+      return {
+        id: result.id,
+        name: result.name,
+        unifiedSocialCreditCode: decryptUscc(
+          archive.unifiedSocialCreditCodeEncrypted,
+        ),
+        legalRepresentative: result.legalRepresentative,
+        registrationStatus: result.registrationStatus,
+        province: result.province,
+        city: result.city,
+        district: result.district,
+        industry: result.industry,
+        maskedPrimaryPhone: last4 ? maskedValue(last4) : null,
+        rank: result.rank,
+        updatedAt: result.updatedAt,
+      };
+    });
+
+    const classification = classifyEnterpriseQuery(parsed.query);
+    const matchType =
+      classification.kind === "USCC" || classification.kind === "PHONE"
+        ? classification.kind
+        : null;
+    if (
+      matchType &&
+      parsed.page === 1 &&
+      total === 1 &&
+      items.length === 1
+    ) {
+      try {
+        await writeAudit({
+          userId: session.user.id,
+          action: "ENTERPRISE_SEARCH_EXACT",
+          targetType: "EnterpriseArchive",
+          targetId: items[0].id,
+          detail: { matchType },
+        });
+      } catch {
+        throw new ActionError(ENTERPRISE_SEARCH_FAILED);
+      }
+    }
+
+    return enterpriseSearchResponseSchema.parse({
+      items,
+      total,
+      page: parsed.page,
+      pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+    });
+  } catch (error) {
+    if (
+      error instanceof ActionError &&
+      error.message === ENTERPRISE_SEARCH_FAILED
+    ) {
+      throw error;
+    }
+    throw new ActionError(ENTERPRISE_SEARCH_FAILED);
+  }
+}
+
+type EnterpriseImportBatchRow = {
+  id: string;
+  fileName: string;
+  status: string;
+  totalRows: number;
+  insertedRows: number;
+  updatedRows: number;
+  skippedRows: number;
+  failedRows: number;
+  errorSummary: unknown;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+export type EnterpriseImportBatchDatabase = {
+  enterpriseImportBatch: {
+    findMany: (args: {
+      take: number;
+      orderBy: Array<
+        { createdAt: "desc" } | { id: "desc" }
+      >;
+      select: {
+        id: true;
+        fileName: true;
+        status: true;
+        totalRows: true;
+        insertedRows: true;
+        updatedRows: true;
+        skippedRows: true;
+        failedRows: true;
+        errorSummary: true;
+        startedAt: true;
+        completedAt: true;
+        createdAt: true;
+        updatedAt: true;
+      };
+    }) => Promise<EnterpriseImportBatchRow[]>;
+  };
+};
+
+export type ListEnterpriseImportBatchesDeps = {
+  requireEnterpriseSession?: (
+    permission: "enterprise.import",
+  ) => Promise<EnterpriseSession>;
+  db?: EnterpriseImportBatchDatabase;
+  take?: number;
+};
+
+const enterpriseImportBatchSchema = z
+  .object({
+    id: z.string(),
+    fileName: z.string(),
+    status: z.string(),
+    counts: z
+      .object({
+        total: z.number().int().nonnegative(),
+        inserted: z.number().int().nonnegative(),
+        updated: z.number().int().nonnegative(),
+        skipped: z.number().int().nonnegative(),
+        failed: z.number().int().nonnegative(),
+      })
+      .strict(),
+    times: z
+      .object({
+        startedAt: z.date().nullable(),
+        completedAt: z.date().nullable(),
+        createdAt: z.date(),
+        updatedAt: z.date(),
+      })
+      .strict(),
+    errorSummary: z
+      .object({
+        present: z.boolean(),
+        conflictCount: z.number().int().nonnegative(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export type EnterpriseImportBatchSummary = z.infer<
+  typeof enterpriseImportBatchSchema
+>;
+
+function conflictCount(errorSummary: unknown): number {
+  if (
+    errorSummary &&
+    typeof errorSummary === "object" &&
+    "conflictCount" in errorSummary
+  ) {
+    const value = (errorSummary as { conflictCount?: unknown })
+      .conflictCount;
+    return typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= 0
+      ? value
+      : 0;
+  }
+  return 0;
+}
+
+export async function listEnterpriseImportBatches(
+  deps: ListEnterpriseImportBatchesDeps = {},
+): Promise<EnterpriseImportBatchSummary[]> {
+  await (
+    deps.requireEnterpriseSession ?? requireEnterpriseSession
+  )("enterprise.import");
+  const { take } = z
+    .object({
+      take: z.number().int().min(1).max(100).default(50),
+    })
+    .strict()
+    .parse({ take: deps.take });
+  const db =
+    deps.db ?? (prisma as unknown as EnterpriseImportBatchDatabase);
+  try {
+    const rows = await db.enterpriseImportBatch.findMany({
+      take,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: {
+        id: true,
+        fileName: true,
+        status: true,
+        totalRows: true,
+        insertedRows: true,
+        updatedRows: true,
+        skippedRows: true,
+        failedRows: true,
+        errorSummary: true,
+        startedAt: true,
+        completedAt: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+
+    return z.array(enterpriseImportBatchSchema).parse(
+      rows.map((row) => ({
+        id: row.id,
+        fileName: row.fileName,
+        status: row.status,
+        counts: {
+          total: row.totalRows,
+          inserted: row.insertedRows,
+          updated: row.updatedRows,
+          skipped: row.skippedRows,
+          failed: row.failedRows,
+        },
+        times: {
+          startedAt: row.startedAt,
+          completedAt: row.completedAt,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        },
+        errorSummary: {
+          present: row.errorSummary !== null,
+          conflictCount: conflictCount(row.errorSummary),
+        },
+      })),
+    );
+  } catch {
+    throw new ActionError(ENTERPRISE_IMPORT_BATCH_FAILED);
+  }
+}

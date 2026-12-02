@@ -6,6 +6,7 @@ import {
   enterpriseArchiveRevealLockQuery,
   enterprisePhoneInitialLookupQuery,
   enterprisePhoneRevealValueLockQuery,
+  getEnterpriseSession,
   requireEnterpriseSession,
   revealEnterprisePhone,
   type EnterpriseOwnRevealDecision,
@@ -173,6 +174,39 @@ function renderSql(query: Prisma.Sql) {
 }
 
 describe("企业档案服务端授权", () => {
+  it("API-safe helper 未登录返回 null，不触发 redirect", async () => {
+    const lookup = vi.fn(async () => null);
+
+    await expect(
+      getEnterpriseSession("enterprise.read", {
+        getSession: lookup,
+      }),
+    ).resolves.toBeNull();
+    expect(lookup).toHaveBeenCalledOnce();
+  });
+
+  it("API-safe helper 对无企业权限的已登录角色抛 ActionError", async () => {
+    const lookup = vi.fn(async () => session("LAWYER"));
+
+    await expect(
+      getEnterpriseSession("enterprise.read", {
+        getSession: lookup,
+      }),
+    ).rejects.toThrow("无权访问企业档案");
+  });
+
+  it("API-safe helper 对客户顾问读取权限返回会话", async () => {
+    const lookup = vi.fn(async () => session("CLIENT_ADVISOR"));
+
+    await expect(
+      getEnterpriseSession("enterprise.read", {
+        getSession: lookup,
+      }),
+    ).resolves.toMatchObject({
+      user: { id: "user-1", role: "CLIENT_ADVISOR" },
+    });
+  });
+
   it("会话 helper 先用 personal 建立登录态，再按企业矩阵判权", async () => {
     const reader = vi.fn(async () => session("PRINCIPAL_LAWYER"));
 
