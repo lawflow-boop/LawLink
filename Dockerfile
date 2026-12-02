@@ -52,9 +52,10 @@ COPY --from=builder --chown=nextjs:nodejs /app/tsconfig.json ./tsconfig.json
 # 备份脚本必须进镜像：cron job 通过 process.cwd()/scripts/backup.sh 调用
 COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
 
-# backups 目录预先建好并授权：命名卷首次挂载会继承镜像内目录属主，
-# 运行用户 nextjs 才能写入（BACKUP_DIR 默认 /app/backups）
-RUN mkdir -p /app/storage /app/backups && chown -R nextjs:nodejs /app/storage /app/backups
+# backups/deploy 目录预先建好并授权：命名卷首次挂载会继承镜像内目录属主；
+# init overlay 将校验脚本只读挂载到 /app/deploy，以解析 /app/node_modules 中的 zod。
+RUN mkdir -p /app/storage /app/backups /app/deploy && \
+    chown -R nextjs:nodejs /app/storage /app/backups /app/deploy
 
 USER nextjs
 EXPOSE 3000

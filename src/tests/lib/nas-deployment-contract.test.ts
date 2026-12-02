@@ -148,6 +148,39 @@ function mergeCompose(
   };
 }
 
+function healthcheckScript(service: ComposeService): string {
+  const command = service.healthcheck?.test ?? [];
+  const nodeEvalIndex = command.indexOf("-e");
+  expect(nodeEvalIndex).toBeGreaterThanOrEqual(0);
+  return command[nodeEvalIndex + 1];
+}
+
+function runHealthcheck(script: string, mode: "ready" | "redirect" | "204") {
+  const prelude = `
+    const mode = ${JSON.stringify(mode)};
+    globalThis.fetch = async (_url, options = {}) => {
+      const manual = options.redirect === "manual";
+      if (!manual) console.log("FOLLOWED_REDIRECT");
+      if (mode === "redirect") {
+        return manual
+          ? { status: 307, ok: false }
+          : { status: 200, ok: true };
+      }
+      if (mode === "204") {
+        return { status: 204, ok: true };
+      }
+      return { status: 200, ok: true };
+    };
+  `;
+
+  return spawnSync(process.execPath, ["-e", `${prelude}\n${script}`], {
+    encoding: "utf8",
+    env: validatorEnv(),
+    timeout: 5_000,
+    windowsHide: true,
+  });
+}
+
 function runValidator(env: NodeJS.ProcessEnv) {
   return spawnSync(process.execPath, [validatorPath], {
     encoding: "utf8",
@@ -204,6 +237,21 @@ describe("NAS 部署契约", () => {
     expect(app.depends_on?.db.condition).toBe("service_healthy");
     expect(app.healthcheck?.test?.join(" ")).toContain("/api/ready");
     expect(caddy.depends_on?.app.condition).toBe("service_healthy");
+    expect(caddy.healthcheck?.test?.join(" ")).toContain("2019/config");
+  });
+
+  it("app healthcheck 禁止跟随重定向且只接受 HTTP 200", async () => {
+    const compose = await readCompose();
+    const script = healthcheckScript(compose.services.app);
+    const ready = runHealthcheck(script, "ready");
+    const redirect = runHealthcheck(script, "redirect");
+    const status204 = runHealthcheck(script, "204");
+
+    expect(ready.status).toBe(0);
+    expect(ready.stdout).not.toContain("FOLLOWED_REDIRECT");
+    expect(redirect.status).not.toBe(0);
+    expect(redirect.stdout).not.toContain("FOLLOWED_REDIRECT");
+    expect(status204.status).not.toBe(0);
   });
 
   it("关键目录使用显式 NAS bind mount 且不挂载无效日志和备份目录", async () => {
@@ -308,10 +356,10 @@ describe("NAS 部署契约", () => {
     expect(init.command?.join(" ")).toContain("npx prisma migrate deploy");
     expect(init.command?.join(" ")).toContain("npx prisma db seed");
     expect(init.command?.join(" ")).toContain(
-      "node /opt/lawlink/validate-nas-env.mjs",
+      "node /app/deploy/validate-nas-env.mjs",
     );
     expect(init.volumes).toContain(
-      "./scripts/validate-nas-env.mjs:/opt/lawlink/validate-nas-env.mjs:ro",
+      "./scripts/validate-nas-env.mjs:/app/deploy/validate-nas-env.mjs:ro",
     );
     expect(init.volumes).toContain(
       "/volume1/docker/lawlink/storage:/app/storage",
@@ -359,6 +407,7 @@ describe("NAS 部署契约", () => {
     expect(runner).toContain(
       "COPY --from=builder --chown=nextjs:nodejs /app/node_modules ./node_modules",
     );
+    expect(runner).toContain("/app/deploy");
     expect(packageJson.prisma?.seed).toBe("tsx prisma/seed.ts");
     expect(packageJson.devDependencies?.tsx).toBeDefined();
   });
@@ -444,6 +493,33 @@ describe("NAS 部署契约", () => {
     expect(result.stderr).not.toContain("base64 for exactly");
   });
 
+  it("四秘密互异校验包含管理员密码", () => {
+    const reusedPassword = "d".repeat(64);
+    const result = runValidator(
+      validatorEnv({
+        POSTGRES_PASSWORD: reusedPassword,
+        SEED_ADMIN_PASSWORD: reusedPassword,
+      }),
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("must be distinct");
+  });
+
+  it("base64 padding 等价编码不能绕过秘密互异校验", () => {
+    const padded = Buffer.alloc(32, 4).toString("base64");
+    const unpadded = padded.replace(/=+$/, "");
+    const result = runValidator(
+      validatorEnv({
+        NEXTAUTH_SECRET: padded,
+        STORAGE_ENCRYPTION_KEY: unpadded,
+      }),
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("must be distinct");
+  });
+
   it("拒绝包含大写字母的管理员邮箱", () => {
     const result = runValidator(
       validatorEnv({ SEED_ADMIN_EMAIL: "Admin@example.com" }),
@@ -452,6 +528,39 @@ describe("NAS 部署契约", () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("lowercase");
   });
+
+  it.each(["admin@example..com", "a@b.c"])(
+    "邮箱校验与 NextAuth Zod 边界一致：%s",
+    (email) => {
+      const result = runValidator(
+        validatorEnv({ SEED_ADMIN_EMAIL: email }),
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("SEED_ADMIN_EMAIL");
+    },
+  );
+
+  it("拒绝带首尾空白的管理员邮箱，避免校验值与 seed 实际值不一致", () => {
+    const result = runValidator(
+      validatorEnv({ SEED_ADMIN_EMAIL: " admin@example.com " }),
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("whitespace");
+  });
+
+  it.each(["192.168.1.10", "2001:db8::1"])(
+    "域名校验拒绝 IP 字面量 %s",
+    (domain) => {
+      const result = runValidator(
+        validatorEnv({ LAWLINK_DOMAIN: domain }),
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("LAWLINK_DOMAIN");
+    },
+  );
 
   it("Caddy 从环境变量读取域名并保持内网反向代理", async () => {
     const caddy = await fs.readFile(caddyPath, "utf8");

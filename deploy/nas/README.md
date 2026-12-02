@@ -19,7 +19,7 @@
 | `app` | `backend`、`edge` | 无 |
 | `caddy` | `edge` | `9080:80`、`9443:443` |
 
-db 必须通过 `pg_isready` 健康检查后才启动 app。app 通过 `/api/ready` 执行数据库 `SELECT 1`，健康后 Caddy 才启动。
+db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被认证 proxy 放行，并执行数据库 `SELECT 1`；app healthcheck 使用 `redirect: "manual"`，只有 HTTP 200 才算健康，健康后 Caddy 才启动。
 
 ## 文件说明
 
@@ -75,10 +75,10 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。app 通过 `/api/rea
 
    `STORAGE_ENCRYPTION_KEY` 必须是 `openssl rand -base64 32` 产生的 base64 值，不能用十六进制替代。丢失该密钥会导致已加密材料无法恢复。
 
-7. 设置真实的小写 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_NAME` 和第 6 步生成的 `SEED_ADMIN_PASSWORD`。验证器拒绝含大写字母的邮箱，也禁止使用 `admin@lawlink.local` 或 `ChangeMe!2026`。
+7. 设置真实的小写 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_NAME` 和第 6 步生成的 `SEED_ADMIN_PASSWORD`。邮箱使用与 NextAuth 相同的 Zod email 校验；验证器拒绝含大写字母、首尾空白或无效域名的邮箱，也禁止使用 `admin@lawlink.local` 或 `ChangeMe!2026`。
 8. 确认 `.env` 不进入 Git、不截图、不粘贴到工单或聊天记录。
 
-`POSTGRES_PASSWORD`、`NEXTAUTH_SECRET` 和 `STORAGE_ENCRYPTION_KEY` 必须彼此不同。
+`POSTGRES_PASSWORD`、`NEXTAUTH_SECRET`、`STORAGE_ENCRYPTION_KEY` 和 `SEED_ADMIN_PASSWORD` 必须彼此不同。验证器会把 base64 密钥解码后比较，避免不同 padding 绕过检查。
 
 基础镜像固定为本轮核验时的版本：
 
@@ -137,6 +137,8 @@ Caddy 从 `LAWLINK_DOMAIN` 读取站点域名并使用内置自动 HTTPS/ACME �
 
 腾讯云不得终止 LawLink TLS，也不得开放 PostgreSQL、应用端口或 NAS 管理端口。
 
+Caddy 容器通过本地管理接口 `http://127.0.0.1:2019/config/` 做运行健康检查。该探针依赖官方 Alpine 镜像内置 `wget`，仍需在 NAS 实机确认。
+
 ## 基础核验
 
 ```sh
@@ -145,7 +147,7 @@ curl --fail --silent --show-error "https://<正式域名>"
 docker compose --env-file .env -f compose.yaml logs --tail=100 caddy
 ```
 
-预期 `lawlink-db` 与 `lawlink-app` 为 healthy，`lawlink-caddy` 为 running。只有 Caddy 显示 `9080` 与 `9443` 宿主机端口。
+预期 `lawlink-db`、`lawlink-app` 与 `lawlink-caddy` 为 healthy。只有 Caddy 显示 `9080` 与 `9443` 宿主机端口。
 
 ## 备份与恢复风险
 

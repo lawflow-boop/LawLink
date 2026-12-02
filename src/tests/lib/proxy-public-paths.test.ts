@@ -1,0 +1,24 @@
+// @vitest-environment node
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
+import { describe, expect, it } from "vitest";
+import { config } from "@/proxy";
+
+function proxyMatches(url: string) {
+  return unstable_doesMiddlewareMatch({ config, url });
+}
+
+describe("认证 proxy 公开路径", () => {
+  it.each([
+    "/login",
+    "/api/auth/session",
+    "/api/health",
+    "/api/ready",
+    "/api/calendar/example-token",
+  ])("%s 不进入登录重定向 proxy", (url) => {
+    expect(proxyMatches(url)).toBe(false);
+  });
+
+  it("业务页面仍要求认证", () => {
+    expect(proxyMatches("/matters")).toBe(true);
+  });
+});

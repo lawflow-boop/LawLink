@@ -1,11 +1,18 @@
 #!/usr/bin/env node
 
+import { isIP } from "node:net";
+import { z } from "zod";
+
 const failures = [];
 
 function required(name) {
-  const value = process.env[name]?.trim() ?? "";
+  const value = process.env[name] ?? "";
   if (!value) {
     failures.push(`${name} must be set`);
+    return "";
+  }
+  if (value !== value.trim()) {
+    failures.push(`${name} must not have leading or trailing whitespace`);
     return "";
   }
   if (
@@ -54,7 +61,9 @@ if (domain) {
         label.length <= 63 &&
         /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
     );
-  if (domain.length > 253 || !validLabels) {
+  if (isIP(domain) !== 0) {
+    failures.push("LAWLINK_DOMAIN must not be an IP literal");
+  } else if (domain.length > 253 || !validLabels) {
     failures.push("LAWLINK_DOMAIN must be a valid bare DNS hostname");
   }
 }
@@ -82,26 +91,15 @@ const storageEncryptionKey = required("STORAGE_ENCRYPTION_KEY");
 validateBase64Key("NEXTAUTH_SECRET", nextAuthSecret);
 validateBase64Key("STORAGE_ENCRYPTION_KEY", storageEncryptionKey);
 
-const coreSecrets = [
-  postgresPassword,
-  nextAuthSecret,
-  storageEncryptionKey,
-].filter(Boolean);
-if (new Set(coreSecrets).size !== coreSecrets.length) {
-  failures.push(
-    "POSTGRES_PASSWORD, NEXTAUTH_SECRET, and STORAGE_ENCRYPTION_KEY must be distinct",
-  );
-}
-
 const seedAdminEmail = required("SEED_ADMIN_EMAIL");
 if (seedAdminEmail && seedAdminEmail !== seedAdminEmail.toLowerCase()) {
   failures.push("SEED_ADMIN_EMAIL must be lowercase");
 }
-if (
-  seedAdminEmail &&
-  (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(seedAdminEmail) ||
-    seedAdminEmail.toLowerCase() === "admin@lawlink.local")
-) {
+const emailSchema = z.string().email();
+if (seedAdminEmail && !emailSchema.safeParse(seedAdminEmail).success) {
+  failures.push("SEED_ADMIN_EMAIL must match NextAuth's email validation");
+}
+if (seedAdminEmail.toLowerCase() === "admin@lawlink.local") {
   failures.push("SEED_ADMIN_EMAIL must be a real administrator email");
 }
 
@@ -116,6 +114,40 @@ if (
 }
 
 required("SEED_ADMIN_NAME");
+
+const normalizedSecrets = [
+  {
+    name: "POSTGRES_PASSWORD",
+    value: postgresPassword,
+    material: Buffer.from(postgresPassword, "utf8").toString("hex"),
+  },
+  {
+    name: "NEXTAUTH_SECRET",
+    value: nextAuthSecret,
+    material: Buffer.from(nextAuthSecret, "base64").toString("hex"),
+  },
+  {
+    name: "STORAGE_ENCRYPTION_KEY",
+    value: storageEncryptionKey,
+    material: Buffer.from(storageEncryptionKey, "base64").toString("hex"),
+  },
+  {
+    name: "SEED_ADMIN_PASSWORD",
+    value: seedAdminPassword,
+    material: Buffer.from(seedAdminPassword, "utf8").toString("hex"),
+  },
+].filter((secret) => secret.value);
+const secretGroups = new Map();
+for (const secret of normalizedSecrets) {
+  const names = secretGroups.get(secret.material) ?? [];
+  names.push(secret.name);
+  secretGroups.set(secret.material, names);
+}
+if ([...secretGroups.values()].some((names) => names.length > 1)) {
+  failures.push(
+    "POSTGRES_PASSWORD, NEXTAUTH_SECRET, STORAGE_ENCRYPTION_KEY, and SEED_ADMIN_PASSWORD must be distinct",
+  );
+}
 
 const disableCron = required("DISABLE_CRON");
 if (disableCron && !["0", "1"].includes(disableCron)) {

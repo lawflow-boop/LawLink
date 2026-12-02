@@ -54,7 +54,7 @@ services:
           "CMD",
           "node",
           "-e",
-          "fetch('http://127.0.0.1:3000/api/ready').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",
+          "fetch('http://127.0.0.1:3000/api/ready', { redirect: 'manual' }).then((response) => process.exit(response.status === 200 ? 0 : 1)).catch(() => process.exit(1))",
         ]
       interval: 15s
       timeout: 5s
@@ -81,6 +81,20 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - /volume1/docker/lawlink/caddy-data:/data
       - /volume1/docker/lawlink/caddy-config:/config
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:2019/config/",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     logging: *default-logging
     networks:
       - edge
