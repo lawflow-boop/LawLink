@@ -1,0 +1,1679 @@
+# 绿联 NAS 本地部署与企业档案库实施计划
+
+> **For implementer:** Use TDD throughout. Write the failing test first. Watch it fail. Then implement.
+
+**Goal:** 将 LawLink 的业务数据落到绿联 DH4300 Plus，并新增可导入爱企查固定模板、支持多字段检索的企业档案库。
+
+**Architecture:** 腾讯云只承担 WireGuard 与 TCP TLS 透传；LawLink、PostgreSQL 和企业档案文件全部运行在 NAS。企业档案使用独立 `EnterpriseArchive` 主档，电话/邮箱/曾用名/备用编号使用子表，PostgreSQL `pg_trgm` 与盲索引分别支持模糊和精确搜索。
+
+**Tech Stack:** Next.js 16、React 19、TypeScript、Prisma 5、PostgreSQL 16、Vitest、ExcelJS、Docker Compose、UGOS Pro、WireGuard、Nginx stream、Caddy、ARM64。
+
+**Design source:** `docs/plans/2026-12-02-local-nas-enterprise-archive-design.md`
+
+**Implementation branch:** `feature/client-crm-mobile-pool`
+
+---
+
+## 执行纪律
+
+- 所有代码任务先写失败测试，再实现，再跑测试。
+- 部署文件中的所有路径必须指向 `/volume1/docker/lawlink/` 下的显式 bind mount。
+- PostgreSQL 不得发布宿主机端口。
+- LawLink 应用只绑定 NAS 回环地址。
+- 腾讯云不保存业务文件，也不终止 LawLink 的 HTTPS。
+- 企业档案导入只接受用户授权的爱企查官方导出文件。
+- 导入文件、电话号码、邮箱和任何原始企业数据不得写入测试日志。
+- 当前不建设备份；部署界面和文档不得宣称已完成备份或高可用。
+
+## Task 1: Add deployment contract tests
+
+**Files:**
+
+- Create: `src/tests/lib/nas-deployment-contract.test.ts`
+- Create: `deploy/nas/compose.yaml`
+- Create: `deploy/nas/.env.example`
+- Create: `deploy/nas/Caddyfile`
+- Create: `deploy/nas/README.md`
+
+**Step 1: Write failing deployment tests**
+
+```ts
+// src/tests/lib/nas-deployment-contract.test.ts
+// @vitest-environment node
+import fs from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const root = process.cwd();
+const composePath = path.join(root, "deploy/nas/compose.yaml");
+const caddyPath = path.join(root, "deploy/nas/Caddyfile");
+
+describe("NAS 部署契约", () => {
+  it("PostgreSQL 不发布宿主机端口", async () => {
+    const compose = await fs.readFile(composePath, "utf8");
+    const dbBlock = compose.slice(compose.indexOf("  db:"), compose.indexOf("  app:"));
+    expect(dbBlock).not.toMatch(/^\s+ports:/m);
+  });
+
+  it("应用不发布宿主机端口，仅供 Caddy 内网访问", async () => {
+    const compose = await fs.readFile(composePath, "utf8");
+    const appBlock = compose.slice(compose.indexOf("  app:"), compose.indexOf("  caddy:"));
+    expect(appBlock).not.toMatch(/^\s+ports:/m);
+  });
+
+  it("数据库、附件和导入目录使用 NAS 绝对路径", async () => {
+    const compose = await fs.readFile(composePath, "utf8");
+    expect(compose).toContain("/volume1/docker/lawlink/postgres");
+    expect(compose).toContain("/volume1/docker/lawlink/storage");
+    expect(compose).toContain("/volume1/docker/lawlink/imports");
+  });
+
+  it("Caddy 不缓存业务响应", async () => {
+    const caddy = await fs.readFile(caddyPath, "utf8");
+    expect(caddy).toContain("reverse_proxy app:3000");
+    expect(caddy).not.toMatch(/cache/i);
+  });
+});
+```
+
+Run:
+
+```powershell
+npm run test:run -- src/tests/lib/nas-deployment-contract.test.ts
+```
+
+Expected: FAIL because deployment files do not exist.
+
+**Step 2: Create NAS compose**
+
+```yaml
+# deploy/nas/compose.yaml
+name: lawlink
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: lawlink-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - /volume1/docker/lawlink/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - lawlink-internal
+
+  app:
+    image: ${LAWLINK_IMAGE}
+    container_name: lawlink-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      NEXTAUTH_URL: ${NEXTAUTH_URL}
+      STORAGE_ENCRYPTION_KEY: ${STORAGE_ENCRYPTION_KEY}
+      APP_STORAGE_DIR: /app/storage
+      DISABLE_CRON: ${DISABLE_CRON:-0}
+    volumes:
+      - /volume1/docker/lawlink/storage:/app/storage
+      - /volume1/docker/lawlink/imports:/app/imports
+      - /volume1/docker/lawlink/logs:/app/logs
+      - /volume1/docker/lawlink/backups:/app/backups
+    networks:
+      - lawlink-internal
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: lawlink-caddy
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "9080:80"
+      - "9443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /volume1/docker/lawlink/caddy-data:/data
+      - /volume1/docker/lawlink/caddy-config:/config
+    networks:
+      - lawlink-internal
+
+networks:
+  lawlink-internal:
+    driver: bridge
+```
+
+`deploy/nas/.env.example`:
+
+```dotenv
+LAWLINK_IMAGE=ghcr.io/OWNER/lawlink@sha256:REPLACE_WITH_TESTED_ARM64_DIGEST
+POSTGRES_DB=lawlink
+POSTGRES_USER=lawlink
+POSTGRES_PASSWORD=REPLACE_RANDOM
+NEXTAUTH_SECRET=REPLACE_RANDOM
+NEXTAUTH_URL=https://lawlink.hlhlawyer.cn
+STORAGE_ENCRYPTION_KEY=REPLACE_RANDOM
+DISABLE_CRON=0
+```
+
+`deploy/nas/Caddyfile`:
+
+```caddyfile
+lawlink.hlhlawyer.cn {
+  reverse_proxy app:3000
+  encode zstd gzip
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    Referrer-Policy "strict-origin-when-cross-origin"
+  }
+}
+```
+
+Use a Caddy build/config that obtains the certificate through an approved ACME method without exposing NAS management ports. Record the chosen method in `deploy/nas/README.md`.
+
+**Step 3: Run tests**
+
+```powershell
+npm run test:run -- src/tests/lib/nas-deployment-contract.test.ts
+```
+
+Expected: PASS.
+
+**Step 4: Commit**
+
+```powershell
+git add deploy/nas src/tests/lib/nas-deployment-contract.test.ts
+git commit -m "feat: add NAS deployment contract"
+```
+
+## Task 2: Add Tencent Cloud TLS relay configuration
+
+**Files:**
+
+- Create: `deploy/cloud/nginx-lawlink-stream.conf`
+- Create: `deploy/cloud/wireguard.example.conf`
+- Create: `deploy/cloud/README.md`
+- Create: `src/tests/lib/cloud-relay-contract.test.ts`
+
+**Step 1: Write failing relay tests**
+
+```ts
+// src/tests/lib/cloud-relay-contract.test.ts
+// @vitest-environment node
+import fs from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const root = process.cwd();
+const streamPath = path.join(root, "deploy/cloud/nginx-lawlink-stream.conf");
+
+describe("腾讯云 TLS 中转契约", () => {
+  it("80 和 443 都转发到 NAS WireGuard 地址", async () => {
+    const config = await fs.readFile(streamPath, "utf8");
+    expect(config).toContain("listen 80");
+    expect(config).toContain("listen 443");
+    expect(config).toContain("10.88.0.2:9080");
+    expect(config).toContain("10.88.0.2:9443");
+  });
+
+  it("不配置 proxy_pass HTTP upstream，保持 TLS 透传", async () => {
+    const config = await fs.readFile(streamPath, "utf8");
+    expect(config).not.toContain("proxy_set_header Host");
+    expect(config).not.toContain("ssl_termination");
+  });
+});
+```
+
+**Step 2: Add stream config**
+
+```nginx
+stream {
+    upstream lawlink_http {
+        server 10.88.0.2:9080;
+    }
+
+    upstream lawlink_https {
+        server 10.88.0.2:9443;
+    }
+
+    server {
+        listen 80;
+        proxy_pass lawlink_http;
+        proxy_connect_timeout 5s;
+        proxy_timeout 30m;
+    }
+
+    server {
+        listen 443;
+        proxy_pass lawlink_https;
+        proxy_connect_timeout 5s;
+        proxy_timeout 30m;
+    }
+}
+```
+
+The README must require:
+
+- Cloud security group only permits 22 from an administrator IP, 80 and 443 publicly.
+- No PostgreSQL or NAS management ports.
+- No request-body logging.
+- Cloud old LawLink container stops before final cutover.
+- Install the Nginx `stream` module when the current Nginx package does not include it.
+
+**Step 3: Run test and commit**
+
+```powershell
+npm run test:run -- src/tests/lib/cloud-relay-contract.test.ts
+git add deploy/cloud src/tests/lib/cloud-relay-contract.test.ts
+git commit -m "feat: add secure cloud relay configuration"
+```
+
+## Task 3: Add reproducible ARM64 image build
+
+**Files:**
+
+- Create: `.github/workflows/lawlink-arm64.yml`
+- Create: `scripts/write-image-digest.mjs`
+- Create: `src/tests/lib/arm64-workflow-contract.test.ts`
+
+**Step 1: Write failing workflow tests**
+
+```ts
+// src/tests/lib/arm64-workflow-contract.test.ts
+// @vitest-environment node
+import fs from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+describe("ARM64 构建", () => {
+  it("只生成 linux/arm64 镜像", async () => {
+    const workflow = await fs.readFile(
+      path.join(process.cwd(), ".github/workflows/lawlink-arm64.yml"),
+      "utf8",
+    );
+    expect(workflow).toContain("platforms: linux/arm64");
+    expect(workflow).toContain("push: true");
+  });
+});
+```
+
+**Step 2: Add workflow**
+
+The workflow must:
+
+- Trigger manually and on version tags.
+- Use Buildx.
+- Build `linux/arm64`.
+- Run Prisma generate and build inside the image.
+- Push to a private GitHub Container Registry or the firm’s private registry.
+- Output the immutable image digest.
+
+Do not run the Next.js production build on the 8GB NAS.
+
+**Step 3: Run test and commit**
+
+```powershell
+npm run test:run -- src/tests/lib/arm64-workflow-contract.test.ts
+git add .github/workflows/lawlink-arm64.yml scripts/write-image-digest.mjs src/tests/lib/arm64-workflow-contract.test.ts
+git commit -m "build: add ARM64 LawLink image workflow"
+```
+
+## Task 4: Add enterprise archive Prisma schema
+
+**Files:**
+
+- Create: `src/tests/lib/enterprise-schema.test.ts`
+- Modify: `prisma/schema.prisma`
+- Create: `prisma/migrations/20261202150000_enterprise_archive/migration.sql`
+
+**Step 1: Write failing schema test**
+
+```ts
+// src/tests/lib/enterprise-schema.test.ts
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { Prisma } from "@prisma/client";
+
+const models = () =>
+  Prisma.dmmf.datamodel.models.map((model) => model.name);
+
+describe("企业档案 Prisma 契约", () => {
+  it("包含企业主档和子表", () => {
+    expect(models()).toEqual(
+      expect.arrayContaining([
+        "EnterpriseArchive",
+        "EnterprisePhone",
+        "EnterpriseEmail",
+        "EnterpriseFormerName",
+        "EnterpriseIdentifier",
+        "EnterpriseImportBatch",
+      ]),
+    );
+  });
+});
+```
+
+**Step 2: Add enums and models**
+
+```prisma
+enum EnterpriseSourceType {
+  AIQICHA_ENTERPRISE_EXPORT
+  MANUAL
+  YUANDIAN_ENRICHMENT
+}
+
+enum EnterpriseContactKind {
+  PRIMARY
+  OTHER
+}
+
+enum EnterpriseIdentifierType {
+  USCC
+  TAXPAYER_ID
+  REGISTRATION_NUMBER
+  ORGANIZATION_CODE
+  OTHER
+}
+
+enum EnterpriseImportStatus {
+  PREVIEW
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model EnterpriseArchive {
+  id                         String                    @id @default(cuid())
+  name                       String
+  normalizedName             String
+  unifiedSocialCreditCode    String                    @unique
+  legalRepresentative        String?
+  normalizedLegalRepresentative String?
+  registrationStatus         String?
+  enterpriseType             String?
+  registeredCapitalRaw       String?
+  registeredCapitalAmount    Decimal?                  @db.Decimal(24, 4)
+  registeredCapitalCurrency  String?
+  registeredCapitalUnit      String?
+  paidCapitalRaw             String?
+  paidCapitalAmount          Decimal?                  @db.Decimal(24, 4)
+  paidCapitalCurrency        String?
+  paidCapitalUnit            String?
+  establishedAt              DateTime?
+  approvedAt                 DateTime?
+  businessTermRaw            String?
+  province                   String?
+  city                       String?
+  district                   String?
+  registeredAddress          String?
+  annualReportAddress        String?
+  industry                   String?
+  insuredCount               Int?
+  website                    String?
+  businessScope              String?
+  sourceType                 EnterpriseSourceType      @default(AIQICHA_ENTERPRISE_EXPORT)
+  sourceBatchId              String?
+  sourceBatch                EnterpriseImportBatch?    @relation(fields: [sourceBatchId], references: [id], onDelete: SetNull)
+  sourceFileSha256           String?
+  sourceRowNumber            Int?
+  firstImportedAt            DateTime                  @default(now())
+  lastImportedAt             DateTime                  @default(now())
+  deletedAt                  DateTime?
+  phones                     EnterprisePhone[]
+  emails                     EnterpriseEmail[]
+  formerNames                EnterpriseFormerName[]
+  identifiers                EnterpriseIdentifier[]
+  clients                    Client[]
+  salesLeads                 SalesLead[]
+  createdAt                  DateTime                  @default(now())
+  updatedAt                  DateTime                  @updatedAt
+
+  @@index([normalizedName])
+  @@index([normalizedLegalRepresentative])
+  @@index([province, city, district])
+  @@index([industry])
+  @@index([registrationStatus])
+}
+
+model EnterprisePhone {
+  id             String                @id @default(cuid())
+  enterpriseId   String
+  enterprise     EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  encryptedValue String
+  blindIndex     String
+  last4          String
+  kind           EnterpriseContactKind @default(OTHER)
+  sourceIndex    Int?
+  isSourceManaged Boolean              @default(true)
+  sourceRowNumber Int?
+  verifiedAt     DateTime?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@unique([enterpriseId, blindIndex])
+  @@index([blindIndex])
+}
+
+model EnterpriseEmail {
+  id             String                @id @default(cuid())
+  enterpriseId   String
+  enterprise     EnterpriseArchive     @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  encryptedValue String
+  blindIndex     String
+  domain         String?
+  kind           EnterpriseContactKind @default(OTHER)
+  sourceIndex    Int?
+  isSourceManaged Boolean              @default(true)
+  sourceRowNumber Int?
+  verifiedAt     DateTime?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@unique([enterpriseId, blindIndex])
+  @@index([blindIndex])
+}
+
+model EnterpriseFormerName {
+  id             String            @id @default(cuid())
+  enterpriseId   String
+  enterprise     EnterpriseArchive @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  name           String
+  normalizedName String
+  sourceBatchId  String?
+  isSourceManaged Boolean          @default(true)
+  sourceRowNumber Int?
+  createdAt      DateTime          @default(now())
+
+  @@unique([enterpriseId, normalizedName])
+  @@index([normalizedName])
+}
+
+model EnterpriseIdentifier {
+  id             String                    @id @default(cuid())
+  enterpriseId   String
+  enterprise     EnterpriseArchive         @relation(fields: [enterpriseId], references: [id], onDelete: Cascade)
+  type           EnterpriseIdentifierType
+  rawValue       String
+  normalizedValue String
+  sourceBatchId  String?
+  isSourceManaged Boolean                @default(true)
+  sourceRowNumber Int?
+  createdAt      DateTime                  @default(now())
+
+  @@unique([type, normalizedValue])
+  @@index([enterpriseId])
+  @@index([normalizedValue])
+}
+
+model EnterpriseImportBatch {
+  id             String                @id @default(cuid())
+  fileName       String
+  fileSha256     String                @unique
+  storagePath    String
+  importedById   String
+  importedBy     User                  @relation("EnterpriseImporter", fields: [importedById], references: [id], onDelete: Restrict)
+  status         EnterpriseImportStatus @default(PREVIEW)
+  totalRows      Int                   @default(0)
+  insertedRows   Int                   @default(0)
+  updatedRows    Int                   @default(0)
+  skippedRows    Int                   @default(0)
+  failedRows     Int                   @default(0)
+  errorSummary   Json?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  enterprises    EnterpriseArchive[]
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@index([status, createdAt])
+}
+```
+
+Extend `User`:
+
+```prisma
+enterpriseImportBatches EnterpriseImportBatch[] @relation("EnterpriseImporter")
+```
+
+Extend `Client`:
+
+```prisma
+enterpriseArchiveId String?
+enterpriseArchive   EnterpriseArchive? @relation(fields: [enterpriseArchiveId], references: [id], onDelete: SetNull)
+@@index([enterpriseArchiveId])
+```
+
+When the CRM `SalesLead` schema is present, add:
+
+```prisma
+enterpriseArchiveId String?
+enterpriseArchive   EnterpriseArchive? @relation(fields: [enterpriseArchiveId], references: [id], onDelete: SetNull)
+@@index([enterpriseArchiveId])
+```
+
+**Step 3: Add `pg_trgm` indexes**
+
+Append to the migration:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+CREATE INDEX "EnterpriseArchive_normalizedName_trgm"
+ON "EnterpriseArchive" USING GIN ("normalizedName" gin_trgm_ops);
+
+CREATE INDEX "EnterpriseArchive_legalRepresentative_trgm"
+ON "EnterpriseArchive" USING GIN ("normalizedLegalRepresentative" gin_trgm_ops);
+
+CREATE INDEX "EnterpriseFormerName_normalizedName_trgm"
+ON "EnterpriseFormerName" USING GIN ("normalizedName" gin_trgm_ops);
+```
+
+**Step 4: Generate, migrate, test**
+
+```powershell
+npm run prisma:generate
+npm run prisma:validate
+npx prisma migrate deploy
+npm run test:run -- src/tests/lib/enterprise-schema.test.ts
+```
+
+Expected: PASS.
+
+**Step 5: Commit**
+
+```powershell
+git add prisma/schema.prisma prisma/migrations/20261202150000_enterprise_archive src/tests/lib/enterprise-schema.test.ts
+git commit -m "feat: add enterprise archive schema"
+```
+
+## Task 5: Add enterprise data normalization
+
+**Files:**
+
+- Create: `src/lib/enterprise/normalize.ts`
+- Create: `src/tests/lib/enterprise-normalize.test.ts`
+
+**Step 1: Write failing tests**
+
+```ts
+// src/tests/lib/enterprise-normalize.test.ts
+import { describe, expect, it } from "vitest";
+import {
+  cleanEnterpriseText,
+  normalizeEnterpriseName,
+  normalizeEnterprisePhone,
+  parseCapital,
+  parseEnterpriseDate,
+  splitEnterpriseMultiValue,
+} from "@/lib/enterprise/normalize";
+
+describe("企业档案归一化", () => {
+  it("占位符转为空值", () => {
+    for (const value of ["-", "--", "暂无", "无", "/"]) {
+      expect(cleanEnterpriseText(value)).toBeNull();
+    }
+  });
+
+  it("企业名称统一全角与空白", () => {
+    expect(normalizeEnterpriseName("  上海　示例 有限公司 ")).toBe(
+      "上海示例有限公司",
+    );
+  });
+
+  it("电话保留数字和国际区号", () => {
+    expect(normalizeEnterprisePhone("+86 (010) 1234-5678")).toBe(
+      "+861012345678",
+    );
+  });
+
+  it("一格多值按逗号、分号、顿号和竖线拆分", () => {
+    expect(
+      splitEnterpriseMultiValue("A,B；C、D|E"),
+    ).toEqual(["A", "B", "C", "D", "E"]);
+  });
+
+  it("解析万(元)注册资本", () => {
+    expect(parseCapital("1000万(元)")).toEqual({
+      raw: "1000万(元)",
+      amount: "1000",
+      unit: "万",
+      currency: "CNY",
+    });
+  });
+
+  it("解析万(美元)注册资本", () => {
+    expect(parseCapital("500万(美元)")).toEqual({
+      raw: "500万(美元)",
+      amount: "500",
+      unit: "万",
+      currency: "USD",
+    });
+  });
+
+  it("拒绝无效日期", () => {
+    expect(parseEnterpriseDate("2026-13-50")).toBeNull();
+  });
+});
+```
+
+**Step 2: Implement normalization**
+
+Implement with `String.prototype.normalize("NFKC")`.
+
+`parseCapital` must:
+
+- Return `null` for placeholders.
+- Remove commas from the numeric part.
+- Support `万(元)` and `万(美元)`.
+- Preserve raw text.
+- Use decimal string values to avoid floating-point loss before Prisma Decimal conversion.
+
+`splitEnterpriseMultiValue` must:
+
+- Split on `,`, `，`, `;`, `；`, `、`, `|`, and newlines.
+- Trim and deduplicate.
+- Remove placeholders.
+
+**Step 3: Run tests**
+
+```powershell
+npm run test:run -- src/tests/lib/enterprise-normalize.test.ts
+```
+
+Expected: PASS.
+
+**Step 4: Commit**
+
+```powershell
+git add src/lib/enterprise/normalize.ts src/tests/lib/enterprise-normalize.test.ts
+git commit -m "feat: normalize imported enterprise data"
+```
+
+## Task 6: Add encrypted enterprise contact storage
+
+**Files:**
+
+- Create: `src/lib/enterprise/contact-crypto.ts`
+- Create: `src/server/enterprise/contact-storage.ts`
+- Create: `src/tests/lib/enterprise-contact-crypto.test.ts`
+
+**Step 1: Write failing crypto test**
+
+```ts
+// src/tests/lib/enterprise-contact-crypto.test.ts
+// @vitest-environment node
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  blindEnterpriseContact,
+  decryptEnterpriseContact,
+  encryptEnterpriseContact,
+} from "@/lib/enterprise/contact-crypto";
+
+describe("企业联系方式加密", () => {
+  beforeAll(() => {
+    process.env.STORAGE_ENCRYPTION_KEY = Buffer.alloc(32, 8).toString("base64");
+  });
+
+  it("加密后可解密", () => {
+    const encrypted = encryptEnterpriseContact("PHONE", "13800000000");
+    expect(decryptEnterpriseContact(encrypted)).toBe("13800000000");
+  });
+
+  it("同一号码盲索引稳定，不同域不碰撞", () => {
+    expect(blindEnterpriseContact("PHONE", "13800000000")).toBe(
+      blindEnterpriseContact("PHONE", "13800000000"),
+    );
+    expect(blindEnterpriseContact("PHONE", "13800000000")).not.toBe(
+      blindEnterpriseContact("EMAIL", "13800000000"),
+    );
+  });
+});
+```
+
+**Step 2: Implement**
+
+Reuse the same `STORAGE_ENCRYPTION_KEY` master key through the existing storage crypto utilities.
+
+- HKDF/HMAC domain separation:
+  - `lawlink:enterprise:phone:v1`
+  - `lawlink:enterprise:email:v1`
+- Store encrypted contact value and HMAC blind index.
+- Phone last4 stored separately for safe display.
+- Plaintext is never logged.
+
+`upsertEnterprisePhones(tx, enterpriseId, values)`:
+
+- Normalize and deduplicate.
+- Upsert by `(enterpriseId, blindIndex)`.
+- First value marked `PRIMARY`.
+
+`upsertEnterpriseEmails` follows the same pattern.
+
+**Step 3: Run tests and commit**
+
+```powershell
+npm run test:run -- src/tests/lib/enterprise-contact-crypto.test.ts
+git add src/lib/enterprise/contact-crypto.ts src/server/enterprise/contact-storage.ts src/tests/lib/enterprise-contact-crypto.test.ts
+git commit -m "feat: encrypt enterprise contact details"
+```
+
+## Task 7: Parse the fixed Aiqicha export format
+
+**Files:**
+
+- Create: `src/server/enterprise/import-schema.ts`
+- Create: `src/server/enterprise/parser.ts`
+- Create: `src/tests/server/enterprise-import-parser.test.ts`
+
+**Step 1: Write a failing parser test**
+
+The test must generate a small synthetic workbook with ExcelJS, not use real user data.
+
+```ts
+// src/tests/server/enterprise-import-parser.test.ts
+// @vitest-environment node
+import ExcelJS from "exceljs";
+import { describe, expect, it } from "vitest";
+import { parseAiqichaWorkbook } from "@/server/enterprise/parser";
+
+async function workbookBuffer() {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("公司查询导出数据");
+  sheet.addRow(["企业查询导出数据"]);
+  sheet.addRow(["导出说明"]);
+  sheet.addRow([
+    "企业名称",
+    "经营状态",
+    "法定代表人",
+    "注册资本",
+    "实缴资本",
+    "成立日期",
+    "核准日期",
+    "营业期限",
+    "所属省份",
+    "所属城市",
+    "所属区县",
+    "电话",
+    "更多电话",
+    "邮箱",
+    "更多邮箱",
+    "统一社会信用代码",
+    "纳税人识别号",
+    "工商注册号",
+    "组织机构代码",
+    "参保人数",
+    "企业类型",
+    "所属行业",
+    "曾用名",
+    "注册地址",
+    "最新年报地址",
+    "网址",
+    "经营范围",
+  ]);
+  sheet.addRow([
+    "测试科技有限公司",
+    "在业",
+    "测试法人",
+    "1000万(元)",
+    "-",
+    "2020-01-02",
+    "2025-01-02",
+    "长期",
+    "广东省",
+    "深圳市",
+    "南山区",
+    "13800000000",
+    "0755-12345678,13800000001",
+    "test@example.com",
+    "-",
+    "91440300MA5T000001",
+    "91440300MA5T000001",
+    "440300000000001",
+    "000000001",
+    "10",
+    "有限责任公司",
+    "科技推广和应用服务业",
+    "旧测试科技有限公司",
+    "测试地址",
+    "-",
+    "-",
+    "技术开发；技术咨询。",
+  ]);
+  return Buffer.from(await workbook.xlsx.writeBuffer());
+}
+
+describe("爱企查固定模板解析", () => {
+  it("识别第 3 行表头并解析企业行", async () => {
+    const rows = await parseAiqichaWorkbook(await workbookBuffer());
+    expect(rows.rows).toHaveLength(1);
+    expect(rows.rows[0]).toMatchObject({
+      name: "测试科技有限公司",
+      unifiedSocialCreditCode: "91440300MA5T000001",
+      primaryPhone: "13800000000",
+      formerNames: ["旧测试科技有限公司"],
+      phones: ["13800000000", "0755-12345678", "13800000001"],
+    });
+  });
+});
+```
+
+**Step 2: Implement fixed schema**
+
+`import-schema.ts` defines the exact 27 headers in source order and verifies row 3 equals the approved list.
+
+`parser.ts`:
+
+- Uses `ExcelJS.stream.xlsx.WorkbookReader`.
+- Starts at row 3.
+- Rejects a workbook when the header differs.
+- Yields parsed rows in batches.
+- Keeps source row numbers.
+- Collects row-level validation errors without exposing PII in logs.
+
+**Step 3: Add full sample structural test**
+
+Create `scripts/verify-aiqicha-import.ts` that accepts a file path and reports only:
+
+- row count
+- valid/invalid USCC count
+- duplicate USCC count
+- missing-phone count
+- valid-date count
+
+It must not print enterprise names or phone numbers.
+
+**Step 4: Run tests and commit**
+
+```powershell
+npm run test:run -- src/tests/server/enterprise-import-parser.test.ts
+git add src/server/enterprise/import-schema.ts src/server/enterprise/parser.ts scripts/verify-aiqicha-import.ts src/tests/server/enterprise-import-parser.test.ts
+git commit -m "feat: parse fixed Aiqicha enterprise export"
+```
+
+## Task 8: Add dry-run and transactional import batches
+
+**Files:**
+
+- Create: `src/server/enterprise/importer.ts`
+- Create: `src/server/enterprise/import-actions.ts`
+- Create: `src/tests/server/enterprise-import.test.ts`
+- Modify: `deploy/nas/compose.yaml`
+- Modify: `deploy/nas/.env.example`
+
+**Step 1: Write failing idempotency tests**
+
+```ts
+// src/tests/server/enterprise-import.test.ts
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import {
+  classifyImportRecord,
+  importFingerprint,
+} from "@/server/enterprise/importer";
+
+describe("企业导入幂等", () => {
+  it("同一信用代码更新已有企业", () => {
+    expect(
+      classifyImportRecord({
+        incomingUscc: "91440300MA5T000001",
+        existingEnterpriseId: "e1",
+      }),
+    ).toBe("UPDATE");
+  });
+
+  it("新信用代码插入企业", () => {
+    expect(
+      classifyImportRecord({
+        incomingUscc: "91440300MA5T000002",
+        existingEnterpriseId: null,
+      }),
+    ).toBe("INSERT");
+  });
+
+  it("行指纹不受字段顺序影响", () => {
+    expect(importFingerprint({ a: 1, b: "x" })).toBe(
+      importFingerprint({ b: "x", a: 1 }),
+    );
+  });
+});
+```
+
+**Step 2: Add `APP_IMPORT_DIR`**
+
+In NAS compose:
+
+```yaml
+environment:
+  APP_IMPORT_DIR: /app/imports
+```
+
+In `.env.example`:
+
+```dotenv
+APP_IMPORT_DIR=/app/imports
+```
+
+**Step 3: Implement two-stage import**
+
+`previewEnterpriseImport(file)`:
+
+1. Require `enterprise.import`.
+2. Validate extension, MIME and max size.
+3. Calculate SHA-256.
+4. Store source in `/app/imports/enterprise-aiqicha/<yyyymm>/<sha256>.xlsx`.
+5. Parse and classify all rows.
+6. Create `EnterpriseImportBatch(PREVIEW)`.
+7. Return counts and masked sample errors.
+
+`applyEnterpriseImport(batchId)`:
+
+1. Require `enterprise.import`.
+2. Re-read the stored file.
+3. Process rows in batches of 500.
+4. Use a transaction per batch.
+5. Upsert enterprise by USCC.
+6. Replace source-managed phones/emails/former names/identifiers.
+7. Preserve manual notes and manual contact records.
+8. Update batch counters.
+9. Mark `COMPLETED` only when every row has a final result.
+
+Do not hold one transaction over the full 9,000+ row file.
+
+**Step 4: Run tests and commit**
+
+```powershell
+npm run test:run -- src/tests/server/enterprise-import.test.ts
+git add src/server/enterprise/importer.ts src/server/enterprise/import-actions.ts src/tests/server/enterprise-import.test.ts deploy/nas/compose.yaml deploy/nas/.env.example
+git commit -m "feat: add staged enterprise import"
+```
+
+## Task 9: Implement exact-first enterprise search
+
+**Files:**
+
+- Create: `src/server/enterprise/search.ts`
+- Create: `src/tests/server/enterprise-search.test.ts`
+- Create: `src/tests/server/enterprise-search-sql.test.ts`
+
+**Step 1: Write failing ranking tests**
+
+```ts
+// src/tests/server/enterprise-search.test.ts
+import { describe, expect, it } from "vitest";
+import {
+  classifyEnterpriseQuery,
+  mergeEnterpriseSearchResults,
+} from "@/server/enterprise/search";
+
+describe("企业检索", () => {
+  it("识别 18 位 USCC", () => {
+    expect(classifyEnterpriseQuery("91440300MA5T000001")).toEqual({
+      kind: "USCC",
+      normalized: "91440300MA5T000001",
+    });
+  });
+
+  it("识别手机号", () => {
+    expect(classifyEnterpriseQuery("138-0000-0000")).toEqual({
+      kind: "PHONE",
+      normalized: "13800000000",
+    });
+  });
+
+  it("USCC 精确结果排在模糊名称之前", () => {
+    const merged = mergeEnterpriseSearchResults([
+      { id: "fuzzy", rank: 70 },
+      { id: "exact", rank: 100 },
+    ]);
+    expect(merged.map((item) => item.id)).toEqual(["exact", "fuzzy"]);
+  });
+});
+```
+
+**Step 2: Implement query classification**
+
+```ts
+export function classifyEnterpriseQuery(input: string) {
+  const value = input.normalize("NFKC").trim();
+  const compact = value.toUpperCase().replace(/[\s-]/g, "");
+  if (/^[0-9A-HJ-NPQRTUWXY]{18}$/.test(compact)) {
+    return { kind: "USCC", normalized: compact };
+  }
+  const phone = normalizeEnterprisePhone(value);
+  if (/^\+?\d{7,15}$/.test(phone)) {
+    return { kind: "PHONE", normalized: phone };
+  }
+  return { kind: "TEXT", normalized: normalizeEnterpriseName(value) };
+}
+```
+
+**Step 3: Implement exact search**
+
+For USCC:
+
+```ts
+prisma.enterpriseArchive.findUnique({
+  where: { unifiedSocialCreditCode: normalized },
+});
+```
+
+For identifiers:
+
+```ts
+prisma.enterpriseIdentifier.findMany({
+  where: { normalizedValue: normalized },
+  include: { enterprise: true },
+});
+```
+
+For phone/email:
+
+```ts
+prisma.enterprisePhone.findMany({
+  where: { blindIndex: blindEnterpriseContact("PHONE", normalized) },
+  include: { enterprise: true },
+});
+```
+
+**Step 4: Implement fuzzy fallback**
+
+Use one bounded Prisma raw query with trigram similarity:
+
+```ts
+const rows = await prisma.$queryRaw<
+  Array<{
+    id: string;
+    name: string;
+    score: number;
+  }>
+>(Prisma.sql`
+  SELECT
+    e."id",
+    e."name",
+    GREATEST(
+      similarity(e."normalizedName", ${query}),
+      COALESCE(MAX(similarity(f."normalizedName", ${query})), 0)
+    ) AS "score"
+  FROM "EnterpriseArchive" e
+  LEFT JOIN "EnterpriseFormerName" f ON f."enterpriseId" = e."id"
+  WHERE e."deletedAt" IS NULL
+    AND (
+      e."normalizedName" ILIKE ${`%${query}%`}
+      OR f."normalizedName" ILIKE ${`%${query}%`}
+      OR similarity(e."normalizedName", ${query}) >= 0.22
+      OR similarity(e."normalizedLegalRepresentative", ${query}) >= 0.35
+    )
+  GROUP BY e."id", e."name", e."normalizedName"
+  ORDER BY "score" DESC, e."updatedAt" DESC
+  LIMIT 50
+`);
+```
+
+Ranking:
+
+- USCC exact: 1000.
+- Other identifier exact: 950.
+- Phone/email exact: 900.
+- Current name exact: 800.
+- Former name exact: 750.
+- Name prefix: 700.
+- Name trigram: `600 × similarity`.
+- Legal representative: `400 × similarity`.
+
+Return the top 30 unique enterprises after merging.
+
+**Step 5: Run tests and commit**
+
+```powershell
+npm run test:run -- src/tests/server/enterprise-search.test.ts src/tests/server/enterprise-search-sql.test.ts
+git add src/server/enterprise/search.ts src/tests/server/enterprise-search.test.ts src/tests/server/enterprise-search-sql.test.ts
+git commit -m "feat: search enterprise archives across identifiers"
+```
+
+## Task 10: Add enterprise permissions and sensitive reveal audit
+
+**Files:**
+
+- Modify: `src/lib/roles/catalog.ts`
+- Create: `src/server/enterprise/access.ts`
+- Create: `src/tests/lib/enterprise-permissions.test.ts`
+
+**Step 1: Write failing permission test**
+
+```ts
+// src/tests/lib/enterprise-permissions.test.ts
+import { describe, expect, it } from "vitest";
+import {
+  CLIENT_ADVISOR_ENTERPRISE_GRANTS,
+  enterpriseScopeFor,
+} from "@/lib/roles/catalog";
+
+describe("企业档案权限", () => {
+  it("客户顾问可读但不可导入", () => {
+    const user = {
+      role: "CLIENT_ADVISOR",
+      rolePermissions: CLIENT_ADVISOR_ENTERPRISE_GRANTS,
+    };
+    expect(enterpriseScopeFor(user, "enterprise.read")).toBe("ALL");
+    expect(enterpriseScopeFor(user, "enterprise.import")).toBeUndefined();
+  });
+
+  it("合伙人可导入和导出", () => {
+    const user = { role: "PRINCIPAL_LAWYER" };
+    expect(enterpriseScopeFor(user, "enterprise.import")).toBe("ALL");
+    expect(enterpriseScopeFor(user, "enterprise.export")).toBe("ALL");
+  });
+});
+```
+
+**Step 2: Add permissions**
+
+```ts
+{ key: "enterprise.read", label: "查看企业档案", group: "企业档案", scopes: ["ALL"] },
+{ key: "enterprise.write", label: "维护企业档案", group: "企业档案", scopes: ["ALL"] },
+{ key: "enterprise.import", label: "批量导入企业档案", group: "企业档案", scopes: ["ALL"] },
+{ key: "enterprise.export", label: "导出企业档案", group: "企业档案", scopes: ["ALL"] },
+{ key: "enterprise.sensitive.reveal", label: "查看完整企业联系方式", group: "企业档案", scopes: ["OWN", "ALL"] },
+```
+
+```
+CLIENT_ADVISOR_ENTERPRISE_GRANTS:
+- enterprise.read ALL
+- enterprise.sensitive.reveal OWN
+PRINCIPAL_ENTERPRISE_GRANTS:
+- enterprise.read ALL
+- enterprise.write ALL
+- enterprise.import ALL
+- enterprise.export ALL
+- enterprise.sensitive.reveal ALL
+```
+
+**Step 3: Add reveal audit**
+
+`revealEnterprisePhone(phoneId)`:
+
+- Requires `enterprise.sensitive.reveal`.
+- Decrypts the single contact.
+- Writes `ENTERPRISE_PHONE_REVEAL` audit with enterprise ID and user ID.
+- Never returns all phone numbers in one call.
+
+**Step 4: Run tests and commit**
+
+```powershell
+npm run test:run -- src/tests/lib/enterprise-permissions.test.ts
+git add src/lib/roles/catalog.ts src/server/enterprise/access.ts src/tests/lib/enterprise-permissions.test.ts
+git commit -m "feat: add enterprise archive permissions"
+```
+
+## Task 11: Add enterprise read and detail server APIs
+
+**Files:**
+
+- Create: `src/server/enterprise/actions.ts`
+- Create: `src/server/enterprise/detail.ts`
+- Create: `src/tests/server/enterprise-actions.test.ts`
+
+**Step 1: Write failing tests**
+
+Cover:
+
+- Search requires `enterprise.read`.
+- Detail hides encrypted contact values by default.
+- Client advisor receives masked phone/email.
+- Partner receives masked values until explicit reveal.
+- Soft-deleted enterprises are omitted.
+
+**Step 2: Implement server actions**
+
+- `searchEnterprises({ query, page, filters })`
+- `getEnterpriseArchive(id)`
+- `listEnterpriseImportBatches()`
+
+All actions:
+
+- Use `requireEnterpriseSession`.
+- Return server-filtered fields.
+- Validate input with Zod.
+- Audit search only when the query matches a unique USCC/phone or a detail is opened; do not log ordinary search text.
+
+**Step 3: Add result projection**
+
+Public result:
+
+```ts
+{
+  id,
+  name,
+  unifiedSocialCreditCode,
+  legalRepresentative,
+  registrationStatus,
+  province,
+  city,
+  district,
+  industry,
+  maskedPrimaryPhone,
+  updatedAt,
+}
+```
+
+Never include businessScope in list results.
+
+**Step 4: Run tests and commit**
+
+```powershell
+npm run test:run -- src/tests/server/enterprise-actions.test.ts
+git add src/server/enterprise/actions.ts src/server/enterprise/detail.ts src/tests/server/enterprise-actions.test.ts
+git commit -m "feat: expose enterprise archive queries"
+```
+
+## Task 12: Add enterprise search and detail UI
+
+**Files:**
+
+- Create: `src/app/(app)/enterprise/page.tsx`
+- Create: `src/app/(app)/enterprise/[id]/page.tsx`
+- Create: `src/app/(app)/enterprise/_components/enterprise-search.tsx`
+- Create: `src/app/(app)/enterprise/_components/enterprise-result-card.tsx`
+- Create: `src/app/(app)/enterprise/_components/enterprise-detail.tsx`
+- Modify: `src/components/layout/nav-config.ts`
+- Modify: `src/components/layout/sidebar.tsx`
+- Modify: `src/components/layout/mobile-bottom-nav.tsx`
+- Create: `src/tests/app/enterprise-search.test.tsx`
+
+**Step 1: Write failing UI test**
+
+```tsx
+// src/tests/app/enterprise-search.test.tsx
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { EnterpriseSearch } from "@/app/(app)/enterprise/_components/enterprise-search";
+
+vi.mock("@/server/enterprise/actions", () => ({
+  searchEnterprises: vi.fn(async () => ({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 30,
+  })),
+}));
+
+describe("企业搜索", () => {
+  it("有搜索标签和明确的空状态", async () => {
+    render(<EnterpriseSearch />);
+    expect(screen.getByRole("searchbox", { name: "搜索企业" })).toBeVisible();
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索企业" }), {
+      target: { value: "科技有限公司" },
+    });
+    fireEvent.submit(screen.getByRole("search"));
+    expect(
+      await screen.findByText("没有找到匹配企业，请尝试企业简称、信用代码或完整电话"),
+    ).toBeVisible();
+  });
+});
+```
+
+**Step 2: Implement search UI**
+
+- Search is primary; no dashboard before the search box.
+- Search delay 300ms after typing; explicit Enter search.
+- Exact match group appears before fuzzy results.
+- Desktop uses a dense table; mobile uses cards.
+- No horizontal page scroll.
+- Filters: province, city, district, industry, registration status.
+- Result actions: view detail, create SalesLead, link Client.
+
+**Step 3: Implement detail page**
+
+- Show company names and status.
+- Show identifiers.
+- Show encrypted phone/email values masked.
+- Reveal button per contact with audit.
+- Show former names.
+- Show addresses and business scope.
+- Show linked clients and SalesLeads.
+
+**Step 4: Navigation**
+
+Add “企业档案”:
+
+- Desktop sidebar for users with `enterprise.read`.
+- Keep the approved five-item mobile CRM bottom navigation.
+- Add a prominent “企业档案” search action in the CRM header and in the “客户” page.
+- Do not add a sixth bottom-navigation item.
+
+**Step 5: Run tests and commit**
+
+```powershell
+npm run test:run -- src/tests/app/enterprise-search.test.tsx
+npm run typecheck
+git add "src/app/(app)/enterprise" src/components/layout/nav-config.ts src/components/layout/sidebar.tsx src/components/layout/mobile-bottom-nav.tsx src/tests/app/enterprise-search.test.tsx
+git commit -m "feat: add enterprise archive search UI"
+```
+
+## Task 13: Add the administrator import interface
+
+**Files:**
+
+- Create: `src/app/(admin)/admin/enterprise-import/page.tsx`
+- Create: `src/app/(admin)/admin/enterprise-import/_components/import-uploader.tsx`
+- Create: `src/app/(admin)/admin/enterprise-import/_components/import-preview.tsx`
+- Create: `src/app/(admin)/admin/enterprise-import/_components/import-history.tsx`
+- Modify: `src/components/layout/admin-shell.tsx`
+- Create: `src/tests/app/enterprise-import-ui.test.tsx`
+
+**Step 1: Write failing UI tests**
+
+Cover:
+
+- Reject `.xls`, `.csv`, and renamed non-xlsx files.
+- Display file name and size.
+- Start preview.
+- Show inserted/updated/skipped/failed counts.
+- Require a second confirmation before applying.
+- Display history without enterprise names or contact values.
+
+**Step 2: Implement**
+
+Routes:
+
+- `/admin/enterprise-import`
+
+Workflow:
+
+1. Upload official `.xlsx`.
+2. Preview.
+3. Review counts and first 20 masked errors.
+4. Confirm apply.
+5. Show progress.
+6. Show completed batch.
+
+PRIMARY actions:
+
+- “预检”
+- “确认导入”
+
+Do not place the apply action beside the upload button; preview must complete first.
+
+**Step 3: Run tests and commit**
+
+```powershell
+npm run test:run -- src/tests/app/enterprise-import-ui.test.tsx
+git add "src/app/(admin)/admin/enterprise-import" src/components/layout/admin-shell.tsx src/tests/app/enterprise-import-ui.test.tsx
+git commit -m "feat: add enterprise import administration UI"
+```
+
+## Task 14: Link enterprise archives to clients and sales leads
+
+**Files:**
+
+- Modify: `src/server/clients/actions.ts`
+- Modify: `src/app/(app)/clients/_components/client-sheet.tsx`
+- Modify: `src/server/crm/leads.ts`
+- Modify: `src/app/(app)/crm/_components/lead-card.tsx`
+- Create: `src/tests/server/enterprise-client-link.test.ts`
+
+**Step 1: Write failing link tests**
+
+```ts
+// src/tests/server/enterprise-client-link.test.ts
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { clientPrefillFromEnterprise } from "@/server/enterprise/link";
+
+describe("企业档案转客户预填", () => {
+  it("带入名称、USCC、法人和地址", () => {
+    expect(
+      clientPrefillFromEnterprise({
+        id: "enterprise-id",
+        name: "测试科技有限公司",
+        unifiedSocialCreditCode: "91440300MA5T000001",
+        legalRepresentative: "测试法人",
+        registeredAddress: "测试地址",
+        industry: "科技",
+      }),
+    ).toEqual({
+      name: "测试科技有限公司",
+      type: "COMPANY",
+      idType: "USCC",
+      idNumber: "91440300MA5T000001",
+      legalRep: "测试法人",
+      address: "测试地址",
+      industry: "科技",
+      enterpriseArchiveId: "enterprise-id",
+    });
+  });
+});
+```
+
+**Step 2: Implement client prefill**
+
+- `Client.enterpriseArchiveId` set only after the user confirms.
+- Existing client ID identity check still runs.
+- Use the existing client ID encryption and blind index.
+- Do not overwrite an existing client’s ID number or legal representative silently.
+
+**Step 3: Implement SalesLead creation**
+
+- When creating a lead from `/enterprise/[id]`, set `enterpriseArchiveId`.
+- If the enterprise has no linked Client, create or select Client first.
+- Reuse the CRM client advisor permission and owner assignment.
+
+**Step 4: Run tests and commit**
+
+```powershell
+npm run test:run -- src/tests/server/enterprise-client-link.test.ts
+git add src/server/clients/actions.ts "src/app/(app)/clients/_components/client-sheet.tsx" src/server/crm/leads.ts "src/app/(app)/crm/_components/lead-card.tsx" src/server/enterprise/link.ts src/tests/server/enterprise-client-link.test.ts
+git commit -m "feat: link enterprise archives to CRM records"
+```
+
+## Task 15: Add NAS cutover and restore rehearsal
+
+**Files:**
+
+- Create: `docs/NAS-LOCAL-DEPLOYMENT.md`
+- Create: `scripts/export-cloud-lawlink.sh`
+- Create: `scripts/verify-nas-cutover.sh`
+- Create: `deploy/nas/cutover-checklist.md`
+
+**Step 1: Add export script**
+
+The export script runs on the current Tencent server and writes:
+
+```text
+lawlink-export-YYYYMMDD-HHMMSS/
+├── database.dump
+├── storage.tar.gz
+├── lawlink.env
+├── SHA256SUMS
+└── manifest.json
+```
+
+It must not print secrets.
+
+**Step 2: Add NAS verification**
+
+`verify-nas-cutover.sh` verifies:
+
+- `lawlink-db` healthy.
+- `lawlink-app` running.
+- `lawlink-caddy` running.
+- No PostgreSQL host port.
+- `/app/storage` write/read.
+- `/app/imports` write/read.
+- HTTP health endpoint.
+- Internal HTTPS certificate.
+- Container architecture is `linux/arm64`.
+
+**Step 3: Add cutover checklist**
+
+1. Stop writes on cloud.
+2. Export database/storage/env.
+3. SHA-256 verify transfer.
+4. Restore into NAS isolated project.
+5. Start app and check migrations.
+6. Verify representative matter documents.
+7. Configure WireGuard and cloud stream.
+8. Change DNS/reverse proxy.
+9. Verify internal and external access.
+10. Keep cloud containers stopped for rollback.
+11. Do not delete cloud export until user explicitly accepts cutover.
+
+**Step 4: Commit**
+
+```powershell
+git add docs/NAS-LOCAL-DEPLOYMENT.md scripts/export-cloud-lawlink.sh scripts/verify-nas-cutover.sh deploy/nas/cutover-checklist.md
+git commit -m "docs: add NAS migration and cutover procedure"
+```
+
+## Task 16: Verify the real Aiqicha sample without exposing data
+
+**Files:**
+
+- Modify: `scripts/verify-aiqicha-import.ts`
+- Create: `docs/RELEASE-VALIDATION-enterprise-archive.md`
+
+**Step 1: Run structural verification**
+
+```powershell
+npx tsx scripts/verify-aiqicha-import.ts --file "C:\Users\Administrator\Downloads\企业查询数据导出-【爱企查】-D738725056617960834462433.xlsx"
+```
+
+Expected facts:
+
+```text
+rows=9119
+headers=27
+unique_uscc=9119
+duplicate_uscc=0
+invalid_uscc=0
+```
+
+The command must not print names, phone numbers, emails or company addresses.
+
+**Step 2: Import into an isolated NAS test database**
+
+- Confirm inserted rows.
+- Confirm unique enterprise count.
+- Confirm primary and additional phone counts.
+- Confirm multi-email count.
+- Confirm former-name count.
+
+**Step 3: Search checks**
+
+- Exact USCC returns one enterprise.
+- Exact phone returns the correct enterprise.
+- Current name exact search.
+- Former name search.
+- Legal representative fuzzy search.
+- No unrelated legal data returned to an enterprise-only role.
+
+**Step 4: Commit validation report**
+
+```powershell
+git add scripts/verify-aiqicha-import.ts docs/RELEASE-VALIDATION-enterprise-archive.md
+git commit -m "test: validate Aiqicha enterprise archive import"
+```
+
+## Task 17: Final acceptance
+
+**Files:**
+
+- Create: `src/tests/server/enterprise-e2e.test.ts`
+- Create: `scripts/verify-nas-enterprise-flow.ts`
+
+**Step 1: End-to-end synthetic test**
+
+1. Import synthetic xlsx.
+2. Verify exact and fuzzy search.
+3. Reveal one phone as an authorized user.
+4. Verify the reveal is audited.
+5. Create Client from enterprise.
+6. Create SalesLead from enterprise.
+7. Re-import the same file and assert zero duplicates.
+8. Update the same USCC with a renamed company.
+9. Verify old name becomes a former-name alias.
+
+**Step 2: NAS browser checks**
+
+- Desktop Chrome through public domain.
+- iPhone/Android narrow viewport.
+- Local NAS LAN URL.
+- Upload, download and preview attachments.
+- Record audio file into a synthetic case.
+- Enterprise search and phone reveal.
+- Restart NAS project and verify persistence.
+
+**Step 3: Quality gates**
+
+```powershell
+npm run lint
+npm run typecheck
+npm run prisma:validate
+npm run test:run
+npm run build
+```
+
+Expected:
+
+- Zero lint errors.
+- Zero type errors.
+- Prisma valid.
+- All tests pass.
+- Production build succeeds.
+
+**Step 4: NAS quality gates**
+
+```bash
+docker compose config
+docker compose ps
+docker compose exec -T app uname -m
+docker compose exec -T app curl -fsS http://127.0.0.1:3000/api/health
+```
+
+Expected:
+
+- Config valid.
+- DB healthy.
+- App and Caddy running.
+- Architecture `aarch64`.
+- Health response `status: ok`.
+
+**Step 5: Final commit**
+
+```powershell
+git add src/tests/server/enterprise-e2e.test.ts scripts/verify-nas-enterprise-flow.ts
+git commit -m "test: verify NAS and enterprise archive workflows"
+```
+
+---
+
+## Acceptance checklist
+
+- [ ] DH4300 Plus project starts with pinned ARM64 image.
+- [ ] PostgreSQL has no host port.
+- [ ] Application is reachable only through Caddy or Docker internal network.
+- [ ] Cloud host stores no database, attachments, imports or recordings.
+- [ ] Public access works through TLS passthrough.
+- [ ] Internal LAN access works without the cloud relay.
+- [ ] All 9,119 sample rows import successfully.
+- [ ] USCC and enterprise names remain unique.
+- [ ] Additional phones/emails are split into child records.
+- [ ] Phone and email values are encrypted and exact-searchable.
+- [ ] Former-name and legal-representative search work.
+- [ ] Client advisor cannot import or export enterprise data.
+- [ ] Sensitive contact reveal is audited.
+- [ ] Client and SalesLead links preserve the source enterprise.
+- [ ] Re-import is idempotent.
+- [ ] No executable or backup claim is made for the current single-disk deployment.
+
+**Plan status:** Ready for TDD execution.
