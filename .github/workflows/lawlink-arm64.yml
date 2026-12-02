@@ -45,8 +45,24 @@ jobs:
             exit 1
           fi
           printf 'registry=%s\n' "$registry" >> "$GITHUB_OUTPUT"
-          printf 'name=%s\n' "$image_name" >> "$GITHUB_OUTPUT"
           printf 'reference=%s/%s\n' "$registry" "$image_name" >> "$GITHUB_OUTPUT"
+
+      - name: Validate private registry credentials
+        if: steps.image.outputs.registry != 'ghcr.io'
+        shell: bash
+        env:
+          REGISTRY: ${{ steps.image.outputs.registry }}
+          REGISTRY_USERNAME: ${{ secrets.LAWLINK_REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.LAWLINK_REGISTRY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ "${REGISTRY:-}" == "ghcr.io" ]]; then
+            exit 0
+          fi
+          if [[ -z "${REGISTRY_USERNAME:-}" || -z "${REGISTRY_PASSWORD:-}" ]]; then
+            echo "::error::Non-GHCR registries require both LAWLINK_REGISTRY_USERNAME and LAWLINK_REGISTRY_PASSWORD secrets"
+            exit 1
+          fi
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -65,12 +81,21 @@ jobs:
             type=ref,event=tag
             type=sha,prefix=sha-
 
-      - name: Log in to registry
+      - name: Log in to GHCR
+        if: steps.image.outputs.registry == 'ghcr.io'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ steps.image.outputs.registry }}
           username: ${{ secrets.LAWLINK_REGISTRY_USERNAME || github.actor }}
           password: ${{ secrets.LAWLINK_REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+
+      - name: Log in to private registry
+        if: steps.image.outputs.registry != 'ghcr.io'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ steps.image.outputs.registry }}
+          username: ${{ secrets.LAWLINK_REGISTRY_USERNAME }}
+          password: ${{ secrets.LAWLINK_REGISTRY_PASSWORD }}
 
       - name: Build and push ARM64 image
         id: build

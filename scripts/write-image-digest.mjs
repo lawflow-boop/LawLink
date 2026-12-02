@@ -4,8 +4,31 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
-const IMAGE_PATTERN =
-  /^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]+)?\/)?(?:[a-z0-9]+(?:[._-][a-z0-9]+)*\/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+const OPTION_FLAGS = new Set([
+  "--image",
+  "--digest",
+  "--platform",
+  "--output",
+]);
+
+// Translated from distribution/reference regexp.go. Path components allow
+// a single dot/underscore, double underscore, or repeated dashes as separators.
+const ALPHANUMERIC = "[a-z0-9]+";
+const SEPARATOR = "(?:[._]|__|[-]+)";
+const PATH_COMPONENT = `${ALPHANUMERIC}(?:${SEPARATOR}${ALPHANUMERIC})*`;
+const REMOTE_NAME = `${PATH_COMPONENT}(?:/${PATH_COMPONENT})*`;
+const DOMAIN_COMPONENT =
+  "(?:[A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9])";
+const DOMAIN = `${DOMAIN_COMPONENT}(?:\\.${DOMAIN_COMPONENT})*(?::[0-9]+)?`;
+const IPV6_DOMAIN = "\\[(?:[A-Fa-f0-9:]+)\\](?::[0-9]+)?";
+const DOMAIN_AND_PORT = `(?:${DOMAIN}|${IPV6_DOMAIN})`;
+const IMAGE_PATTERN = new RegExp(
+  `^(?:${DOMAIN_AND_PORT}/)?${REMOTE_NAME}$`,
+);
+const PLATFORM_COMPONENT = "[a-z0-9]+(?:[._-][a-z0-9]+)*";
+const PLATFORM_PATTERN = new RegExp(
+  `^${PLATFORM_COMPONENT}/${PLATFORM_COMPONENT}(?:/${PLATFORM_COMPONENT})?$`,
+);
 
 function readOptions(args) {
   const options = new Map();
@@ -15,6 +38,12 @@ function readOptions(args) {
     const value = args[index + 1];
     if (!flag?.startsWith("--") || !value || value.startsWith("--")) {
       throw new Error("参数必须成对提供：--image、--digest、--platform、--output");
+    }
+    if (!OPTION_FLAGS.has(flag)) {
+      throw new Error(`未知参数 ${flag}`);
+    }
+    if (options.has(flag)) {
+      throw new Error(`重复参数 ${flag}`);
     }
     options.set(flag, value);
   }
@@ -53,8 +82,8 @@ function main() {
   if (!DIGEST_PATTERN.test(digest)) {
     throw new Error("--digest 必须是 sha256:<64 位小写十六进制>");
   }
-  if (!/^[a-z0-9][a-z0-9/_-]*$/.test(platform)) {
-    throw new Error("--platform 格式无效");
+  if (!PLATFORM_PATTERN.test(platform)) {
+    throw new Error("--platform 必须是合法的 os/arch[/variant]");
   }
 
   const sourceSha = /^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA ?? "")
