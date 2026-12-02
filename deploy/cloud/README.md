@@ -130,8 +130,8 @@ sudo ./deploy/cloud/check-ports.sh \
 2. 在完整配置中提取顶层 `LAWLINK_RELAY_STREAM` 标记区间；缺失、重复、落在 `http` 内或跨出 `stream` 都会失败。
 3. 校验标记区间内的活动 `access_log off`、双栈四条监听、两个精确 upstream、各自的 `proxy_pass`、`proxy_connect_timeout 5s` 和 `proxy_timeout 30m`。
 4. 校验完整配置中所有 TCP `80`/`443` 监听仍恰好是四条，从而发现 HTTP/旧配置冲突；`*`、`0.0.0.0`、指定地址、重复项和额外参数都会失败。
-5. reload 后重复执行同一套 `nginx -T` 校验，然后通过 `ss` 检查 IPv4/IPv6 实际监听并拒绝任何非 Nginx 占用。
-6. 用 `curl --connect-to` 将请求固定到本机 `127.0.0.1`/`::1`，只验证“云主机 -> WireGuard -> NAS Caddy”本地链路，并要求响应包含 `X-LawLink-Node: nas`。
+5. `nginx -T` 只校验磁盘配置；reload 后不再读取第二次 `nginx -T`。运行态真相由 reload 命令成功、`ss` 实际 IPv4/IPv6 监听和非 Nginx 占用检查共同决定。
+6. 用 `curl --connect-to` 将请求固定到本机 `127.0.0.1`/`::1`，只验证“云主机 -> WireGuard -> NAS Caddy”本地链路：HTTP 必须返回 3xx 且带正确的 HTTPS `Location`，当前 Caddy 固定返回 308；HTTPS 必须返回 200，两者都必须带 `X-LawLink-Node: nas`。
 
 relay 主机本机 curl 不能证明公网链路成功。必须再从腾讯云和 NAS 之外的外部网络主机运行 [external-probe.sh](./external-probe.sh)：
 
@@ -145,6 +145,8 @@ relay 主机本机 curl 不能证明公网链路成功。必须再从腾讯云�
 X-LawLink-Node: nas
 ```
 
+`X-LawLink-Node: nas` 仅表示响应经过 NAS Caddy 的可达性标记，不是 TLS 完整性、身份认证或安全证明。HTTPS 仍必须由 curl 的标准证书校验确认域名与证书有效。
+
 只有 `check-ports.sh` 的本地链路检查和外部主机上的 `external-probe.sh` 都通过，才能将公网链路标记为验收通过。不得用 relay 本机 curl 代替外部探针。
 
 不得为了启动 relay 而关闭 TLS、把 `listen 443 ssl` 加到 stream 配置，或让腾讯云保存 NAS 证书私钥。
@@ -155,8 +157,8 @@ X-LawLink-Node: nas
 2. 在腾讯云确认 WireGuard 可连通 NAS 的 `9080` 与 `9443`。
 3. 停止腾讯云上的旧 LawLink 容器，确认其不再占用 `80/443`，并保留容器和业务数据作回滚，不要立即删除。
 4. 停用腾讯云 Nginx 原有 `http` 的 `80/443` server，安装本 stream 配置。
-5. 在 relay 主机运行 `check-ports.sh --reload --domain`，确认标记区间、完整配置、reload 后配置、实际监听和到 NAS 的本地链路全部通过。
-6. 在第三台外部网络主机运行 `external-probe.sh --domain`，确认公网 IPv4/IPv6 HTTP/HTTPS 均返回 `X-LawLink-Node: nas`。
+5. 在 relay 主机运行 `check-ports.sh --reload --domain`，确认标记区间、完整磁盘配置、reload 命令成功、实际监听和到 NAS 的本地链路全部通过。
+6. 在第三台外部网络主机运行 `external-probe.sh --domain`，确认公网 IPv4/IPv6 HTTP 均为带 `Location` 的 `308`/3xx，HTTPS 均为 `200`，且两者都返回 `X-LawLink-Node: nas`。
 7. 验证 HTTPS 证书与 TLS 会话由 NAS 提供。腾讯云不持有 LawLink 证书或私钥。
 8. 若失败，恢复原反向代理配置并重新启动已停止的旧容器。只有在完成 NAS 与外部探针验收后，才能按需清理旧资源。
 

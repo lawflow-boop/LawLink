@@ -46,6 +46,36 @@ if ! command -v "$CURL_BIN" >/dev/null 2>&1; then
   exit 1
 fi
 
+extract_status() {
+  awk '
+    toupper($1) ~ /^HTTP\// {
+      code = $2
+      gsub(/\r/, "", code)
+      print code
+      exit
+    }
+  '
+}
+
+extract_header_value() {
+  local header_name="$1"
+  awk -v expected="$header_name" '
+    BEGIN {
+      expected = tolower(expected)
+    }
+    {
+      line = tolower($0)
+      if (index(line, expected ":") == 1) {
+        value = substr($0, length(expected) + 2)
+        sub(/^[[:space:]]+/, "", value)
+        sub(/[[:space:]\r]+$/, "", value)
+        print value
+        exit
+      }
+    }
+  '
+}
+
 probe() {
   local family="$1"
   local scheme="$2"
@@ -80,6 +110,24 @@ probe() {
       }
     '; then
     echo "外部探针未返回 X-LawLink-Node: nas（${label}）" >&2
+    exit 1
+  fi
+
+  status="$(printf '%s\n' "$headers" | extract_status)"
+  if [[ "$scheme" == "http" ]]; then
+    if [[ ! "$status" =~ ^3[0-9][0-9]$ ]]; then
+      echo "外部探针 ${label} 必须返回 HTTP 3xx，实际为 ${status:-<none>}" >&2
+      exit 1
+    fi
+    location="$(
+      printf '%s\n' "$headers" | extract_header_value "Location"
+    )"
+    if [[ "$location" != "https://${domain}/" ]]; then
+      echo "外部探针 ${label} 缺少正确 Location，实际为 ${location:-<none>}" >&2
+      exit 1
+    fi
+  elif [[ "$status" != "200" ]]; then
+    echo "外部探针 ${label} 必须返回 HTTP 200，实际为 ${status:-<none>}" >&2
     exit 1
   fi
 }

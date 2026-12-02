@@ -511,7 +511,7 @@ describe("NAS 部署契约", () => {
     expect(invalidStorageKey.stderr).toContain("STORAGE_ENCRYPTION_KEY");
   });
 
-  it.each(["0.0.0.0", "::", "127.0.0.1", "8.8.8.8", "not-an-ip"])(
+  it.each(["0.0.0.0", "::", "127.0.0.1", "203.0.113.10", "not-an-ip"])(
     "NAS 端口绑定拒绝通配、公网、回环或非法地址 NasLanBindIp=%s",
     (address) => {
       const result = runValidator(
@@ -535,7 +535,7 @@ describe("NAS 部署契约", () => {
     },
   );
 
-  it.each(["0.0.0.0", "::", "127.0.0.1", "8.8.8.8", "not-an-ip"])(
+  it.each(["0.0.0.0", "::", "127.0.0.1", "203.0.113.10", "not-an-ip"])(
     "WireGuard 端口绑定拒绝通配、公网、回环或非法地址 NasWgIp=%s",
     (address) => {
       const result = runValidator(validatorEnv({ NAS_WG_IP: address }));
@@ -684,7 +684,15 @@ describe("NAS 部署契约", () => {
     expect(caddy).toContain("{$LAWLINK_DOMAIN}");
     expect(caddy).not.toContain("lawlink.hlhlawyer.cn");
     expect(caddy).toContain("reverse_proxy app:3000");
-    expect(activeConfig).toContain('X-LawLink-Node "nas"');
+    expect(activeConfig).toMatch(
+      /http:\/\/\{\$LAWLINK_DOMAIN\}\s*\{[\s\S]*?X-LawLink-Node "nas"[\s\S]*?redir https:\/\/\{\$LAWLINK_DOMAIN\}\{uri\} 308/s,
+    );
+    expect(activeConfig).toMatch(
+      /https:\/\/\{\$LAWLINK_DOMAIN\}\s*\{[\s\S]*?X-LawLink-Node "nas"[\s\S]*?reverse_proxy app:3000/s,
+    );
+    expect(
+      activeConfig.match(/X-LawLink-Node "nas"/g),
+    ).toHaveLength(2);
     expect(
       activeDirectives.some((line) =>
         /^(?:cache|cache_control)(?:\s|$)/i.test(line),

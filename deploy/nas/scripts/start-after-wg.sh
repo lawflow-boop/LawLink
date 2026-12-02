@@ -6,8 +6,8 @@ IP_BIN="${IP_BIN:-ip}"
 SLEEP_BIN="${SLEEP_BIN:-sleep}"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-DEPLOY_DIR="${LAWLINK_DEPLOY_DIR:-$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)}"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+DEPLOY_DIR="${LAWLINK_DEPLOY_DIR:-$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)}"
 ENV_FILE="${LAWLINK_ENV_FILE:-$DEPLOY_DIR/.env}"
 WAIT_TIMEOUT="${LAWLINK_WG_WAIT_TIMEOUT_SECONDS:-180}"
 POLL_INTERVAL="${LAWLINK_WG_POLL_INTERVAL_SECONDS:-2}"
@@ -19,6 +19,25 @@ log() {
 fail() {
   log "$*"
   exit 1
+}
+
+is_rfc1918_ipv4() {
+  local address="$1"
+  local first
+  local second
+  local third
+  local fourth
+
+  [[ "$address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  IFS=. read -r first second third fourth <<< "$address"
+  for octet in "$first" "$second" "$third" "$fourth"; do
+    ((octet >= 0 && octet <= 255)) || return 1
+  done
+
+  ((first == 10)) && return 0
+  ((first == 172 && second >= 16 && second <= 31)) && return 0
+  ((first == 192 && second == 168)) && return 0
+  return 1
 }
 
 read_env_value() {
@@ -80,12 +99,23 @@ fi
 wg_ip="$(read_env_value NAS_WG_IP)"
 wg_interface="$(read_env_value NAS_WG_INTERFACE)"
 lan_ip="$(read_env_value NAS_LAN_BIND_IP)"
+expected_wg_interface="${LAWLINK_EXPECTED_WG_INTERFACE:-}"
 
 [[ -n "$wg_ip" ]] || fail "NAS_WG_IP is required"
 [[ -n "$wg_interface" ]] || fail "NAS_WG_INTERFACE is required"
 [[ -n "$lan_ip" ]] || fail "NAS_LAN_BIND_IP is required"
+if ! is_rfc1918_ipv4 "$wg_ip"; then
+  fail "NAS_WG_IP=${wg_ip} must be an RFC1918 private IPv4; wildcard, loopback, and public addresses are forbidden"
+fi
+if ! is_rfc1918_ipv4 "$lan_ip"; then
+  fail "NAS_LAN_BIND_IP=${lan_ip} must be an RFC1918 private IPv4; wildcard, loopback, and public addresses are forbidden"
+fi
 [[ "$wg_interface" =~ ^[A-Za-z0-9_.:-]+$ ]] ||
   fail "NAS_WG_INTERFACE contains unsupported characters"
+if [[ -n "$expected_wg_interface" &&
+      "$wg_interface" != "$expected_wg_interface" ]]; then
+  fail "systemd 模板实例 wg-quick@${expected_wg_interface}.service 与 NAS_WG_INTERFACE=${wg_interface} 不一致"
+fi
 [[ "$WAIT_TIMEOUT" =~ ^[1-9][0-9]*$ ]] ||
   fail "LAWLINK_WG_WAIT_TIMEOUT_SECONDS must be a positive integer"
 [[ "$POLL_INTERVAL" =~ ^[1-9][0-9]*$ ]] ||

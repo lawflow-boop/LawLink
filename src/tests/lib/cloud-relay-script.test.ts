@@ -61,39 +61,32 @@ http {
 
 async function createCheckPortsHarness(
   initialConfig: string,
-  afterReloadConfig?: string,
 ) {
   const fixture = await createShellFixture();
   const initialPath = await fixture.writeText(
     "nginx-initial.conf",
     initialConfig,
   );
-  const afterPath = afterReloadConfig
-    ? await fixture.writeText("nginx-after.conf", afterReloadConfig)
-    : "";
 
   const nginxBin = await fixture.writeMock(
     "nginx",
     `
+printf '%s\\n' "$*" >> "$MOCK_STATE_DIR/nginx.log"
 if [[ "\${1:-}" == "-t" ]]; then
   exit 0
 fi
 if [[ "\${1:-}" != "-T" ]]; then
   exit 2
 fi
-config="$MOCK_NGINX_INITIAL"
-if [[ -n "\${MOCK_NGINX_AFTER:-}" && -f "$MOCK_STATE_DIR/reloaded" ]]; then
-  config="$MOCK_NGINX_AFTER"
-fi
-cat "$config"
+cat "$MOCK_NGINX_INITIAL"
 `,
   );
   const systemctlBin = await fixture.writeMock(
     "systemctl",
     `
 printf '%s\\n' "$*" >> "$MOCK_STATE_DIR/systemctl.log"
-if [[ "\${1:-}" == "reload" ]]; then
-  touch "$MOCK_STATE_DIR/reloaded"
+if [[ "\${MOCK_RELOAD_FAIL:-0}" == "1" ]]; then
+  exit 1
 fi
 `,
   );
@@ -118,11 +111,20 @@ fi
     "curl",
     `
 printf '%s\\n' "$*" >> "$MOCK_STATE_DIR/curl.log"
-if [[ "\${MOCK_CURL_NO_HEADER:-0}" == "1" ]]; then
-  printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\n'
+if [[ "$*" == *"http://"* ]]; then
+  status="\${MOCK_CURL_HTTP_STATUS:-308}"
+  printf 'HTTP/1.1 %s Redirect\\r\\n' "$status"
+  if [[ "\${MOCK_CURL_HTTP_NO_LOCATION:-0}" != "1" ]]; then
+    printf 'Location: https://%s/\\r\\n' "$MOCK_DOMAIN"
+  fi
 else
-  printf 'HTTP/1.1 200 OK\\r\\nX-LawLink-Node: nas\\r\\nContent-Type: text/plain\\r\\n\\r\\n'
+  status="\${MOCK_CURL_HTTPS_STATUS:-200}"
+  printf 'HTTP/1.1 %s OK\\r\\n' "$status"
 fi
+if [[ "\${MOCK_CURL_NO_HEADER:-0}" != "1" ]]; then
+  printf 'X-LawLink-Node: nas\\r\\n'
+fi
+printf 'Content-Type: text/plain\\r\\n\\r\\n'
 `,
   );
   const sleepBin = await fixture.writeMock("sleep", "exit 0");
@@ -136,14 +138,12 @@ fi
       CURL_BIN: curlBin,
       SLEEP_BIN: sleepBin,
       MOCK_NGINX_INITIAL: fixture.toBashPath(initialPath),
-      MOCK_NGINX_AFTER: afterPath
-        ? fixture.toBashPath(afterPath)
-        : undefined,
+      MOCK_DOMAIN: domain,
     } satisfies NodeJS.ProcessEnv,
   };
 }
 
-describe("check-ports.sh 行为契约", () => {
+describe("check-ports.sh 行为契约", { timeout: 20_000 }, () => {
   it("通过 stream 标记、精确 upstream、实际监听和 NAS header", async () => {
     const harness = await createCheckPortsHarness(validExpandedConfig);
     try {
@@ -162,6 +162,42 @@ describe("check-ports.sh 行为契约", () => {
       );
       expect(curlLog.match(/--connect-to/g)).toHaveLength(4);
       expect(curlLog).toContain(domain);
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  }, 15_000);
+
+  it("listen、upstream 和 proxy_pass 跨行时仍能按 token 校验", async () => {
+    const crossLineConfig = validExpandedConfig
+      .replace(
+        "upstream lawlink_http {",
+        "upstream lawlink_http\n    {",
+      )
+      .replace(
+        "server {\n        listen 80;",
+        "server\n    {\n        listen 80;",
+      )
+      .replace(
+        "listen 80;\n        listen [::]:80;",
+        "listen\n            80;\n        listen\n            [::]:80;",
+      )
+      .replace(
+        "server 10.88.0.2:9080;",
+        "server\n            10.88.0.2:9080;",
+      )
+      .replace(
+        "proxy_pass lawlink_http;",
+        "proxy_pass\n            lawlink_http;",
+      );
+    const harness = await createCheckPortsHarness(crossLineConfig);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        harness.env,
+      );
+
+      expect(result.status, result.stderr).toBe(0);
     } finally {
       await harness.fixture.cleanup();
     }
@@ -284,14 +320,29 @@ http {
     }
   });
 
-  it("reload 后配置回滚时必须再次校验并失败", async () => {
+  it("完整配置中的指定地址 443 冲突必须被 token 级上下文检查发现", async () => {
     const harness = await createCheckPortsHarness(
-      validExpandedConfig,
       validExpandedConfig.replace(
-        "server 10.88.0.2:9080;",
-        "server 10.88.0.2:9999;",
+        "listen 127.0.0.1:8080;",
+        "listen\n            127.0.0.1:443;",
       ),
     );
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        harness.env,
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("conflicting 80/443");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("--reload 只读取一次磁盘配置，随后依赖 reload 和运行态探针", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
     try {
       const result = harness.fixture.run(
         checkPortsPath,
@@ -299,14 +350,41 @@ http {
         harness.env,
       );
 
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("reload 后");
-      expect(result.stderr).toContain("upstream");
+      expect(result.status, result.stderr).toBe(0);
+      const nginxLog = await fs.readFile(
+        path.join(harness.fixture.stateDir, "nginx.log"),
+        "utf8",
+      );
+      expect(nginxLog.match(/-T/g)).toHaveLength(1);
       const systemctlLog = await fs.readFile(
         path.join(harness.fixture.stateDir, "systemctl.log"),
         "utf8",
       );
       expect(systemctlLog).toContain("reload nginx");
+      const curlLog = await fs.readFile(
+        path.join(harness.fixture.stateDir, "curl.log"),
+        "utf8",
+      );
+      expect(curlLog.match(/--connect-to/g)).toHaveLength(4);
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  }, 15_000);
+
+  it("reload 命令失败时必须停止且不执行 HTTP/HTTPS 探针", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain, "--reload"],
+        { ...harness.env, MOCK_RELOAD_FAIL: "1" },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("reload");
+      await expect(
+        fs.stat(path.join(harness.fixture.stateDir, "curl.log")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await harness.fixture.cleanup();
     }
@@ -327,9 +405,59 @@ http {
       await harness.fixture.cleanup();
     }
   });
+
+  it("HTTP 误返回 200 而不是 3xx 时必须失败", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        { ...harness.env, MOCK_CURL_HTTP_STATUS: "200" },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("HTTP");
+      expect(result.stderr).toContain("3xx");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("HTTP 3xx 缺少 Location 时必须失败", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        { ...harness.env, MOCK_CURL_HTTP_NO_LOCATION: "1" },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("Location");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("HTTPS 误返回 3xx 而不是 200 时必须失败", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        { ...harness.env, MOCK_CURL_HTTPS_STATUS: "308" },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("HTTPS");
+      expect(result.stderr).toContain("200");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
 });
 
-describe("external-probe.sh 行为契约", () => {
+describe("external-probe.sh 行为契约", { timeout: 20_000 }, () => {
   it("外部探针确认 IPv4/IPv6 HTTP/HTTPS 均到达 NAS", async () => {
     const harness = await createCheckPortsHarness(validExpandedConfig);
     try {
@@ -357,6 +485,54 @@ describe("external-probe.sh 行为契约", () => {
 
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("X-LawLink-Node");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("外部探针 HTTP 200 或 HTTPS 3xx 时必须失败", async () => {
+    const httpHarness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = httpHarness.fixture.run(
+        externalProbePath,
+        ["--domain", domain],
+        { ...httpHarness.env, MOCK_CURL_HTTP_STATUS: "200" },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("HTTP");
+      expect(result.stderr).toContain("3xx");
+    } finally {
+      await httpHarness.fixture.cleanup();
+    }
+
+    const httpsHarness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = httpsHarness.fixture.run(
+        externalProbePath,
+        ["--domain", domain],
+        { ...httpsHarness.env, MOCK_CURL_HTTPS_STATUS: "308" },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("HTTPS");
+      expect(result.stderr).toContain("200");
+    } finally {
+      await httpsHarness.fixture.cleanup();
+    }
+  });
+
+  it("外部探针 HTTP 3xx 缺少 Location 时必须失败", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        externalProbePath,
+        ["--domain", domain],
+        { ...harness.env, MOCK_CURL_HTTP_NO_LOCATION: "1" },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("Location");
     } finally {
       await harness.fixture.cleanup();
     }

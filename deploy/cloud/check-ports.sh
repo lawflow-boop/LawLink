@@ -11,9 +11,10 @@ usage() {
   cat <<'EOF'
 用法: sudo ./check-ports.sh --domain DOMAIN [--reload]
 
-校验完整 nginx -T 展开配置中的顶层 stream 标记区间、双栈监听、
-upstream、proxy_pass 与超时；reload 后重复同一校验。随后只验证
-“云主机 -> WireGuard -> NAS Caddy”本地链路，不代替外部网络探针。
+先用 nginx -T 校验磁盘配置中的顶层 stream 标记区间、双栈监听、
+upstream、proxy_pass 与超时。--reload 只执行一次 reload，随后以
+reload 结果、实际监听和 HTTP/HTTPS 运行态探针为准，不再读取
+reload 后的 nginx -T。本机探针只验证“云主机 -> WireGuard -> NAS”。
 EOF
 }
 
@@ -59,7 +60,6 @@ for command_name in \
   "$CURL_BIN" \
   "$SLEEP_BIN" \
   awk \
-  sed \
   sort; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     echo "required command not found: $command_name" >&2
@@ -143,129 +143,242 @@ extract_managed_stream() {
   '
 }
 
-list_listeners() {
+parse_nginx_tokens() {
   awk '
-    /^[[:space:]]*listen[[:space:]]+/ {
-      line = $0
-      sub(/^[[:space:]]*listen[[:space:]]+/, "", line)
-      sub(/;.*/, "", line)
-      gsub(/[[:space:]]+/, " ", line)
-      sub(/^ /, "", line)
-      sub(/ $/, "", line)
+    function reset_tokens(i) {
+      for (i = 1; i <= token_count; i++) delete token[i]
+      token_count = 0
+    }
 
-      split(line, fields, " ")
-      target = fields[1]
-      port = target
-      sub(/^.*:/, "", port)
-      if (target == "80" || target == "443" ||
-          port == "80" || port == "443") {
-        print line
+    function flush_token() {
+      if (token_buffer != "") {
+        token[++token_count] = token_buffer
+        token_buffer = ""
       }
     }
-  ' | sort
-}
 
-list_upstream_servers() {
-  awk '
-    /^[[:space:]]*upstream[[:space:]]+/ {
-      upstream_name = $2
-      sub(/\{.*/, "", upstream_name)
-      current_upstream = upstream_name
-      next
+    function join_tokens(start, end, separator, result, i) {
+      result = ""
+      for (i = start; i <= end; i++) {
+        result = result (result == "" ? "" : separator) token[i]
+      }
+      return result
     }
-    current_upstream && /^[[:space:]]*server[[:space:]]+/ {
-      line = $0
-      sub(/^[[:space:]]*server[[:space:]]+/, "", line)
-      sub(/;.*/, "", line)
-      print current_upstream "=" line
-      next
-    }
-    current_upstream && /^[[:space:]]*}/ {
-      current_upstream = ""
-    }
-  ' | sort
-}
 
-list_server_summaries() {
-  awk '
-    /^[[:space:]]*server[[:space:]]*\{/ {
-      in_server = 1
-      listen_values = ""
-      proxy_pass_value = ""
-      connect_timeout = ""
-      proxy_timeout_value = ""
-      next
+    function context_path(result, i, part) {
+      result = ""
+      for (i = 1; i <= depth; i++) {
+        part = block_type[i]
+        if (block_name[i] != "") part = part ":" block_name[i]
+        result = result (result == "" ? "" : ">") part
+      }
+      return result
     }
-    in_server && /^[[:space:]]*listen[[:space:]]+/ {
-      value = $0
-      sub(/^[[:space:]]*listen[[:space:]]+/, "", value)
-      sub(/;.*/, "", value)
-      gsub(/[[:space:]]+/, " ", value)
-      listen_values = listen_values (listen_values == "" ? "" : ",") value
-      next
+
+    function emit_directive(name, context, sid, value, field, i) {
+      if (token_count == 0) return
+      name = token[1]
+      context = context_path()
+
+      if (name == "listen") {
+        print "listen|" context "|" join_tokens(2, token_count, " ")
+      }
+
+      if (depth > 0 && block_type[depth] == "upstream" &&
+          name == "server") {
+        print "upstream_server|" block_name[depth] "|" \
+          join_tokens(2, token_count, " ")
+      }
+
+      if (depth > 0 && block_type[depth] == "server") {
+        sid = block_server_id[depth]
+        value = join_tokens(2, token_count, " ")
+        if (name == "listen") {
+          server_listen[sid] = server_listen[sid] \
+            (server_listen[sid] == "" ? "" : ",") value
+        } else if (name == "proxy_pass") {
+          server_proxy[sid] = value
+        } else if (name == "proxy_connect_timeout") {
+          server_connect[sid] = value
+        } else if (name == "proxy_timeout") {
+          server_timeout[sid] = value
+        }
+      }
+
+      if (depth == 1 && block_type[1] == "stream" &&
+          name == "access_log") {
+        print "stream_access_log|" join_tokens(2, token_count, " ")
+      }
+
+      reset_tokens()
     }
-    in_server && /^[[:space:]]*proxy_pass[[:space:]]+/ {
-      proxy_pass_value = $0
-      sub(/^[[:space:]]*proxy_pass[[:space:]]+/, "", proxy_pass_value)
-      sub(/;.*/, "", proxy_pass_value)
-      next
+
+    function push_block(type, name, head) {
+      if (token_count == 0) {
+        type = "block"
+        name = ""
+      } else {
+        head = token[1]
+        if (head == "stream") {
+          type = "stream"
+          name = ""
+        } else if (head == "http") {
+          type = "http"
+          name = ""
+        } else if (head == "upstream" && token_count >= 2) {
+          type = "upstream"
+          name = token[2]
+        } else if (head == "server" && token_count == 1) {
+          type = "server"
+          name = ""
+          server_sequence++
+          active_server_id = server_sequence
+        } else {
+          type = "block"
+          name = head
+        }
+      }
+
+      depth++
+      block_type[depth] = type
+      block_name[depth] = name
+      if (type == "server") block_server_id[depth] = active_server_id
+      reset_tokens()
     }
-    in_server && /^[[:space:]]*proxy_connect_timeout[[:space:]]+/ {
-      connect_timeout = $0
-      sub(/^[[:space:]]*proxy_connect_timeout[[:space:]]+/, "", connect_timeout)
-      sub(/;.*/, "", connect_timeout)
-      next
+
+    function pop_block(sid) {
+      if (depth <= 0) {
+        bad = 1
+        return
+      }
+      if (block_type[depth] == "server") {
+        sid = block_server_id[depth]
+        print "server|" server_listen[sid] "|" server_proxy[sid] "|" \
+          server_connect[sid] "|" server_timeout[sid]
+      }
+      depth--
+      reset_tokens()
     }
-    in_server && /^[[:space:]]*proxy_timeout[[:space:]]+/ {
-      proxy_timeout_value = $0
-      sub(/^[[:space:]]*proxy_timeout[[:space:]]+/, "", proxy_timeout_value)
-      sub(/;.*/, "", proxy_timeout_value)
-      next
+
+    BEGIN {
+      depth = 0
+      token_count = 0
+      token_buffer = ""
+      quote = ""
+      escaped = 0
+      server_sequence = 0
+      active_server_id = 0
+      bad = 0
     }
-    in_server && /^[[:space:]]*}/ {
-      print "listen=" listen_values \
-        ";proxy=" proxy_pass_value \
-        ";connect=" connect_timeout \
-        ";timeout=" proxy_timeout_value
-      in_server = 0
+
+    {
+      in_comment = 0
+      for (char_index = 1; char_index <= length($0); char_index++) {
+        char = substr($0, char_index, 1)
+
+        if (in_comment) break
+        if (escaped) {
+          token_buffer = token_buffer char
+          escaped = 0
+          continue
+        }
+        if (quote != "") {
+          token_buffer = token_buffer char
+          if (char == "\\") {
+            escaped = 1
+          } else if (char == quote) {
+            quote = ""
+          }
+          continue
+        }
+        if (char == "#") {
+          in_comment = 1
+          break
+        }
+        if (char == "\"" || char == "\047") {
+          quote = char
+          token_buffer = token_buffer char
+          continue
+        }
+        if (char ~ /[[:space:]]/) {
+          flush_token()
+          continue
+        }
+        if (char == "{" || char == "}" || char == ";") {
+          flush_token()
+          if (char == ";") {
+            emit_directive()
+          } else if (char == "{") {
+            push_block()
+          } else {
+            pop_block()
+          }
+          continue
+        }
+        token_buffer = token_buffer char
+      }
+      flush_token()
+    }
+
+    END {
+      if (depth != 0 || quote != "") bad = 1
+      if (bad) exit 11
     }
   '
 }
 
-verify_nginx_config() {
-  local stage="$1"
+verify_nginx_disk_config() {
   local complete_config
-  local active_config
   local managed_region
-  local active_managed
+  local managed_parsed
+  local global_parsed
   local actual_listeners
   local expected_listeners
+  local access_logs
   local upstream_servers
   local expected_upstreams
   local server_summaries
   local expected_servers
-  local access_logs
+  local global_listeners
+  local expected_global_listeners
 
-  echo "校验 ${stage} Nginx 配置..."
+  echo "校验磁盘 Nginx 配置（nginx -T；不代表 reload 后运行态）..."
   if ! "$NGINX_BIN" -t; then
-    fail "${stage}: nginx -t failed"
+    fail "nginx -t failed"
   fi
   if ! complete_config="$("$NGINX_BIN" -T 2>&1)"; then
-    fail "${stage}: nginx -T failed"
+    fail "nginx -T failed"
   fi
-  active_config="$(printf '%s\n' "$complete_config" | sed 's/#.*//')"
 
   if ! managed_region="$(
     printf '%s\n' "$complete_config" | extract_managed_stream
   )"; then
-    fail "${stage}: top-level stream marker LAWLINK_RELAY_STREAM is missing, duplicated, or outside stream context"
+    fail "top-level stream marker LAWLINK_RELAY_STREAM is missing, duplicated, or outside stream context"
   fi
   if [[ -z "$managed_region" ]]; then
-    fail "${stage}: LAWLINK_RELAY_STREAM marker interval is empty"
+    fail "LAWLINK_RELAY_STREAM marker interval is empty"
   fi
 
-  active_managed="$(printf '%s\n' "$managed_region" | sed 's/#.*//')"
-  actual_listeners="$(printf '%s\n' "$active_managed" | list_listeners)"
+  if ! managed_parsed="$(
+    {
+      printf 'stream {\n'
+      printf '%s\n' "$managed_region"
+      printf '}\n'
+    } | parse_nginx_tokens
+  )"; then
+    fail "token parser rejected managed stream configuration"
+  fi
+  if ! global_parsed="$(
+    printf '%s\n' "$complete_config" | parse_nginx_tokens
+  )"; then
+    fail "token parser rejected complete nginx configuration"
+  fi
+
+  actual_listeners="$(
+    printf '%s\n' "$managed_parsed" |
+      awk -F'|' '$1 == "listen" && $2 == "stream>server" { print $3 }' |
+      sort
+  )"
   expected_listeners="$(
     printf '%s\n' '80' '[::]:80' '443' '[::]:443' | sort
   )"
@@ -274,26 +387,21 @@ verify_nginx_config() {
     printf '%s\n' "$expected_listeners" >&2
     echo "actual managed listeners:" >&2
     printf '%s\n' "${actual_listeners:-<none>}" >&2
-    fail "${stage}: stream listen directives must be exactly IPv4/IPv6 80 and 443"
+    fail "stream listen directives must be exactly IPv4/IPv6 80 and 443"
   fi
 
   access_logs="$(
-    printf '%s\n' "$active_managed" |
-      awk '
-        /^[[:space:]]*access_log[[:space:]]+/ {
-          value = $0
-          sub(/^[[:space:]]*access_log[[:space:]]+/, "", value)
-          sub(/;.*/, "", value)
-          print value
-        }
-      '
+    printf '%s\n' "$managed_parsed" |
+      awk -F'|' '$1 == "stream_access_log" { print $2 }'
   )"
   if [[ "$access_logs" != "off" ]]; then
-    fail "${stage}: managed stream access_log must be exactly off"
+    fail "managed stream access_log must be exactly off"
   fi
 
   upstream_servers="$(
-    printf '%s\n' "$active_managed" | list_upstream_servers
+    printf '%s\n' "$managed_parsed" |
+      awk -F'|' '$1 == "upstream_server" { print $2 "=" $3 }' |
+      sort
   )"
   expected_upstreams="$(
     printf '%s\n' \
@@ -306,11 +414,14 @@ verify_nginx_config() {
     printf '%s\n' "$expected_upstreams" >&2
     echo "actual upstreams:" >&2
     printf '%s\n' "${upstream_servers:-<none>}" >&2
-    fail "${stage}: stream upstream targets are invalid"
+    fail "stream upstream targets are invalid"
   fi
 
   server_summaries="$(
-    printf '%s\n' "$active_managed" | list_server_summaries
+    printf '%s\n' "$managed_parsed" |
+      awk -F'|' '$1 == "server" {
+        print "listen=" $2 ";proxy=" $3 ";connect=" $4 ";timeout=" $5
+      }'
   )"
   expected_servers="$(
     printf '%s\n' \
@@ -322,28 +433,51 @@ verify_nginx_config() {
     printf '%s\n' "$expected_servers" >&2
     echo "actual stream servers:" >&2
     printf '%s\n' "${server_summaries:-<none>}" >&2
-    fail "${stage}: stream listen/proxy_pass/timeout blocks are invalid"
+    fail "stream listen/proxy_pass/timeout blocks are invalid"
   fi
 
-  actual_listeners="$(printf '%s\n' "$active_config" | list_listeners)"
-  if [[ "$actual_listeners" != "$expected_listeners" ]]; then
+  global_listeners="$(
+    printf '%s\n' "$global_parsed" |
+      awk -F'|' '
+        $1 == "listen" {
+          split($3, parts, " ")
+          target = parts[1]
+          port = target
+          sub(/^.*:/, "", port)
+          if (target == "80" || target == "443" ||
+              port == "80" || port == "443") {
+            print $2 "|" target
+          }
+        }' |
+      sort
+  )"
+  expected_global_listeners="$(
+    printf '%s\n' \
+      'stream>server|80' \
+      'stream>server|[::]:80' \
+      'stream>server|443' \
+      'stream>server|[::]:443' |
+      sort
+  )"
+  if [[ "$global_listeners" != "$expected_global_listeners" ]]; then
     echo "expected complete-config listeners:" >&2
-    printf '%s\n' "$expected_listeners" >&2
+    printf '%s\n' "$expected_global_listeners" >&2
     echo "actual complete-config listeners:" >&2
-    printf '%s\n' "${actual_listeners:-<none>}" >&2
-    fail "${stage}: complete nginx config has conflicting 80/443 listen directives"
+    printf '%s\n' "${global_listeners:-<none>}" >&2
+    fail "complete nginx config has conflicting 80/443 listen directives"
   fi
 
-  echo "${stage} Nginx stream 配置校验通过。"
+  echo "磁盘 Nginx stream 配置校验通过。"
 }
 
-verify_nginx_config "reload 前"
+verify_nginx_disk_config
 
 if ((reload == 1)); then
   echo "Reloading Nginx..."
-  "$SYSTEMCTL_BIN" reload nginx
+  if ! "$SYSTEMCTL_BIN" reload nginx; then
+    fail "nginx reload failed; runtime state was not probed"
+  fi
   "$SLEEP_BIN" 2
-  verify_nginx_config "reload 后"
 fi
 
 listener_table="$("$SS_BIN" -H -lntp)"
@@ -391,6 +525,73 @@ check_family_listener 6 443
 
 echo "实际 TCP 监听已同时存在 IPv4 与 IPv6：80/443。"
 
+extract_status() {
+  awk '
+    toupper($1) ~ /^HTTP\// {
+      code = $2
+      gsub(/\r/, "", code)
+      print code
+      exit
+    }
+  '
+}
+
+extract_header_value() {
+  local header_name="$1"
+  awk -v expected="$header_name" '
+    BEGIN {
+      expected = tolower(expected)
+    }
+    {
+      line = tolower($0)
+      if (index(line, expected ":") == 1) {
+        value = substr($0, length(expected) + 2)
+        sub(/^[[:space:]]+/, "", value)
+        sub(/[[:space:]\r]+$/, "", value)
+        print value
+        exit
+      }
+    }
+  '
+}
+
+assert_nas_header() {
+  local headers="$1"
+  local label="$2"
+  local node
+  node="$(printf '%s\n' "$headers" | extract_header_value "X-LawLink-Node")"
+  if [[ "$node" != "nas" ]]; then
+    fail "${label} 未返回 X-LawLink-Node: nas"
+  fi
+}
+
+assert_http_redirect() {
+  local headers="$1"
+  local label="$2"
+  local status
+  local location
+
+  status="$(printf '%s\n' "$headers" | extract_status)"
+  if [[ ! "$status" =~ ^3[0-9][0-9]$ ]]; then
+    fail "${label} 必须返回 HTTP 3xx，实际为 ${status:-<none>}"
+  fi
+  location="$(printf '%s\n' "$headers" | extract_header_value "Location")"
+  if [[ "$location" != "https://${domain}/" ]]; then
+    fail "${label} 缺少正确 Location，实际为 ${location:-<none>}"
+  fi
+}
+
+assert_https_success() {
+  local headers="$1"
+  local label="$2"
+  local status
+
+  status="$(printf '%s\n' "$headers" | extract_status)"
+  if [[ "$status" != "200" ]]; then
+    fail "${label} 必须返回 HTTP 200，实际为 ${status:-<none>}"
+  fi
+}
+
 check_local_probe() {
   local family="$1"
   local scheme="$2"
@@ -408,7 +609,6 @@ check_local_probe() {
       --max-time 20 \
       --silent \
       --show-error \
-      --fail \
       --dump-header - \
       --output /dev/null \
       --connect-to "${domain}:${port}:${connect_host}:${port}" \
@@ -417,16 +617,11 @@ check_local_probe() {
     fail "本地 relay 链路失败：${label}"
   fi
 
-  if ! printf '%s\n' "$headers" |
-    awk '
-      tolower($0) ~ /^x-lawlink-node:[[:space:]]*nas[[:space:]\r]*$/ {
-        found = 1
-      }
-      END {
-        exit found ? 0 : 1
-      }
-    '; then
-    fail "本地 relay 链路未返回 X-LawLink-Node: nas（${label}）"
+  assert_nas_header "$headers" "$label"
+  if [[ "$scheme" == "http" ]]; then
+    assert_http_redirect "$headers" "$label"
+  else
+    assert_https_success "$headers" "$label"
   fi
 }
 

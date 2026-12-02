@@ -237,6 +237,11 @@ PersistentKeepalive = 25
     expect(readme).toContain("check-ports.sh");
     expect(readme).toContain("external-probe.sh");
     expect(readme).toContain("X-LawLink-Node");
+    expect(readme).toContain("HTTP 必须返回 3xx");
+    expect(readme).toContain("HTTPS 必须返回 200");
+    expect(readme).toContain("308");
+    expect(readme).toContain("Location");
+    expect(readme).toContain("不是 TLS");
     expect(readme).toContain("本地");
     expect(readme).toContain("外部");
     expect(readme).toContain("PROXY protocol");
@@ -248,5 +253,7 @@ PersistentKeepalive = 25
     expect(readme).not.toContain("grep -nE 'listen (80|443)");
     expect(readme).not.toContain("--ipv4-only");
     expect(readme).not.toContain("或删除 `::/0`");
+    expect(readme).not.toContain("reload 后配置");
+    expect(readme).not.toContain("重复执行同一套 `nginx -T`");
   });
 });

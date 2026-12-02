@@ -1,11 +1,20 @@
-{$LAWLINK_DOMAIN} {
-  # Reverse proxy responses have no cache handler.
-  reverse_proxy app:3000
-  encode zstd gzip
+http://{$LAWLINK_DOMAIN} {
+  route {
+    header {
+      X-LawLink-Node "nas"
+    }
+    redir https://{$LAWLINK_DOMAIN}{uri} 308
+  }
+}
+
+https://{$LAWLINK_DOMAIN} {
   header {
     Strict-Transport-Security "max-age=31536000; includeSubDomains"
     X-Content-Type-Options "nosniff"
     Referrer-Policy "strict-origin-when-cross-origin"
     X-LawLink-Node "nas"
   }
+  # Reverse proxy responses have no cache handler.
+  reverse_proxy app:3000
+  encode zstd gzip
 }

@@ -1,0 +1,8 @@
+[Unit]
+Description=Record manual intervention alert for LawLink instance %i
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'logger -p daemon.err -t lawlink-stack-alert "lawlink-stack@%i.service failed after retry limit; manual intervention required / 需要人工处理"'
+StandardOutput=journal
+StandardError=journal

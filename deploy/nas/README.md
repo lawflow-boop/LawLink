@@ -33,7 +33,8 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被�
 | `scripts/init.sh` | 静默校验、迁移、seed 并启动 |
 | `scripts/start-after-wg.sh` | 开机等待 WireGuard 地址后启动 Compose |
 | `scripts/validate-nas-env.mjs` | 拒绝占位值、弱管理员密码和非法密钥 |
-| `systemd/lawlink-stack.service` | 等待 WireGuard、启动 Compose，并在失败时重试 |
+| `systemd/lawlink-stack@.service` | 按 WireGuard 实例等待地址、启动 Compose，并在失败时重试 |
+| `systemd/lawlink-stack-alert@.service` | 达到启动重试上限后记录人工告警 |
 | `README.md` | 部署与运维说明 |
 
 ## 持久化目录
@@ -145,7 +146,7 @@ docker compose --env-file .env -f compose.yaml -f compose.init.yaml --profile in
 
 ## 日常启动
 
-初始化成功后，正常开机和重启应由 `lawlink-stack.service` 负责。仅在已经人工确认 `NAS_WG_IP` 位于 `NAS_WG_INTERFACE` 上时，才可手工执行：
+初始化成功后，正常开机和重启应由 `lawlink-stack@wg0.service` 负责。仅在已经人工确认 `NAS_WG_IP` 位于 `NAS_WG_INTERFACE` 上时，才可手工执行：
 
 ```sh
 docker compose --env-file .env -f compose.yaml up -d --wait
@@ -163,7 +164,16 @@ docker compose --env-file .env -f compose.yaml ps
 3. 任一条件超时或缺失时以非零状态退出，不执行 Compose。
 4. 条件满足后执行 `docker compose ... up -d --wait`，由 Compose 健康检查决定成功或失败。
 
-`lawlink-stack.service` 是 oneshot 服务，带超时、journal 日志、`Restart=on-failure` 和无限启动重试。Moby 因端口地址尚不存在而失败时，服务会自动重试而不是永久停死。
+`lawlink-stack@.service` 是 oneshot 模板服务，实例名必须与 `NAS_WG_INTERFACE` 一致，例如 `wg0` 对应：
+
+- `lawlink-stack@wg0.service`
+- `wg-quick@wg0.service`
+
+服务使用 `PartOf=docker.service wg-quick@%i.service`，因此 Docker 或对应 WireGuard 服务停止、重启时会再次触发地址等待和 `compose up -d --wait`。Moby 因端口地址尚不存在而失败时不会永久停死。
+
+启动重试有限制：`StartLimitIntervalSec=10min`、`StartLimitBurst=5`、每次间隔 10 秒。达到上限后 `lawlink-stack-alert@%i.service` 通过 `logger` 写入需要人工处理的告警，避免无限刷 journal。
+
+启动器在调用 Compose 前会重新执行关键地址安全校验，拒绝非 RFC1918 的 `NAS_WG_IP`/`NAS_LAN_BIND_IP`，并拒绝模板实例与 `NAS_WG_INTERFACE` 不一致。因此开机流程不能绕过回环、通配和公网地址检查。
 
 假设运行时部署目录是 `/volume1/docker/lawlink`，安装步骤如下：
 
@@ -173,33 +183,36 @@ sudo install -m 0644 compose.yaml Caddyfile /volume1/docker/lawlink/
 sudo install -m 0600 .env /volume1/docker/lawlink/.env
 sudo install -m 0755 scripts/start-after-wg.sh \
   /volume1/docker/lawlink/scripts/start-after-wg.sh
-sudo install -m 0644 systemd/lawlink-stack.service \
-  /etc/systemd/system/lawlink-stack.service
+sudo install -m 0644 systemd/lawlink-stack@.service \
+  systemd/lawlink-stack-alert@.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now lawlink-stack.service
+sudo systemctl enable --now lawlink-stack@wg0.service
 ```
+
+若 `NAS_WG_INTERFACE` 不是 `wg0`，必须使用同名实例，例如 `lawlink-stack@wg1.service`。不得启用与 .env 不一致的实例。
 
 安装或修改后复核：
 
 ```sh
-sudo systemctl restart lawlink-stack.service
-sudo systemctl status lawlink-stack.service --no-pager
-sudo journalctl -u lawlink-stack.service -n 100 --no-pager
+sudo systemctl restart lawlink-stack@wg0.service
+sudo systemctl status lawlink-stack@wg0.service --no-pager
+sudo journalctl -u lawlink-stack@wg0.service -n 100 --no-pager
+sudo journalctl -u lawlink-stack-alert@wg0.service -n 100 --no-pager
 ```
 
-后续 NAS 开机时 systemd 会自动运行该单元。若 UGOS 版本不提供可用 systemd，应在 UGOS 的等价开机任务中调用 `scripts/start-after-wg.sh`，并保持相同的超时、失败退出、重试和日志要求；不能改为直接无条件启动 Compose。
+后续 NAS 开机时 systemd 会自动运行固定实例。重启 `docker.service` 或 `wg-quick@wg0.service` 也会通过 `PartOf` 重新触发该实例。若 UGOS 版本不提供可用 systemd，应在 UGOS 的等价开机任务中调用 `scripts/start-after-wg.sh`，并保持实例一致性、超时、有限重试、失败退出、人工告警和日志要求；不能改为直接无条件启动 Compose。
 
 ## Caddy 与证书
 
 Caddy 从 `LAWLINK_DOMAIN` 读取站点域名并使用内置自动 HTTPS/ACME 获取、续期证书，不依赖 NAS 管理端口。正式链路中，公网 DNS 指向腾讯云，腾讯云仅透传 TCP：
 
-- 公网 `80` 只透传到 `NAS_WG_IP:9080`，Caddy 容器内对应 `80`，用于 HTTPS 跳转及 HTTP-01 回退。
-- 公网 `443` 只透传到 `NAS_WG_IP:9443`，Caddy 容器内对应 `443`，首选 TLS-ALPN-01 完成证书签发并承载 HTTPS。
+- 公网 `80` 只透传到 `NAS_WG_IP:9080`，显式 `http://` 路由设置 `X-LawLink-Node: nas` 后以 `308` 跳转到 HTTPS。
+- 公网 `443` 只透传到 `NAS_WG_IP:9443`，显式 `https://` 路由承载 HTTPS 并保留同一标头，首选 TLS-ALPN-01 完成证书签发。
 - 局域网 HTTPS 只使用 `NAS_LAN_BIND_IP:9443`；局域网不直接开放 `9080`。
 
 腾讯云不得终止 LawLink TLS，也不得开放 PostgreSQL、应用端口或 NAS 管理端口。
 
-Caddy 对站点响应增加 `X-LawLink-Node: nas`。该值仅用于确认公网探针确实到达 NAS，不包含版本、主机名、IP或任何敏感信息。
+Caddy 对 HTTP 与 HTTPS 站点响应都增加 `X-LawLink-Node: nas`。该值仅是可到达性标记，用于确认探针经过 NAS Caddy，不是 TLS、身份认证或安全证明；HTTPS 仍须依赖标准证书校验。该值不包含版本、主机名、IP 或任何敏感信息。
 
 Caddy 容器通过本地管理接口 `http://127.0.0.1:2019/config/` 做运行健康检查。该探针依赖官方 Alpine 镜像内置 `wget`，仍需在 NAS 实机确认。
 
