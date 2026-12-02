@@ -9,11 +9,12 @@ import {
   splitEnterpriseMultiValue,
 } from "@/lib/enterprise/normalize";
 
-const INVISIBLE_FORMAT_CHARACTERS = [
+const DANGEROUS_INVISIBLE_FORMAT_CHARACTERS = [
   ["U+00AD", "\u00AD"],
+  ["U+061C", "\u061C"],
   ["U+200B", "\u200B"],
-  ["U+200C", "\u200C"],
-  ["U+200D", "\u200D"],
+  ["U+200E", "\u200E"],
+  ["U+200F", "\u200F"],
   ["U+202A", "\u202A"],
   ["U+202B", "\u202B"],
   ["U+202C", "\u202C"],
@@ -45,7 +46,7 @@ describe("cleanEnterpriseText", () => {
     expect(cleanEnterpriseText("  ＡＢＣ　１２３  ")).toBe("ABC 123");
   });
 
-  it.each(INVISIBLE_FORMAT_CHARACTERS)(
+  it.each(DANGEROUS_INVISIBLE_FORMAT_CHARACTERS)(
     "清理不可见格式字符 %s",
     (_label, character) => {
       expect(cleanEnterpriseText(` A${character}B `)).toBe("AB");
@@ -54,6 +55,25 @@ describe("cleanEnterpriseText", () => {
 
   it("只有零宽字符时返回 null", () => {
     expect(cleanEnterpriseText("\u200B")).toBeNull();
+  });
+
+  it("保留零宽非连接符和零宽连接符", () => {
+    const persian = "می\u200Cخواهم";
+    const emoji = "👩\u200D⚖️";
+    expect(cleanEnterpriseText(persian)).toBe(persian);
+    expect(cleanEnterpriseText(emoji)).toBe(emoji);
+    expect(normalizeEnterpriseName(` ${emoji} `)).toBe(emoji);
+  });
+
+  it("tab 转为空格，换行类统一为换行，其他控制字符删除", () => {
+    expect(cleanEnterpriseText("经营\t范围")).toBe("经营 范围");
+    expect(cleanEnterpriseText("经营范围\n一般项目")).toBe(
+      "经营范围\n一般项目",
+    );
+    expect(cleanEnterpriseText("第一项\r\n第二项\u2028第三项\u2029第四项")).toBe(
+      "第一项\n第二项\n第三项\n第四项",
+    );
+    expect(cleanEnterpriseText("第一项\u0000第二项")).toBe("第一项第二项");
   });
 });
 
@@ -106,6 +126,13 @@ describe("normalizeEnterprisePhone", () => {
     expect(normalizeEnterprisePhone("138-0000-0000")).toBe("13800000000");
   });
 
+  it.each(["1380-000-0000", "13800000000"])(
+    "按最终号码结构识别 11 位手机号：%s",
+    (value) => {
+      expect(normalizeEnterprisePhone(value)).toBe("13800000000");
+    },
+  );
+
   it.each([
     "010-12345678-123",
     "010 12345678 123",
@@ -119,12 +146,34 @@ describe("normalizeEnterprisePhone", () => {
     expect(normalizeEnterprisePhone("010-1234-5678")).toBe("01012345678");
   });
 
-  it.each(["400-123-4567", "400-1234-567"])(
-    "安全识别三段 400 服务号：%s",
+  it.each([
+    ["400-123-4567", "4001234567"],
+    ["400-12-34567", "4001234567"],
+    ["800-123-4567", "8001234567"],
+  ])("按最终号码结构识别 10 位 400/800 服务号：%s", (value, expected) => {
+    expect(normalizeEnterprisePhone(value)).toBe(expected);
+  });
+
+  it.each(["400-123-4567-12", "138000000000", "01012345678123"])(
+    "最终号码达到 12 位及以上时返回 null：%s",
     (value) => {
-      expect(normalizeEnterprisePhone(value)).toBe("4001234567");
+      expect(normalizeEnterprisePhone(value)).toBeNull();
     },
   );
+
+  it.each(["1234567", "12345678"])(
+    "接受 7/8 位本地号码：%s",
+    (value) => {
+      expect(normalizeEnterprisePhone(value)).toBe(value);
+    },
+  );
+
+  it.each([
+    ["+86 21 1234 5678", "+862112345678"],
+    ["0086 21 1234 5678", "+862112345678"],
+  ])("识别 +86 后无前导 0 的区号号码：%s", (value, expected) => {
+    expect(normalizeEnterprisePhone(value)).toBe(expected);
+  });
 
   it("在号码归一前清除不可见格式字符", () => {
     expect(normalizeEnterprisePhone("138\u200B0000\u2060 0000")).toBe(
@@ -166,6 +215,14 @@ describe("splitEnterpriseMultiValue", () => {
 
   it("NFKC 后的兼容分隔符 U+FE50 可以正确拆分", () => {
     expect(splitEnterpriseMultiValue("A\uFE50B")).toEqual(["A", "B"]);
+  });
+
+  it("U+2028/U+2029 统一为换行后拆分", () => {
+    expect(splitEnterpriseMultiValue("A\u2028B\u2029C")).toEqual([
+      "A",
+      "B",
+      "C",
+    ]);
   });
 
   it("只有不可见字符或空分隔符时返回空数组", () => {

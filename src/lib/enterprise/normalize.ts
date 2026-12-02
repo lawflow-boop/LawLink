@@ -6,17 +6,26 @@
  */
 
 const EMPTY_PLACEHOLDERS = new Set(["-", "--", "---", "暂无", "无", "/"]);
-const INVISIBLE_OR_CONTROL = /[\p{Cc}\p{Cf}]/gu;
-const LINE_BREAKS = new Set(["\r", "\n", "\u2028", "\u2029"]);
+const DANGEROUS_FORMAT =
+  /[\u00AD\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFB]/g;
 const WHITESPACE = /\s+/g;
 
-function normalizeUnicodeText(value: string, preserveLineBreaks = false): string {
+function normalizeUnicodeText(value: string): string {
   return value
     .normalize("NFKC")
-    .normalize("NFC")
-    .replace(INVISIBLE_OR_CONTROL, (character) =>
-      preserveLineBreaks && LINE_BREAKS.has(character) ? character : "",
-    );
+    .replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n")
+    .replace(DANGEROUS_FORMAT, "")
+    .replace(/\p{Cc}/gu, (character) => {
+      if (character === "\n") return "\n";
+      if (
+        character === "\t" ||
+        character === "\u000B" ||
+        character === "\u000C"
+      ) {
+        return " ";
+      }
+      return "";
+    });
 }
 
 export function cleanEnterpriseText(
@@ -40,46 +49,32 @@ export function normalizeEnterpriseName(
   return normalized || null;
 }
 
-function hasAmbiguousThreeSegmentExtension(value: string): boolean {
-  let groups = value
-    .replace(/[()]/g, " ")
-    .split(/[\s\-－—–]+/)
-    .filter(Boolean);
-
-  if (groups[0] === "+86" || groups[0] === "0086") {
-    groups = groups.slice(1);
-  } else if (groups[0]?.startsWith("+") || groups[0]?.startsWith("00")) {
-    return false;
-  }
-
-  if (groups.length !== 3 || !groups.every((group) => /^\d+$/.test(group))) {
-    return false;
-  }
-
-  const compact = groups.join("");
-  const lengths = groups.map((group) => group.length).join("-");
-  const localLength = groups[1].length + groups[2].length;
-  const isAreaCodeNumber =
-    /^0\d{2,3}$/.test(groups[0]) && localLength >= 7 && localLength <= 8;
-  const isMobile = /^1[3-9]\d{9}$/.test(compact) && lengths === "3-4-4";
-  const isService =
-    /^[48]00\d{7}$/.test(compact) &&
-    (lengths === "3-3-4" || lengths === "3-4-3");
-
-  return !isAreaCodeNumber && !isMobile && !isService;
+function isValidChinaNationalNumber(
+  digits: string,
+  allowAreaCodeWithoutZero: boolean,
+): boolean {
+  if (digits.length >= 12) return false;
+  if (/^1\d{10}$/.test(digits)) return true;
+  if (/^(?:400|800)\d{7}$/.test(digits)) return true;
+  if (/^0\d{9,10}$/.test(digits)) return true;
+  if (/^\d{7,8}$/.test(digits)) return true;
+  return (
+    allowAreaCodeWithoutZero &&
+    digits.length >= 9 &&
+    digits.length <= 11
+  );
 }
 
 /**
  * 返回可检索的电话字符串：国内号码保留数字，国际号码保留前导 "+"。
- * 公共契约不携带分机；三段区号号码可能把分机误拼进主号，因此返回 null，
- * 由导入解析层保留原始值和警告。明确的 3-4-4 手机号及 400/800 服务号除外。
+ * 公共契约不携带分机；去掉国家码后的号码达到 12 位即返回 null，避免把分机
+ * 拼入主号。由导入解析层保留原始值和警告。
  */
 export function normalizeEnterprisePhone(
   value: string | null | undefined,
 ): string | null {
   const cleaned = cleanEnterpriseText(value);
   if (!cleaned) return null;
-  if (hasAmbiguousThreeSegmentExtension(cleaned)) return null;
 
   const compact = cleaned.replace(/[\s()\-－—–]/g, "");
   if (!/^\+?\d+$/.test(compact)) return null;
@@ -94,16 +89,15 @@ export function normalizeEnterprisePhone(
 
   if (international) {
     if (digits.startsWith("86")) {
-      // 中国号码在 +86 后不使用国内长途前缀 0。
-      const national = digits.slice(2).replace(/^0+/, "");
-      return national.length >= 7 && national.length <= 12
+      const national = digits.slice(2).replace(/^0/, "");
+      return isValidChinaNationalNumber(national, true)
         ? `+86${national}`
         : null;
     }
-    return digits.length >= 7 && digits.length <= 15 ? `+${digits}` : null;
+    return digits.length >= 7 && digits.length <= 11 ? `+${digits}` : null;
   }
 
-  return digits.length >= 7 && digits.length <= 15 ? digits : null;
+  return isValidChinaNationalNumber(digits, false) ? digits : null;
 }
 
 export function splitEnterpriseMultiValue(
@@ -111,9 +105,9 @@ export function splitEnterpriseMultiValue(
 ): string[] {
   const values: string[] = [];
   const seen = new Set<string>();
-  const normalized = normalizeUnicodeText(value ?? "", true);
+  const normalized = normalizeUnicodeText(value ?? "");
 
-  for (const part of normalized.split(/[,，;；、|｜\r\n\u2028\u2029]+/u)) {
+  for (const part of normalized.split(/[,，;；、|｜\n]+/u)) {
     const cleaned = cleanEnterpriseText(part);
     if (!cleaned || seen.has(cleaned)) continue;
     seen.add(cleaned);
