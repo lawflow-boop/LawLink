@@ -75,8 +75,18 @@ services:
     environment:
       LAWLINK_DOMAIN: "${LAWLINK_DOMAIN:?LAWLINK_DOMAIN is required}"
     ports:
-      - "9080:80"
-      - "9443:443"
+      - target: 80
+        published: "9080"
+        host_ip: "${NAS_WG_IP:?NAS_WG_IP is required}"
+        protocol: tcp
+      - target: 443
+        published: "9443"
+        host_ip: "${NAS_WG_IP:?NAS_WG_IP is required}"
+        protocol: tcp
+      - target: 443
+        published: "9443"
+        host_ip: "${NAS_LAN_BIND_IP:?NAS_LAN_BIND_IP is required}"
+        protocol: tcp
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - /volume1/docker/lawlink/caddy-data:/data

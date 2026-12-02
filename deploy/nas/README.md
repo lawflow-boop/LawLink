@@ -4,7 +4,8 @@
 
 ## 部署边界
 
-- 宿主机只发布 `9080:80` 和 `9443:443`，两者均属于 Caddy。
+- Caddy 不默认绑定 `0.0.0.0`。宿主机只允许三类显式绑定：`NAS_WG_IP:9080->80`、`NAS_WG_IP:9443->443`、`NAS_LAN_BIND_IP:9443->443`。
+- `NAS_WG_IP` 必须是 WireGuard 接口上已存在的私有地址；`NAS_LAN_BIND_IP` 必须是独立的私有局域网 IPv4。两者都禁止通配地址、回环地址和公网 IP。
 - PostgreSQL 和 LawLink 应用不发布宿主机端口。
 - `backend` 是 `internal: true` 的隔离网络，只连接 app 与 db；db 没有互联网出口。`edge` 网络只连接 app 与 Caddy，app 通过 edge 访问外部服务，Caddy 不能直接访问 db。
 - Caddy 通过内部 DNS 访问 `app:3000`。
@@ -17,7 +18,7 @@
 | --- | --- | --- |
 | `db` | `backend` | 无 |
 | `app` | `backend`、`edge` | 无 |
-| `caddy` | `edge` | `9080:80`、`9443:443` |
+| `caddy` | `edge` | `${NAS_WG_IP}:9080->80`、`${NAS_WG_IP}:9443->443`、`${NAS_LAN_BIND_IP}:9443->443` |
 
 db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被认证 proxy 放行，并执行数据库 `SELECT 1`；app healthcheck 使用 `redirect: "manual"`，只有 HTTP 200 才算健康，健康后 Caddy 才启动。
 
@@ -60,14 +61,32 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被�
    ```
 
 3. 将 `LAWLINK_DOMAIN` 修改为正式域名。Caddy 与 `NEXTAUTH_URL` 都由这一个变量生成，不再分别维护。
-4. 将 `LAWLINK_IMAGE` 替换为已核验的 ARM64 镜像 `sha256` digest。生产应用镜像必须使用 digest；禁止使用 `latest`、`main`、`stable`、`production` 等浮动标签，也不能保留 `REPLACE` 占位值。
-5. 数据库密码使用十六进制随机值：
+4. 设置私有绑定地址：
+
+   ```dotenv
+   NAS_WG_IP=10.88.0.2
+   NAS_LAN_BIND_IP=<NAS_PRIVATE_LAN_IP>
+   ```
+
+   `NAS_WG_IP` 必须与 `wg0` 接口地址一致。`NAS_LAN_BIND_IP` 只用于局域网直连 HTTPS，必须是 NAS 实际拥有的 RFC1918 私有 IPv4。禁止设置为 `0.0.0.0`、`::`、`127.0.0.1`、公网 IP 或第二个用途不明的接口。
+
+   WireGuard 接口必须先存在：
+
+   ```sh
+   sudo ip link show wg0
+   sudo ip -4 addr show dev wg0
+   sudo wg show wg0
+   ```
+
+   如果 Docker/Caddy 在 `wg0` 创建前启动，绑定 `10.88.0.2:9080` 或 `10.88.0.2:9443` 会因地址不存在而失败。NAS 重启后也必须先恢复 WireGuard，再启动本 Compose 项目。
+5. 将 `LAWLINK_IMAGE` 替换为已核验的 ARM64 镜像 `sha256` digest。生产应用镜像必须使用 digest；禁止使用 `latest`、`main`、`stable`、`production` 等浮动标签，也不能保留 `REPLACE` 占位值。
+6. 数据库密码使用十六进制随机值：
 
    ```sh
    openssl rand -hex 32
    ```
 
-6. `NEXTAUTH_SECRET`、`STORAGE_ENCRYPTION_KEY` 和 `SEED_ADMIN_PASSWORD` 必须分别生成，不得复用：
+7. `NEXTAUTH_SECRET`、`STORAGE_ENCRYPTION_KEY` 和 `SEED_ADMIN_PASSWORD` 必须分别生成，不得复用：
 
    ```sh
    openssl rand -base64 32
@@ -75,8 +94,8 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被�
 
    `STORAGE_ENCRYPTION_KEY` 必须是 `openssl rand -base64 32` 产生的 base64 值，不能用十六进制替代。丢失该密钥会导致已加密材料无法恢复。
 
-7. 设置真实的小写 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_NAME` 和第 6 步生成的 `SEED_ADMIN_PASSWORD`。邮箱使用与 NextAuth 相同的 Zod email 校验；验证器拒绝含大写字母、首尾空白或无效域名的邮箱，也禁止使用 `admin@lawlink.local` 或 `ChangeMe!2026`。
-8. 确认 `.env` 不进入 Git、不截图、不粘贴到工单或聊天记录。
+8. 设置真实的小写 `SEED_ADMIN_EMAIL`、`SEED_ADMIN_NAME` 和第 7 步生成的 `SEED_ADMIN_PASSWORD`。邮箱使用与 NextAuth 相同的 Zod email 校验；验证器拒绝含大写字母、首尾空白或无效域名的邮箱，也禁止使用 `admin@lawlink.local` 或 `ChangeMe!2026`。
+9. 确认 `.env` 不进入 Git、不截图、不粘贴到工单或聊天记录。
 
 `POSTGRES_PASSWORD`、`NEXTAUTH_SECRET`、`STORAGE_ENCRYPTION_KEY` 和 `SEED_ADMIN_PASSWORD` 必须彼此不同。验证器会把 base64 密钥解码后比较，避免不同 padding 绕过检查。
 
@@ -136,12 +155,15 @@ docker compose --env-file .env -f compose.yaml ps
 
 Caddy 从 `LAWLINK_DOMAIN` 读取站点域名并使用内置自动 HTTPS/ACME 获取、续期证书，不依赖 NAS 管理端口。正式链路中，公网 DNS 指向腾讯云，腾讯云仅透传 TCP：
 
-- 公网 `80` 透传到 NAS `9080`，Caddy 容器内对应 `80`，用于 HTTPS 跳转及 HTTP-01 回退。
-- 公网 `443` 透传到 NAS `9443`，Caddy 容器内对应 `443`，首选 TLS-ALPN-01 完成证书签发并承载 HTTPS。
+- 公网 `80` 只透传到 `NAS_WG_IP:9080`，Caddy 容器内对应 `80`，用于 HTTPS 跳转及 HTTP-01 回退。
+- 公网 `443` 只透传到 `NAS_WG_IP:9443`，Caddy 容器内对应 `443`，首选 TLS-ALPN-01 完成证书签发并承载 HTTPS。
+- 局域网 HTTPS 只使用 `NAS_LAN_BIND_IP:9443`；局域网不直接开放 `9080`。
 
 腾讯云不得终止 LawLink TLS，也不得开放 PostgreSQL、应用端口或 NAS 管理端口。
 
 Caddy 容器通过本地管理接口 `http://127.0.0.1:2019/config/` 做运行健康检查。该探针依赖官方 Alpine 镜像内置 `wget`，仍需在 NAS 实机确认。
+
+不启用 PROXY protocol 时，Caddy 看到的所有公网请求来源都是腾讯云 WireGuard 地址 `10.88.0.1`，不是真实客户端公网 IP。因此不得按该地址做用户级 IP 限流，也不得把它当作真实访问者写入业务审计。需要真实来源 IP 时必须另行审查 PROXY protocol 信任链和伪造防护。
 
 ## 基础核验
 
@@ -149,9 +171,16 @@ Caddy 容器通过本地管理接口 `http://127.0.0.1:2019/config/` 做运行�
 docker compose --env-file .env -f compose.yaml ps
 curl --fail --silent --show-error "https://<正式域名>"
 docker compose --env-file .env -f compose.yaml logs --tail=100 caddy
+ss -H -lntp | grep -E ':(9080|9443)[[:space:]]'
 ```
 
-预期 `lawlink-db`、`lawlink-app` 与 `lawlink-caddy` 为 healthy。只有 Caddy 显示 `9080` 与 `9443` 宿主机端口。
+预期 `lawlink-db`、`lawlink-app` 与 `lawlink-caddy` 为 healthy。监听表只能出现：
+
+- `NAS_WG_IP:9080`
+- `NAS_WG_IP:9443`
+- `NAS_LAN_BIND_IP:9443`
+
+不得出现 `0.0.0.0:9080`、`0.0.0.0:9443`、`[::]:9080`、`[::]:9443` 或任何公网接口绑定。若缺少 WireGuard 监听，先检查 `ip -4 addr show dev wg0` 与 Compose 的 `NAS_WG_IP`。
 
 ## 备份与恢复风险
 
@@ -163,5 +192,6 @@ docker compose --env-file .env -f compose.yaml logs --tail=100 caddy
 
 - `.env` 仅允许部署管理员读取。
 - 不得把 PostgreSQL、LawLink 应用或 NAS 管理界面直接暴露到公网。
+- 不得把 Caddy 端口绑定到 `0.0.0.0`、`::` 或公网 IP。
 - 不得在仓库、日志、截图或故障报告中写入真实密码、会话密钥、存储密钥或数据库内容。
 - `BACKUP_CRON_ENABLED` 不得在当前阶段改为启用状态。

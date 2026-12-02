@@ -50,6 +50,25 @@ function validateAppImage(value) {
   }
 }
 
+function validatePrivateIpv4(name, value) {
+  if (!value) return;
+  if (isIP(value) !== 4) {
+    failures.push(`${name} must be a private IPv4 address`);
+    return;
+  }
+
+  const [first, second] = value.split(".").map(Number);
+  const isPrivate =
+    first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+  if (!isPrivate) {
+    failures.push(
+      `${name} must not be a wildcard, loopback, link-local, or public address`,
+    );
+  }
+}
+
 const domain = required("LAWLINK_DOMAIN");
 if (domain) {
   const labels = domain.split(".");
@@ -167,6 +186,16 @@ if (disableCron && !["0", "1"].includes(disableCron)) {
 const backupCronEnabled = required("BACKUP_CRON_ENABLED");
 if (backupCronEnabled !== "false") {
   failures.push("BACKUP_CRON_ENABLED must be false for this deployment phase");
+}
+
+const nasWireGuardIp = required("NAS_WG_IP");
+validatePrivateIpv4("NAS_WG_IP", nasWireGuardIp);
+
+const nasLanBindIp = required("NAS_LAN_BIND_IP");
+validatePrivateIpv4("NAS_LAN_BIND_IP", nasLanBindIp);
+
+if (nasWireGuardIp && nasWireGuardIp === nasLanBindIp) {
+  failures.push("NAS_WG_IP and NAS_LAN_BIND_IP must be different addresses");
 }
 
 const nextAuthUrl = process.env.NEXTAUTH_URL?.trim();

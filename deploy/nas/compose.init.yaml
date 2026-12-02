@@ -16,6 +16,10 @@ services:
       db:
         condition: service_healthy
     environment:
+      LAWLINK_IMAGE: "${LAWLINK_IMAGE:?LAWLINK_IMAGE is required}"
+      POSTGRES_DB: "${POSTGRES_DB:?POSTGRES_DB is required}"
+      POSTGRES_USER: "${POSTGRES_USER:?POSTGRES_USER is required}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
       DATABASE_URL: "postgresql://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}?schema=public"
       LAWLINK_DOMAIN: "${LAWLINK_DOMAIN:?LAWLINK_DOMAIN is required}"
       NEXTAUTH_SECRET: "${NEXTAUTH_SECRET:?NEXTAUTH_SECRET is required}"
@@ -27,6 +31,8 @@ services:
       SEED_ADMIN_EMAIL: "${SEED_ADMIN_EMAIL:?SEED_ADMIN_EMAIL is required}"
       SEED_ADMIN_PASSWORD: "${SEED_ADMIN_PASSWORD:?SEED_ADMIN_PASSWORD is required}"
       SEED_ADMIN_NAME: "${SEED_ADMIN_NAME:?SEED_ADMIN_NAME is required}"
+      NAS_WG_IP: "${NAS_WG_IP:?NAS_WG_IP is required}"
+      NAS_LAN_BIND_IP: "${NAS_LAN_BIND_IP:?NAS_LAN_BIND_IP is required}"
     volumes:
       - ./scripts/validate-nas-env.mjs:/app/deploy/validate-nas-env.mjs:ro
       - /volume1/docker/lawlink/storage:/app/storage

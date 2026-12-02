@@ -28,6 +28,7 @@ type ComposePort =
   | {
       target?: string | number;
       published?: string | number;
+      host_ip?: string;
       protocol?: string;
     };
 
@@ -95,6 +96,8 @@ function validatorEnv(overrides: TestEnv = {}): ValidatorEnv {
     SEED_ADMIN_NAME: "系统管理员",
     DISABLE_CRON: "0",
     BACKUP_CRON_ENABLED: "false",
+    NAS_WG_IP: "10.88.0.2",
+    NAS_LAN_BIND_IP: "192.168.10.24",
     NEXTAUTH_URL: "https://lawlink.example.com",
     ...overrides,
   };
@@ -109,12 +112,18 @@ function normalizePublishedPorts(service: ComposeService): string[] {
     .map((port) => {
       if (typeof port === "string") {
         const [mapping, protocol = "tcp"] = port.split("/");
-        const parts = mapping.split(":");
-        return `${parts.at(-2)}:${parts.at(-1)}/${protocol}`;
+        const match = mapping.match(/^(?:(.+):)?(\d+):(\d+)$/);
+        expect(match, `invalid Compose port mapping: ${port}`).not.toBeNull();
+        const [, hostIp = "*", published, target] = match ?? [];
+        return `${hostIp}:${published}:${target}/${protocol}`;
       }
-      return `${port.published}:${port.target}/${port.protocol ?? "tcp"}`;
+      return `${port.host_ip ?? "*"}:${port.published}:${port.target}/${port.protocol ?? "tcp"}`;
     })
     .sort();
+}
+
+function requiredHostIp(variable: string): string {
+  return `\${${variable}:?${variable} is required}`;
 }
 
 function stripCaddyComments(source: string): string {
@@ -214,26 +223,54 @@ describe("NAS 部署契约", () => {
     expect(new Set(app.networks)).toEqual(new Set(["backend", "edge"]));
   });
 
-  it("Caddy 只加入 edge 且只发布 9080:80 和 9443:443", async () => {
+  it("Caddy 只加入 edge 且仅在 WireGuard 与 LAN 地址上发布端口", async () => {
     const compose = await readCompose();
     const caddy = compose.services.caddy;
 
     expect(caddy.networks).toEqual(["edge"]);
     expect(normalizePublishedPorts(caddy)).toEqual([
-      "9080:80/tcp",
-      "9443:443/tcp",
+      `${requiredHostIp("NAS_LAN_BIND_IP")}:9443:443/tcp`,
+      `${requiredHostIp("NAS_WG_IP")}:9080:80/tcp`,
+      `${requiredHostIp("NAS_WG_IP")}:9443:443/tcp`,
     ]);
+    for (const port of caddy.ports ?? []) {
+      expect(typeof port).toBe("object");
+      if (typeof port === "object") {
+        expect(port.host_ip).toBeTruthy();
+      }
+    }
+    expect(JSON.stringify(caddy.ports)).not.toMatch(/0\.0\.0\.0|"\*"|"::"/);
   });
 
-  it("端口规范化同时支持短语法和长语法且不依赖顺序", () => {
+  it("端口规范化保留显式 host_ip 且不依赖顺序", () => {
     expect(
       normalizePublishedPorts({
         ports: [
-          { target: 443, published: 9443, protocol: "tcp" },
-          { target: 80, published: 9080, protocol: "tcp" },
+          {
+            target: 443,
+            published: 9443,
+            host_ip: requiredHostIp("NAS_LAN_BIND_IP"),
+            protocol: "tcp",
+          },
+          {
+            target: 80,
+            published: 9080,
+            host_ip: requiredHostIp("NAS_WG_IP"),
+            protocol: "tcp",
+          },
+          {
+            target: 443,
+            published: 9443,
+            host_ip: requiredHostIp("NAS_WG_IP"),
+            protocol: "tcp",
+          },
         ],
       }),
-    ).toEqual(["9080:80/tcp", "9443:443/tcp"]);
+    ).toEqual([
+      `${requiredHostIp("NAS_LAN_BIND_IP")}:9443:443/tcp`,
+      `${requiredHostIp("NAS_WG_IP")}:9080:80/tcp`,
+      `${requiredHostIp("NAS_WG_IP")}:9443:443/tcp`,
+    ]);
   });
 
   it("数据库、应用和 Caddy 使用健康检查启动顺序", async () => {
@@ -383,6 +420,18 @@ describe("NAS 部署契约", () => {
       initEnv.SEED_ADMIN_NAME,
       "SEED_ADMIN_NAME",
     );
+    expectRequiredInterpolation(initEnv.LAWLINK_IMAGE, "LAWLINK_IMAGE");
+    expectRequiredInterpolation(initEnv.POSTGRES_DB, "POSTGRES_DB");
+    expectRequiredInterpolation(initEnv.POSTGRES_USER, "POSTGRES_USER");
+    expectRequiredInterpolation(
+      initEnv.POSTGRES_PASSWORD,
+      "POSTGRES_PASSWORD",
+    );
+    expectRequiredInterpolation(initEnv.NAS_WG_IP, "NAS_WG_IP");
+    expectRequiredInterpolation(
+      initEnv.NAS_LAN_BIND_IP,
+      "NAS_LAN_BIND_IP",
+    );
     expect(init.depends_on?.db.condition).toBe("service_healthy");
     expect(base.services.db.depends_on).toBeUndefined();
     for (const network of init.networks ?? []) {
@@ -456,6 +505,28 @@ describe("NAS 部署契约", () => {
     expect(invalidStorageKey.status).not.toBe(0);
     expect(invalidStorageKey.stderr).toContain("STORAGE_ENCRYPTION_KEY");
   });
+
+  it.each(["0.0.0.0", "::", "127.0.0.1", "8.8.8.8", "not-an-ip"])(
+    "NAS 端口绑定拒绝通配、公网、回环或非法地址 NasLanBindIp=%s",
+    (address) => {
+      const result = runValidator(
+        validatorEnv({ NAS_LAN_BIND_IP: address }),
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("NAS_LAN_BIND_IP");
+    },
+  );
+
+  it.each(["0.0.0.0", "::", "127.0.0.1", "8.8.8.8", "not-an-ip"])(
+    "WireGuard 端口绑定拒绝通配、公网、回环或非法地址 NasWgIp=%s",
+    (address) => {
+      const result = runValidator(validatorEnv({ NAS_WG_IP: address }));
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("NAS_WG_IP");
+    },
+  );
 
   it.each(["2.0.1", "latest", "main", "stable", "production"])(
     "生产应用镜像拒绝标签 %s 并要求 digest",
@@ -613,6 +684,13 @@ describe("NAS 部署契约", () => {
       /LAWLINK_IMAGE=REPLACE_WITH_TESTED_ARM64_IMAGE_DIGEST/,
     );
     expect(envExample).toContain("SEED_ADMIN_PASSWORD=REPLACE_");
+    expect(envExample).toContain("NAS_WG_IP=10.88.0.2");
+    expect(envExample).toContain(
+      "NAS_LAN_BIND_IP=REPLACE_WITH_NAS_PRIVATE_LAN_IP",
+    );
+    expect(envExample).not.toMatch(
+      /NAS_(?:WG_IP|LAN_BIND_IP)=0\.0\.0\.0/,
+    );
   });
 
   it("初始化脚本静默校验、迁移、seed 后启动服务", async () => {
@@ -633,6 +711,11 @@ describe("NAS 部署契约", () => {
     expect(readme).toContain("openssl rand -base64 32");
     expect(readme).toContain("config --quiet");
     expect(readme).toContain("up --wait");
+    expect(readme).toContain("NAS_WG_IP");
+    expect(readme).toContain("NAS_LAN_BIND_IP");
+    expect(readme).toContain("WireGuard 接口必须先存在");
+    expect(readme).toContain("0.0.0.0");
+    expect(readme).toContain("公网 IP");
     expect(readme).toContain("NAS 验收门槛");
     expect(readme).not.toContain("docker compose --env-file .env config\n");
     expect(readme).toMatch(/当前阶段[\s\S]*不启用自动备份/);
