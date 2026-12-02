@@ -4,9 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
 import type { EnterpriseSearchResult } from "@/server/enterprise/search";
 import {
-  enterpriseSearchResultLockQuery,
   listEnterpriseImportBatches,
   searchEnterprises,
+  ENTERPRISE_SEARCH_SNAPSHOT_TIMEOUT_MS,
   type EnterpriseSearchActionDeps,
   type EnterpriseImportBatchDatabase,
 } from "@/server/enterprise/actions";
@@ -52,14 +52,22 @@ function searchResult(
   };
 }
 
-function renderSql(query: Prisma.Sql) {
-  const sql = query as unknown as {
-    strings: readonly string[];
-    values: readonly unknown[];
-  };
+function archiveRow(
+  result: EnterpriseSearchResult,
+  encrypted = `cipher-${result.id}`,
+) {
   return {
-    text: sql.strings.join("?").replace(/\s+/g, " ").trim(),
-    values: sql.values,
+    id: result.id,
+    name: result.name,
+    unifiedSocialCreditCodeEncrypted: encrypted,
+    legalRepresentative: result.legalRepresentative,
+    registrationStatus: result.registrationStatus,
+    province: result.province,
+    city: result.city,
+    district: result.district,
+    industry: result.industry,
+    updatedAt: result.updatedAt,
+    deletedAt: null,
   };
 }
 
@@ -68,7 +76,16 @@ function createSearchHarness(input: {
   results?: EnterpriseSearchResult[];
   archiveRows?: Array<{
     id: string;
+    name: string;
     unifiedSocialCreditCodeEncrypted: string;
+    legalRepresentative: string | null;
+    registrationStatus: string | null;
+    province: string | null;
+    city: string | null;
+    district: string | null;
+    industry: string | null;
+    updatedAt: Date;
+    deletedAt: Date | null;
   }>;
   phoneRows?: Array<{ enterpriseId: string; last4: string }>;
   auditFailure?: boolean;
@@ -78,16 +95,20 @@ function createSearchHarness(input: {
     input.archiveRows ??
     results.map((result) => ({
       id: result.id,
+      name: result.name,
       unifiedSocialCreditCodeEncrypted: `cipher-${result.id}`,
+      legalRepresentative: result.legalRepresentative,
+      registrationStatus: result.registrationStatus,
+      province: result.province,
+      city: result.city,
+      district: result.district,
+      industry: result.industry,
+      updatedAt: result.updatedAt,
+      deletedAt: null,
     }));
   const phoneRows = input.phoneRows ?? [];
   const events: string[] = [];
-  const rawLock = vi.fn(async () => {
-    events.push("lock");
-    return [...archiveRows]
-      .sort((left, right) => left.id.localeCompare(right.id))
-      .map((row) => ({ id: row.id }));
-  });
+  const transactionOptions: unknown[] = [];
   const archiveFindMany = vi.fn(async () => {
     events.push("archive");
     return archiveRows;
@@ -97,12 +118,15 @@ function createSearchHarness(input: {
     return phoneRows;
   });
   const tx = {
-    $queryRaw: rawLock,
     enterpriseArchive: { findMany: archiveFindMany },
     enterprisePhone: { findMany: phoneFindMany },
   } as unknown as Prisma.TransactionClient;
   const transaction = vi.fn(
-    async (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => {
+    async (
+      callback: (client: Prisma.TransactionClient) => Promise<unknown>,
+      options?: unknown,
+    ) => {
+      transactionOptions.push(options);
       events.push("tx:start");
       try {
         const result = await callback(tx);
@@ -114,7 +138,10 @@ function createSearchHarness(input: {
       }
     },
   );
-  const search = vi.fn(async () => results);
+  const search = vi.fn(async () => {
+    events.push("search");
+    return results;
+  });
   const decryptUscc = vi.fn(
     (ciphertext: string) =>
       ciphertext === "cipher-e1"
@@ -148,9 +175,9 @@ function createSearchHarness(input: {
     deps,
     events,
     phoneFindMany,
-    rawLock,
     search,
     transaction,
+    transactionOptions,
     tx,
   };
 }
@@ -190,7 +217,7 @@ describe("企业搜索服务", () => {
       total: 0,
       page: 1,
       pageSize: 30,
-      truncated: false,
+      atLimit: false,
     });
     expect(harness.search).not.toHaveBeenCalled();
     expect(harness.transaction).not.toHaveBeenCalled();
@@ -263,7 +290,7 @@ describe("企业搜索服务", () => {
     expect(harness.search).not.toHaveBeenCalled();
   });
 
-  it("底层返回达到 30 条时标记 truncated，total 始终是本次可见返回数", async () => {
+  it("底层返回达到 30 条时标记 atLimit，total 始终是本次快照可见数", async () => {
     const results = Array.from({ length: 30 }, (_, index) =>
       searchResult(`e${index + 1}`, 1000 - index),
     );
@@ -278,7 +305,7 @@ describe("企业搜索服务", () => {
       total: 30,
       page: 1,
       pageSize: 30,
-      truncated: true,
+      atLimit: true,
     });
     expect(response.items).toHaveLength(30);
   });
@@ -290,14 +317,8 @@ describe("企业搜索服务", () => {
         searchResult("e1", 1000),
       ],
       archiveRows: [
-        {
-          id: "e1",
-          unifiedSocialCreditCodeEncrypted: "cipher-e1",
-        },
-        {
-          id: "e2",
-          unifiedSocialCreditCodeEncrypted: "cipher-e2",
-        },
+        archiveRow(searchResult("e1", 1000)),
+        archiveRow(searchResult("e2", 900)),
       ],
       phoneRows: [{ enterpriseId: "e1", last4: "0000" }],
     });
@@ -310,13 +331,13 @@ describe("企业搜索服务", () => {
     expect(harness.archiveFindMany).toHaveBeenCalledOnce();
     expect(harness.phoneFindMany).toHaveBeenCalledOnce();
     expect(harness.events).toEqual([
+      "search",
       "tx:start",
-      "lock",
       "archive",
       "phone",
       "tx:commit",
     ]);
-    expect(response.truncated).toBe(false);
+    expect(response.atLimit).toBe(false);
     expect(response.items.map((item) => item.id)).toEqual(["e2", "e1"]);
     expect(response.items[1].maskedPrimaryPhone).toBe("***0000");
     const serialized = JSON.stringify(response);
@@ -335,10 +356,7 @@ describe("企业搜索服务", () => {
         searchResult("e1", 1000),
       ],
       archiveRows: [
-        {
-          id: "e1",
-          unifiedSocialCreditCodeEncrypted: "cipher-e1",
-        },
+        archiveRow(searchResult("e1", 1000)),
       ],
     });
 
@@ -351,20 +369,26 @@ describe("企业搜索服务", () => {
     expect(response.total).toBe(1);
     expect(harness.archiveFindMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: { in: ["e1"] }, deletedAt: null },
+        where: { id: { in: ["e2", "e1"] }, deletedAt: null },
       }),
     );
   });
 
-  it("投影前在同一事务中参数化锁定可见 result IDs", () => {
-    const rendered = renderSql(
-      enterpriseSearchResultLockQuery(["e2", "e1"]),
-    );
+  it("Task9 搜索先执行，随后使用 RepeatableRead 5s 快照且无行锁", async () => {
+    const harness = createSearchHarness();
 
-    expect(rendered.values).toEqual(["e2", "e1"]);
-    expect(rendered.text).not.toContain("e2");
-    expect(rendered.text).toContain('WHERE "id" IN (?,?) AND "deletedAt" IS NULL');
-    expect(rendered.text).toContain('ORDER BY "id" FOR SHARE');
+    await searchEnterprises({ query: "测试企业" }, harness.deps);
+
+    expect(harness.events.indexOf("search")).toBeLessThan(
+      harness.events.indexOf("tx:start"),
+    );
+    expect(harness.events).not.toContain("lock");
+    expect(harness.transactionOptions).toEqual([
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        timeout: ENTERPRISE_SEARCH_SNAPSHOT_TIMEOUT_MS,
+      },
+    ]);
   });
 
   it.each([
@@ -388,8 +412,8 @@ describe("企业搜索服务", () => {
     );
     expect(auditPayload).not.toContain(query);
     expect(harness.events).toEqual([
+      "search",
       "tx:start",
-      "lock",
       "archive",
       "phone",
       "audit",
@@ -419,8 +443,8 @@ describe("企业搜索服务", () => {
     expect((failure as Error).message).not.toContain(query);
     expect((failure as Error).message).not.toContain("raw sql");
     expect(harness.events).toEqual([
+      "search",
       "tx:start",
-      "lock",
       "archive",
       "phone",
       "audit",

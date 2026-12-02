@@ -18,6 +18,7 @@ import {
   searchEnterprises,
   type EnterpriseSearchActionDatabase,
 } from "@/server/enterprise/actions";
+import type { EnterpriseSearchResult } from "@/server/enterprise/search";
 import {
   getEnterpriseArchive,
   type EnterpriseDetailDatabase,
@@ -90,9 +91,12 @@ async function auditWith(
   });
 }
 
-async function createFixture(options: { deletedAt?: Date | null } = {}) {
+async function createFixture(options: {
+  deletedAt?: Date | null;
+  uscc?: string;
+} = {}) {
   const suffix = randomUUID();
-  const uscc = sealEnterpriseUscc(FULL_USCC);
+  const uscc = sealEnterpriseUscc(options.uscc ?? FULL_USCC);
   const phone = sealEnterpriseContact("PHONE", PII_PHONE);
   const email = sealEnterpriseContact(
     "EMAIL",
@@ -100,7 +104,7 @@ async function createFixture(options: { deletedAt?: Date | null } = {}) {
   );
   const identifier = sealEnterpriseIdentifier(
     "TAXPAYER_ID",
-    "91350100MA00000001",
+    `ID${suffix.replace(/-/g, "").slice(0, 12).toUpperCase()}`,
   );
   const enterprise = await prisma.enterpriseArchive.create({
     data: {
@@ -181,6 +185,26 @@ async function createFixture(options: { deletedAt?: Date | null } = {}) {
     enterpriseId: enterprise.id,
     encryptedUscc: uscc.encryptedValue,
     encryptedPhone: phone.encryptedValue,
+  };
+}
+
+function searchResult(
+  id: string,
+  name: string,
+  rank: number,
+): EnterpriseSearchResult {
+  return {
+    id,
+    name,
+    unifiedSocialCreditCodeLast4: FULL_USCC.slice(-4),
+    legalRepresentative: "测试法人",
+    registrationStatus: "存续",
+    province: "广东省",
+    city: "深圳市",
+    district: "南山区",
+    industry: "软件和信息技术服务业",
+    updatedAt: new Date("2026-12-03T00:00:00.000Z"),
+    rank,
   };
 }
 
@@ -369,9 +393,9 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).toBe(0);
     });
 
-    it("搜索投影持有企业锁时并发软删除等待事务提交", async () => {
+    it("搜索快照期间并发软删除不阻塞，当前快照返回且下一请求排除", async () => {
       const fixture = await createFixture();
-      const locked = deferred();
+      const snapshotReady = deferred();
       const release = deferred();
       const searchPromise = searchEnterprises(
         { query: FULL_USCC },
@@ -379,29 +403,88 @@ describe.skipIf(postgresConfig.mode !== "run")(
           requireEnterpriseSession: async () => actorSession(),
           db: prisma as unknown as EnterpriseSearchActionDatabase,
           auditTx: async (tx, params) => {
-            locked.resolve();
+            snapshotReady.resolve();
             await release.promise;
             await auditWith(tx, params);
           },
         },
       );
-      await waitFor(locked.promise, "搜索投影持锁");
+      await waitFor(snapshotReady.promise, "搜索快照就绪");
 
-      let settled = false;
-      const softDelete = prisma.enterpriseArchive
-        .update({
-          where: { id: fixture.enterpriseId },
-          data: { deletedAt: new Date("2026-12-03T02:00:00.000Z") },
-        })
-        .then(() => {
-          settled = true;
-        });
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(settled).toBe(false);
+      await prisma.enterpriseArchive.update({
+        where: { id: fixture.enterpriseId },
+        data: { deletedAt: new Date("2026-12-03T02:00:00.000Z") },
+      });
 
       release.resolve();
-      await expect(searchPromise).resolves.toMatchObject({ total: 1 });
-      await softDelete;
+      await expect(searchPromise).resolves.toMatchObject({
+        total: 1,
+        atLimit: false,
+        items: [{ id: fixture.enterpriseId }],
+      });
+      await expect(
+        searchEnterprises(
+          { query: FULL_USCC },
+          {
+            requireEnterpriseSession: async () => actorSession(),
+            db: prisma as unknown as EnterpriseSearchActionDatabase,
+            auditTx: auditWith,
+          },
+        ),
+      ).resolves.toMatchObject({
+        total: 0,
+        items: [],
+        atLimit: false,
+      });
+    }, 20_000);
+
+    it("B→A 企业锁事务与 A/B 搜索结果快照并发无 40P01", async () => {
+      const first = await createFixture();
+      const second = await createFixture({
+        uscc: "91440300MA5T000002",
+      });
+      const lockedSecond = deferred();
+      const releaseImport = deferred();
+      const importLockPromise = prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw(Prisma.sql`
+            SELECT "id"
+            FROM "EnterpriseArchive"
+            WHERE "id" = ${second.enterpriseId}
+            FOR UPDATE
+          `);
+          lockedSecond.resolve();
+          await releaseImport.promise;
+          await tx.$queryRaw(Prisma.sql`
+            SELECT "id"
+            FROM "EnterpriseArchive"
+            WHERE "id" = ${first.enterpriseId}
+            FOR UPDATE
+          `);
+        },
+        { timeout: 20_000 },
+      );
+      await waitFor(lockedSecond.promise, "模拟导入锁住第二企业");
+
+      const searchPromise = searchEnterprises(
+        { query: "并发搜索" },
+        {
+          requireEnterpriseSession: async () => actorSession(),
+          db: prisma as unknown as EnterpriseSearchActionDatabase,
+          searchEnterpriseArchives: async () => [
+            searchResult(first.enterpriseId, "企业查询接口集成测试有限公司", 800),
+            searchResult(second.enterpriseId, "企业查询接口集成测试有限公司", 700),
+          ],
+          auditTx: auditWith,
+        },
+      );
+
+      await expect(searchPromise).resolves.toMatchObject({
+        total: 2,
+        atLimit: false,
+      });
+      releaseImport.resolve();
+      await expect(importLockPromise).resolves.toBeUndefined();
     }, 20_000);
 
     it("详情持有企业锁时并发软删除等待事务提交", async () => {

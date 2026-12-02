@@ -21,6 +21,7 @@ import {
 } from "@/server/enterprise/access";
 
 export const ENTERPRISE_SEARCH_PAGE_SIZE = 30;
+export const ENTERPRISE_SEARCH_SNAPSHOT_TIMEOUT_MS = 5_000;
 const ENTERPRISE_SEARCH_FAILED = "企业档案检索失败";
 const ENTERPRISE_IMPORT_BATCH_FAILED = "企业导入批次读取失败";
 const ENTERPRISE_SEARCH_INPUT_INVALID = "企业档案查询条件无效";
@@ -75,13 +76,17 @@ const enterpriseSearchResponseSchema = z
     total: z.number().int().nonnegative(),
     page: z.literal(1),
     pageSize: z.literal(ENTERPRISE_SEARCH_PAGE_SIZE),
-    truncated: z.boolean(),
+    atLimit: z.boolean(),
   })
   .strict();
 
 export type EnterpriseSearchActionDatabase = {
   $transaction: <T>(
     callback: (tx: Prisma.TransactionClient) => Promise<T>,
+    options?: {
+      isolationLevel?: Prisma.TransactionIsolationLevel;
+      timeout?: number;
+    },
   ) => Promise<T>;
 };
 
@@ -121,19 +126,6 @@ function maskedValue(last4: string): string {
   return `***${last4}`;
 }
 
-export function enterpriseSearchResultLockQuery(
-  ids: readonly string[],
-): Prisma.Sql {
-  return Prisma.sql`
-    SELECT "id"
-    FROM "EnterpriseArchive"
-    WHERE "id" IN (${Prisma.join(ids)})
-      AND "deletedAt" IS NULL
-    ORDER BY "id"
-    FOR SHARE
-  `;
-}
-
 export async function searchEnterprises(
   input: SearchEnterprisesInput,
   deps: EnterpriseSearchActionDeps = {},
@@ -152,7 +144,7 @@ export async function searchEnterprises(
       total: 0,
       page: parsed.page,
       pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
-      truncated: false,
+      atLimit: false,
     });
   }
 
@@ -179,7 +171,7 @@ export async function searchEnterprises(
       { filters: mappedFilters(parsed.filters) },
       db,
     );
-    const truncated = results.length >= ENTERPRISE_SEARCH_PAGE_SIZE;
+    const atLimit = results.length >= ENTERPRISE_SEARCH_PAGE_SIZE;
     const resultIds = [...new Set(results.map((result) => result.id))];
     if (resultIds.length === 0) {
       return enterpriseSearchResponseSchema.parse({
@@ -187,65 +179,76 @@ export async function searchEnterprises(
         total: 0,
         page: parsed.page,
         pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
-        truncated,
+        atLimit,
       });
     }
 
+    const rankById = new Map(
+      results.map((result) => [result.id, result.rank]),
+    );
     return await db.$transaction(async (tx) => {
-      const lockRows = await tx.$queryRaw<Array<{ id: string }>>(
-        enterpriseSearchResultLockQuery(resultIds),
+      const archiveRows = await tx.enterpriseArchive.findMany({
+        where: { id: { in: resultIds }, deletedAt: null },
+        select: {
+          id: true,
+          name: true,
+          unifiedSocialCreditCodeEncrypted: true,
+          legalRepresentative: true,
+          registrationStatus: true,
+          province: true,
+          city: true,
+          district: true,
+          industry: true,
+          updatedAt: true,
+          deletedAt: true,
+        },
+      });
+      const visibleArchives = archiveRows.filter(
+        (row) => row.deletedAt === null,
       );
-      const visibleIds = new Set(lockRows.map((row) => row.id));
-      const visibleResults = results.filter((result) =>
-        visibleIds.has(result.id),
-      );
-      if (visibleResults.length === 0) {
+      if (visibleArchives.length === 0) {
         return enterpriseSearchResponseSchema.parse({
           items: [],
           total: 0,
           page: parsed.page,
           pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
-          truncated,
+          atLimit,
         });
       }
-
-      const visibleIdList = visibleResults.map((result) => result.id);
-      const archiveRows = await tx.enterpriseArchive.findMany({
-        where: { id: { in: visibleIdList }, deletedAt: null },
-        select: {
-          id: true,
-          unifiedSocialCreditCodeEncrypted: true,
-        },
-      });
+      const visibleIds = new Set(visibleArchives.map((row) => row.id));
+      const visibleIdList = results
+        .map((result) => result.id)
+        .filter((id) => visibleIds.has(id));
       const phoneRows = await tx.enterprisePhone.findMany({
         where: { enterpriseId: { in: visibleIdList }, kind: "PRIMARY" },
         select: { enterpriseId: true, last4: true },
       });
       const archivesById = new Map(
-        archiveRows.map((row) => [row.id, row]),
+        visibleArchives.map((row) => [row.id, row]),
       );
       const primaryPhoneByEnterprise = new Map(
         phoneRows.map((row) => [row.enterpriseId, row.last4]),
       );
-      const items = results.flatMap((result): EnterpriseSearchItem[] => {
-        const archive = archivesById.get(result.id);
-        if (!archive || !visibleIds.has(result.id)) return [];
-        const last4 = primaryPhoneByEnterprise.get(result.id);
+      const items = visibleIdList.flatMap((id): EnterpriseSearchItem[] => {
+        const archive = archivesById.get(id);
+        const rank = rankById.get(id);
+        if (!archive || rank === undefined) return [];
+        const last4 = primaryPhoneByEnterprise.get(id);
         return [{
-          id: result.id,
-          name: result.name,
+          id,
+          name: archive.name,
           unifiedSocialCreditCode: decryptUscc(
             archive.unifiedSocialCreditCodeEncrypted,
           ),
-          legalRepresentative: result.legalRepresentative,
-          registrationStatus: result.registrationStatus,
-          province: result.province,
-          city: result.city,
-          district: result.district,
-          industry: result.industry,
+          legalRepresentative: archive.legalRepresentative,
+          registrationStatus: archive.registrationStatus,
+          province: archive.province,
+          city: archive.city,
+          district: archive.district,
+          industry: archive.industry,
           maskedPrimaryPhone: last4 ? maskedValue(last4) : null,
-          rank: result.rank,
-          updatedAt: result.updatedAt,
+          rank,
+          updatedAt: archive.updatedAt,
         }];
       });
       const response = enterpriseSearchResponseSchema.parse({
@@ -253,7 +256,7 @@ export async function searchEnterprises(
         total: items.length,
         page: parsed.page,
         pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
-        truncated,
+        atLimit,
       });
 
       const classification = classifyEnterpriseQuery(parsed.query);
@@ -275,6 +278,9 @@ export async function searchEnterprises(
         }
       }
       return response;
+    }, {
+      isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+      timeout: ENTERPRISE_SEARCH_SNAPSHOT_TIMEOUT_MS,
     });
   } catch (error) {
     if (

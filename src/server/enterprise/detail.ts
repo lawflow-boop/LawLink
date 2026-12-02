@@ -14,6 +14,7 @@ import {
 const ENTERPRISE_NOT_FOUND = "企业档案不存在";
 const ENTERPRISE_DETAIL_FAILED = "企业档案读取失败";
 const ENTERPRISE_DETAIL_INPUT_INVALID = "企业档案编号无效";
+export const ENTERPRISE_DETAIL_TRANSACTION_TIMEOUT_MS = 5_000;
 
 const enterpriseIdSchema = z
   .string()
@@ -150,6 +151,7 @@ export type EnterpriseDetailRow = {
 export type EnterpriseDetailDatabase = {
   $transaction: <T>(
     callback: (tx: Prisma.TransactionClient) => Promise<T>,
+    options?: { timeout?: number },
   ) => Promise<T>;
 };
 
@@ -342,6 +344,8 @@ export async function getEnterpriseArchive(
         detail: {},
       });
       return detail;
+    }, {
+      timeout: ENTERPRISE_DETAIL_TRANSACTION_TIMEOUT_MS,
     });
   } catch (error) {
     if (

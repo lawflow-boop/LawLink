@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
 import {
+  ENTERPRISE_DETAIL_TRANSACTION_TIMEOUT_MS,
   enterpriseDetailLockQuery,
   getEnterpriseArchive,
   type EnterpriseDetailRow,
@@ -115,6 +116,7 @@ function createDetailHarness(input: {
   auditFailure?: boolean;
 } = {}) {
   const events: string[] = [];
+  const transactionOptions: unknown[] = [];
   const rawLock = vi.fn(async () => {
     events.push("lock");
     return input.locked === false
@@ -133,7 +135,11 @@ function createDetailHarness(input: {
     enterpriseArchive: { findFirst },
   } as unknown as Prisma.TransactionClient;
   const transaction = vi.fn(
-    async (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => {
+    async (
+      callback: (client: Prisma.TransactionClient) => Promise<unknown>,
+      options?: unknown,
+    ) => {
+      transactionOptions.push(options);
       events.push("tx:start");
       try {
         const result = await callback(tx);
@@ -167,6 +173,7 @@ function createDetailHarness(input: {
     findFirst,
     rawLock,
     transaction,
+    transactionOptions,
     tx,
   };
 }
@@ -321,6 +328,9 @@ describe("企业档案详情", () => {
       "detail",
       "audit",
       "tx:commit",
+    ]);
+    expect(harness.transactionOptions).toEqual([
+      { timeout: ENTERPRISE_DETAIL_TRANSACTION_TIMEOUT_MS },
     ]);
   });
 
