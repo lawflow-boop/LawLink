@@ -334,9 +334,15 @@ git commit -m "build: add ARM64 LawLink image workflow"
 
 - Create: `src/tests/lib/enterprise-schema.test.ts`
 - Create: `src/tests/integration/enterprise-schema.postgres.test.ts`
+- Create: `src/tests/integration/enterprise-schema-postgres-config.ts`
+- Create: `src/tests/lib/enterprise-schema-postgres-config.test.ts`
+- Create: `src/tests/lib/enterprise-ci-workflow.test.ts`
 - Modify: `prisma/schema.prisma`
 - Create: `prisma/migrations/20261202150000_enterprise_archive/migration.sql`
 - Create: `prisma/migrations/20261202151000_client_enterprise_archive_link/migration.sql`
+- Modify: `.github/workflows/ci.yml`
+- Modify: `docs/plans/2026-12-02-local-nas-enterprise-archive-design.md`
+- Modify: `docs/plans/2026-12-02-local-nas-enterprise-archive.md`
 
 **Step 1: Write failing schema test**
 
@@ -724,11 +730,56 @@ npm run test:run -- src/tests/integration/enterprise-schema.postgres.test.ts
 
 测试须使用事务回滚清理数据，验证 catalog、checksum、约束、trigger 和 `RESTRICT` 行为。约束错误优先断言 SQLSTATE 和 constraint/index 名称，减少对英文错误文本的依赖。
 
+CI 流程必须复现为：
+
+```text
+postgres 维护库健康
+→ 一次性创建 lawlink_ci 与 lawlink_shadow
+→ schema drift 检查
+→ prisma migrate deploy 一次
+→ lint
+→ typecheck
+→ seed
+→ 全量 test
+→ build
+```
+
+`.github/workflows/ci.yml` 使用本地 PostgreSQL service：
+
+- 维护/健康检查库为 `postgres`。
+- `DATABASE_URL=postgresql://lawlink:lawlink@localhost:5432/lawlink_ci?schema=public`
+- `ENTERPRISE_SCHEMA_TEST_DATABASE_URL` 与 `DATABASE_URL` 指向同一个 `localhost/lawlink_ci`。
+- `SHADOW_DATABASE_URL` 指向 `localhost/lawlink_shadow`。
+- `lawlink_ci` 与 `lawlink_shadow` 只在同一个步骤中创建一次。
+- `prisma migrate deploy` 只执行一次，并使用上述 `DATABASE_URL`。
+- 全量 `npm run test:run` 在迁移后执行，使 PostgreSQL 集成测试在 CI 中实际运行而不是 skip。
+
+CI 环境守卫：
+
+- 严格识别 `CI=true` 或 `CI=1`；`CI=false`、`CI=0` 和其他值不启用 CI 严格模式。
+- PostgreSQL 集成测试只读取 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL`，不读取或回退到通用 `DATABASE_URL`。
+- CI 缺少 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL` 时必须失败；本地未设置时才可以 skip。
+- 测试库名必须含 `test`、`ci` 或 `integration`，并拒绝 production/live/shared 明显标记。
+- 建库、迁移和测试步骤不得设置 `continue-on-error: true`。
+
+**P3 后续建议：** CI workflow 测试可继续收紧为断言 `CREATE DATABASE lawlink_shadow` 早于 schema drift、建库与迁移步骤没有条件 `if`，防止未来重排或用条件步骤绕过新库验证。
+
 **Step 5: Commit**
 
 ```powershell
-git add prisma/schema.prisma prisma/migrations/20261202150000_enterprise_archive prisma/migrations/20261202151000_client_enterprise_archive_link src/tests/lib/enterprise-schema.test.ts src/tests/integration/enterprise-schema.postgres.test.ts docs/plans/2026-12-02-local-nas-enterprise-archive-design.md docs/plans/2026-12-02-local-nas-enterprise-archive.md
-git commit -m "fix: harden enterprise archive schema"
+git add `
+  .github/workflows/ci.yml `
+  prisma/schema.prisma `
+  prisma/migrations/20261202150000_enterprise_archive `
+  prisma/migrations/20261202151000_client_enterprise_archive_link `
+  src/tests/lib/enterprise-schema.test.ts `
+  src/tests/integration/enterprise-schema.postgres.test.ts `
+  src/tests/integration/enterprise-schema-postgres-config.ts `
+  src/tests/lib/enterprise-schema-postgres-config.test.ts `
+  src/tests/lib/enterprise-ci-workflow.test.ts `
+  docs/plans/2026-12-02-local-nas-enterprise-archive-design.md `
+  docs/plans/2026-12-02-local-nas-enterprise-archive.md
+git commit -m "fix: complete enterprise archive schema"
 ```
 
 ## Task 5: Add enterprise data normalization
