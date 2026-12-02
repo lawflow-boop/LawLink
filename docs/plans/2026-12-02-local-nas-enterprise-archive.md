@@ -1014,8 +1014,18 @@ git commit -m "fix: harden enterprise contact storage"
 **Files:**
 
 - Create: `src/server/enterprise/import-schema.ts`
+- Create: `src/server/enterprise/import-xml.ts`
+- Create: `src/server/enterprise/import-workspace.ts`
 - Create: `src/server/enterprise/parser.ts`
 - Create: `src/tests/server/enterprise-import-parser.test.ts`
+
+**Workspace security contract:**
+
+- 临时文件统一放在配置 temp root 下的 `.lawlink-aiqicha-root/`，目录权限 `0700`；若配置值本身已是该目录则直接使用。
+- 每个导入 workspace 必须创建 `.lawlink-aiqicha-workspace.json` marker，权限 `0600`，包含与目录名一致的随机 `workspaceId`、`pid` 和 `createdAt`。
+- stale janitor 只扫描该私有 root 的 `lawlink-aiqicha-*` 普通目录，并要求 marker 有效、workspace ID 匹配、超过 `staleWorkspaceMs` 且 marker PID 已退出。
+- `staleWorkspaceMs` 默认 24 小时；必须是有限整数且至少 1 小时。
+- janitor 失败只输出白名单 FS code 和通用计数，不输出路径、企业数据、电话或邮箱。
 
 **Step 1: Write a failing parser test**
 

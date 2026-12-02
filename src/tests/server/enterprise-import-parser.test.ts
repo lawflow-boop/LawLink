@@ -1,12 +1,13 @@
 // @vitest-environment node
 import {
   chmod,
+  mkdir,
   mkdtemp,
+  readFile,
   readdir,
   rm,
   symlink,
   stat,
-  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -90,6 +91,9 @@ const COLUMN = {
 
 const FAKE_USCC = "91310101MA1FL00001";
 const SECOND_FAKE_USCC = "91310101MA1FL00002";
+const PRIVATE_WORKSPACE_ROOT = ".lawlink-aiqicha-root";
+const WORKSPACE_MARKER = ".lawlink-aiqicha-workspace.json";
+const MIN_STALE_WORKSPACE_MS = 60 * 60 * 1000;
 const tempDirectories: string[] = [];
 
 interface RawZipEntry {
@@ -231,6 +235,40 @@ function validRow(overrides: Partial<Record<number, unknown>> = {}): unknown[] {
     [COLUMN.uscc]: FAKE_USCC,
     ...overrides,
   });
+}
+
+function workspaceMarker(
+  workspaceId: string,
+  pid: number,
+  createdAt: Date,
+): string {
+  return JSON.stringify({
+    workspaceId,
+    pid,
+    createdAt: createdAt.toISOString(),
+  });
+}
+
+async function preparePrivateWorkspaceRoot(root: string): Promise<string> {
+  const privateRoot = path.join(root, PRIVATE_WORKSPACE_ROOT);
+  await mkdir(privateRoot, { recursive: true, mode: 0o700 });
+  return privateRoot;
+}
+
+async function createMarkedWorkspace(
+  root: string,
+  name: string,
+  marker: string,
+): Promise<string> {
+  const privateRoot = await preparePrivateWorkspaceRoot(root);
+  const workspacePath = path.join(privateRoot, name);
+  await mkdir(workspacePath, { mode: 0o700 });
+  await writeFile(
+    path.join(workspacePath, WORKSPACE_MARKER),
+    marker,
+    { encoding: "utf8", mode: 0o600 },
+  );
+  return workspacePath;
 }
 
 afterEach(async () => {
@@ -923,7 +961,12 @@ describe("parseAiqichaWorkbook", () => {
         tempDirectory: workspaceRoot,
       }),
     ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
-    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
+    await expect(readdir(workspaceRoot)).resolves.toEqual([
+      PRIVATE_WORKSPACE_ROOT,
+    ]);
+    await expect(
+      readdir(path.join(workspaceRoot, PRIVATE_WORKSPACE_ROOT)),
+    ).resolves.toEqual([]);
   });
 
   it("高压缩载荷即使中央目录尺寸真实也在实际输出超限时拒绝", async () => {
@@ -1257,7 +1300,14 @@ describe("parseAiqichaWorkbook", () => {
       });
       expect(rootEntries).toHaveLength(1);
       expect(rootEntries[0].isDirectory()).toBe(true);
-      const workspacePath = path.join(workspaceRoot, rootEntries[0].name);
+      expect(rootEntries[0].name).toBe(PRIVATE_WORKSPACE_ROOT);
+      const privateRoot = path.join(workspaceRoot, rootEntries[0].name);
+      const workspaces = await readdir(privateRoot, {
+        withFileTypes: true,
+      });
+      expect(workspaces).toHaveLength(1);
+      expect(workspaces[0].isDirectory()).toBe(true);
+      const workspacePath = path.join(privateRoot, workspaces[0].name);
       const workspaceEntries = await readdir(workspacePath, {
         recursive: true,
       });
@@ -1266,6 +1316,7 @@ describe("parseAiqichaWorkbook", () => {
           expect.stringContaining("input.xlsx"),
           expect.stringContaining("safe.xlsx"),
           expect.stringContaining("extracted"),
+          expect.stringContaining(WORKSPACE_MARKER),
         ]),
       );
       expect(
@@ -1280,7 +1331,12 @@ describe("parseAiqichaWorkbook", () => {
       await iterator.return(undefined);
     }
 
-    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
+    await expect(readdir(workspaceRoot)).resolves.toEqual([
+      PRIVATE_WORKSPACE_ROOT,
+    ]);
+    await expect(
+      readdir(path.join(workspaceRoot, PRIVATE_WORKSPACE_ROOT)),
+    ).resolves.toEqual([]);
   });
 
   it("失败路径同样清理临时工作目录", async () => {
@@ -1302,7 +1358,12 @@ describe("parseAiqichaWorkbook", () => {
         tempDirectory: workspaceRoot,
       }),
     ).rejects.toMatchObject({ code: "INVALID_HEADER" });
-    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
+    await expect(readdir(workspaceRoot)).resolves.toEqual([
+      PRIVATE_WORKSPACE_ROOT,
+    ]);
+    await expect(
+      readdir(path.join(workspaceRoot, PRIVATE_WORKSPACE_ROOT)),
+    ).resolves.toEqual([]);
   });
 
   it("持续增长的 stream 在 limit+1 时停止并销毁输入", async () => {
@@ -1330,7 +1391,12 @@ describe("parseAiqichaWorkbook", () => {
       }),
     ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
     expect(growingInput.destroyed).toBe(true);
-    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
+    await expect(readdir(workspaceRoot)).resolves.toEqual([
+      PRIVATE_WORKSPACE_ROOT,
+    ]);
+    await expect(
+      readdir(path.join(workspaceRoot, PRIVATE_WORKSPACE_ROOT)),
+    ).resolves.toEqual([]);
   });
 
   it("路径输入使用有界流复制，超限后不继续读取并清理工作目录", async () => {
@@ -1355,14 +1421,25 @@ describe("parseAiqichaWorkbook", () => {
         limits: { maxCompressedBytes: validBuffer.length + 1024 },
       }),
     ).rejects.toMatchObject({ code: "WORKBOOK_LIMIT_EXCEEDED" });
-    await expect(readdir(workspaceRoot)).resolves.toEqual([]);
+    await expect(readdir(workspaceRoot)).resolves.toEqual([
+      PRIVATE_WORKSPACE_ROOT,
+    ]);
+    await expect(
+      readdir(path.join(workspaceRoot, PRIVATE_WORKSPACE_ROOT)),
+    ).resolves.toEqual([]);
   });
 
   it("安全模块不公开裸复制/任意路径清理，并提供 workspace handle", async () => {
     const security = await import("@/server/enterprise/import-security");
+    const workspaceModule = await import(
+      "@/server/enterprise/import-workspace"
+    );
     expect(security).not.toHaveProperty("copyBoundedStreamToTemp");
     expect(security).not.toHaveProperty("cleanupAiqichaWorkbook");
     expect(security).toHaveProperty("openAiqichaWorkbook");
+    expect(workspaceModule).not.toHaveProperty(
+      "runStaleWorkspaceJanitor",
+    );
   });
 
   it("workspace handle 仅清理自身随机目录并保持 close 幂等", async () => {
@@ -1396,15 +1473,100 @@ describe("parseAiqichaWorkbook", () => {
       expect.arrayContaining([
         expect.objectContaining({ name: "keep-synthetic" }),
         expect.objectContaining({
-          name: expect.stringMatching(/^lawlink-aiqicha-/),
+          name: PRIVATE_WORKSPACE_ROOT,
         }),
       ]),
     );
+    await expect(
+      readdir(path.join(root, PRIVATE_WORKSPACE_ROOT)),
+    ).resolves.toHaveLength(1);
     expect(session.safeWorkbookPath).toContain("safe.xlsx");
 
     await session.close();
     await expect(session.close()).resolves.toBeUndefined();
-    await expect(readdir(root)).resolves.toEqual(["keep-synthetic"]);
+    expect(await readdir(root)).toEqual(
+      expect.arrayContaining(["keep-synthetic", PRIVATE_WORKSPACE_ROOT]),
+    );
+    await expect(
+      readdir(path.join(root, PRIVATE_WORKSPACE_ROOT)),
+    ).resolves.toEqual([]);
+  });
+
+  it("使用固定私有应用根目录并创建有效 workspace marker", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-private-root-"),
+    );
+    tempDirectories.push(root);
+    const security = await import("@/server/enterprise/import-security");
+    const session = await security.openAiqichaWorkbook(
+      await workbookBuffer({ rows: [validRow()] }),
+      { tempDirectory: root },
+    );
+
+    await expect(readdir(root)).resolves.toEqual([PRIVATE_WORKSPACE_ROOT]);
+    const privateRoot = path.join(root, PRIVATE_WORKSPACE_ROOT);
+    const workspaces = await readdir(privateRoot);
+    expect(workspaces).toHaveLength(1);
+    expect(workspaces[0]).toMatch(/^lawlink-aiqicha-/);
+    const marker = JSON.parse(
+      await readFile(
+        path.join(privateRoot, workspaces[0], WORKSPACE_MARKER),
+        "utf8",
+      ),
+    ) as {
+      workspaceId: string;
+      pid: number;
+      createdAt: string;
+    };
+    expect(marker).toMatchObject({
+      workspaceId: workspaces[0],
+      pid: process.pid,
+    });
+    expect(Number.isNaN(Date.parse(marker.createdAt))).toBe(false);
+
+    await session.close();
+  });
+
+  it.each([
+    0,
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    MIN_STALE_WORKSPACE_MS - 1,
+    1.5,
+  ])("拒绝非法 staleMs=%s", async (staleMs) => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-stale-invalid-"),
+    );
+    tempDirectories.push(root);
+
+    await expect(
+      parseAiqichaWorkbook(await workbookBuffer({ rows: [validRow()] }), {
+        tempDirectory: root,
+        staleWorkspaceMs: staleMs,
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_WORKSPACE_CONFIGURATION",
+    });
+    await expect(readdir(root)).resolves.toEqual([]);
+  });
+
+  it("接受 staleMs 最小一小时边界", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-stale-min-"),
+    );
+    tempDirectories.push(root);
+
+    const session = await (
+      await import("@/server/enterprise/import-security")
+    ).openAiqichaWorkbook(
+      await workbookBuffer({ rows: [validRow()] }),
+      {
+        tempDirectory: root,
+        staleWorkspaceMs: MIN_STALE_WORKSPACE_MS,
+      },
+    );
+    await session.close();
   });
 
   it("safe ZIP 输出计数流在写入超过 maxBytes 前立即报错", async () => {
@@ -1458,8 +1620,10 @@ describe("parseAiqichaWorkbook", () => {
         await workbookBuffer({ rows: [validRow()] }),
         { tempDirectory: root },
       );
-      const workspace = (await readdir(root))[0];
-      const workspacePath = path.join(root, workspace);
+      const privateRoot = path.join(root, PRIVATE_WORKSPACE_ROOT);
+      expect((await stat(privateRoot)).mode & 0o777).toBe(0o700);
+      const workspace = (await readdir(privateRoot))[0];
+      const workspacePath = path.join(privateRoot, workspace);
       expect((await stat(workspacePath)).mode & 0o777).toBe(0o700);
       expect(
         (await stat(path.join(workspacePath, "input.xlsx"))).mode & 0o777,
@@ -1467,6 +1631,10 @@ describe("parseAiqichaWorkbook", () => {
       expect(
         (await stat(path.join(workspacePath, "safe.xlsx"))).mode & 0o777,
       ).toBe(0o400);
+      expect(
+        (await stat(path.join(workspacePath, WORKSPACE_MARKER))).mode &
+          0o777,
+      ).toBe(0o600);
       await session.close();
     },
   );
@@ -1619,78 +1787,136 @@ describe("parseAiqichaWorkbook", () => {
     },
   );
 
-  it("stale janitor 只删除超过阈值的 lawlink 前缀目录", async () => {
-    const workspaceModule = await import(
-      "@/server/enterprise/import-workspace"
-    );
-    const runStaleWorkspaceJanitor = (
-      workspaceModule as typeof workspaceModule & {
-        runStaleWorkspaceJanitor?: (
-          rootPath: string,
-          options: { staleMs: number; now?: number },
-        ) => Promise<{ deletedCount: number; failureCount: number }>;
-      }
-    ).runStaleWorkspaceJanitor;
-    expect(runStaleWorkspaceJanitor).toBeTypeOf("function");
-    if (!runStaleWorkspaceJanitor) return;
-
-    const root = await mkdtemp(
-      path.join(tmpdir(), "lawlink-aiqicha-janitor-"),
-    );
-    tempDirectories.push(root);
-    const stale = path.join(root, "lawlink-aiqicha-stale");
-    const fresh = path.join(root, "lawlink-aiqicha-fresh");
-    const unrelated = path.join(root, "do-not-delete");
-    const fsPromises = await import("node:fs/promises");
-    await fsPromises.mkdir(stale);
-    await fsPromises.mkdir(fresh);
-    await fsPromises.mkdir(unrelated);
-    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
-    await utimes(stale, old, old);
-
-    const result = await runStaleWorkspaceJanitor(root, {
-      staleMs: 24 * 60 * 60 * 1000,
-    });
-
-    expect(result).toEqual({ deletedCount: 1, failureCount: 0 });
-    await expect(stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(stat(fresh)).resolves.toBeDefined();
-    await expect(stat(unrelated)).resolves.toBeDefined();
-  });
-
-  it("下一次 workspace 创建会自动运行 stale janitor", async () => {
+  it("janitor 只删除 marker 有效、ID 匹配、进程已退出的陈旧 workspace", async () => {
     const root = await mkdtemp(
       path.join(tmpdir(), "lawlink-aiqicha-auto-janitor-"),
     );
     tempDirectories.push(root);
-    const stale = path.join(root, "lawlink-aiqicha-stale-auto");
-    const fsPromises = await import("node:fs/promises");
-    await fsPromises.mkdir(stale);
     const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
-    await utimes(stale, old, old);
+    const fresh = new Date();
+    const staleDead = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-stale-dead",
+      workspaceMarker(
+        "lawlink-aiqicha-stale-dead",
+        2_147_483_647,
+        old,
+      ),
+    );
+    const activeLong = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-active-long",
+      workspaceMarker("lawlink-aiqicha-active-long", process.pid, old),
+    );
+    const freshDead = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-fresh-dead",
+      workspaceMarker(
+        "lawlink-aiqicha-fresh-dead",
+        2_147_483_647,
+        fresh,
+      ),
+    );
+    const noMarker = path.join(
+      await preparePrivateWorkspaceRoot(root),
+      "lawlink-aiqicha-no-marker",
+    );
+    await mkdir(noMarker);
+    const badMarker = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-bad-marker",
+      "{not-json",
+    );
+    const mismatch = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-mismatch",
+      workspaceMarker("different-workspace-id", 2_147_483_647, old),
+    );
+    const unrelated = path.join(
+      await preparePrivateWorkspaceRoot(root),
+      "do-not-delete",
+    );
+    await mkdir(unrelated);
     const security = await import("@/server/enterprise/import-security");
-    const openAiqichaWorkbook = (
-      security as typeof security & {
-        openAiqichaWorkbook?: (
-          input: Buffer,
-          options: {
-            tempDirectory: string;
-            staleWorkspaceMs: number;
-          },
-        ) => Promise<{ close(): Promise<void> }>;
-      }
-    ).openAiqichaWorkbook;
-    if (!openAiqichaWorkbook) return;
 
-    const session = await openAiqichaWorkbook(
+    const session = await security.openAiqichaWorkbook(
       await workbookBuffer({ rows: [validRow()] }),
       {
         tempDirectory: root,
         staleWorkspaceMs: 24 * 60 * 60 * 1000,
       },
     );
-    await expect(stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(staleDead)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(activeLong)).resolves.toBeDefined();
+    await expect(stat(freshDead)).resolves.toBeDefined();
+    await expect(stat(noMarker)).resolves.toBeDefined();
+    await expect(stat(badMarker)).resolves.toBeDefined();
+    await expect(stat(mismatch)).resolves.toBeDefined();
+    await expect(stat(unrelated)).resolves.toBeDefined();
     await session.close();
+  });
+
+  it("janitor 删除失败输出通用 console 日志和安全 fsCode", async () => {
+    const root = await mkdtemp(
+      path.join(tmpdir(), "lawlink-aiqicha-janitor-log-"),
+    );
+    tempDirectories.push(root);
+    const stale = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-stale-log",
+      workspaceMarker(
+        "lawlink-aiqicha-stale-log",
+        2_147_483_647,
+        new Date(Date.now() - 48 * 60 * 60 * 1000),
+      ),
+    );
+    const warnings: string[] = [];
+    const workspaceModule = await import(
+      "@/server/enterprise/import-workspace"
+    );
+    const createAiqichaWorkspace = (
+      workspaceModule as typeof workspaceModule & {
+        createAiqichaWorkspace?: (
+          tempDirectory: string,
+          options: {
+            dependencies?: {
+              chmod?: typeof chmod;
+              isProcessAlive?: (pid: number) => boolean;
+              logger?: { warn(message: string): void };
+              rm?: typeof rm;
+            };
+            staleMs: number;
+          },
+        ) => Promise<{ handle: { close(): Promise<void> } }>;
+      }
+    ).createAiqichaWorkspace;
+    expect(createAiqichaWorkspace).toBeTypeOf("function");
+    if (!createAiqichaWorkspace) return;
+
+    const workspace = await createAiqichaWorkspace(root, {
+      staleMs: 24 * 60 * 60 * 1000,
+      dependencies: {
+        isProcessAlive: () => false,
+        logger: {
+          warn: (message) => warnings.push(message),
+        },
+        rm: async (targetPath, options) => {
+          if (String(targetPath) === stale) {
+            throw Object.assign(new Error(`private path ${stale}`), {
+              code: "EACCES",
+            });
+          }
+          return rm(targetPath, options);
+        },
+      },
+    });
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("failure_count=1");
+    expect(warnings[0]).toContain("fs_codes=EACCES");
+    expect(warnings[0]).not.toContain(stale);
+    await expect(stat(stale)).resolves.toBeDefined();
+    await workspace.handle.close();
   });
 
   it("拒绝 symlink temp root", async () => {
@@ -1718,48 +1944,65 @@ describe("parseAiqichaWorkbook", () => {
 
   it.skipIf(
     process.platform !== "linux" || process.getuid?.() === 0,
-  )("Linux stale janitor 权限失败只返回计数并发安全事件", async () => {
-    const workspaceModule = await import(
-      "@/server/enterprise/import-workspace"
-    );
-    const runStaleWorkspaceJanitor = (
-      workspaceModule as typeof workspaceModule & {
-        runStaleWorkspaceJanitor?: (
-          rootPath: string,
-          options: {
-            staleMs: number;
-            emitEvent?: (event: Record<string, unknown>) => void;
-          },
-        ) => Promise<{ deletedCount: number; failureCount: number }>;
-      }
-    ).runStaleWorkspaceJanitor;
-    if (!runStaleWorkspaceJanitor) return;
+  )("Linux stale janitor 权限失败记录通用日志且不删除", async () => {
     const root = await mkdtemp(
       path.join(tmpdir(), "lawlink-aiqicha-janitor-perm-"),
     );
     tempDirectories.push(root);
-    const stale = path.join(root, "lawlink-aiqicha-stale-perm");
-    await (await import("node:fs/promises")).mkdir(stale);
-    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
-    await utimes(stale, old, old);
-    const events: Array<Record<string, unknown>> = [];
+    const stale = await createMarkedWorkspace(
+      root,
+      "lawlink-aiqicha-stale-perm",
+      workspaceMarker(
+        "lawlink-aiqicha-stale-perm",
+        2_147_483_647,
+        new Date(Date.now() - 48 * 60 * 60 * 1000),
+      ),
+    );
+    const privateRoot = path.join(root, PRIVATE_WORKSPACE_ROOT);
+    const warnings: string[] = [];
+    const workspaceModule = await import(
+      "@/server/enterprise/import-workspace"
+    );
+    const createAiqichaWorkspace = (
+      workspaceModule as typeof workspaceModule & {
+        createAiqichaWorkspace?: (
+          tempDirectory: string,
+          options: {
+            dependencies?: {
+              isProcessAlive?: (pid: number) => boolean;
+              logger?: { warn(message: string): void };
+            };
+            staleMs: number;
+          },
+        ) => Promise<unknown>;
+      }
+    ).createAiqichaWorkspace;
+    if (!createAiqichaWorkspace) return;
 
-    await chmod(root, 0o500);
     try {
-      const result = await runStaleWorkspaceJanitor(root, {
-        staleMs: 24 * 60 * 60 * 1000,
-        emitEvent: (event) => events.push(event),
-      });
-      expect(result).toEqual({ deletedCount: 0, failureCount: 1 });
-      expect(events).toEqual([
-        expect.objectContaining({
-          type: "janitor",
-          failureCount: 1,
+      await expect(
+        createAiqichaWorkspace(root, {
+          staleMs: 24 * 60 * 60 * 1000,
+          dependencies: {
+            chmod: async (targetPath, mode) => {
+              await chmod(targetPath, mode);
+              if (String(targetPath) === privateRoot) {
+                await chmod(privateRoot, 0o500);
+              }
+            },
+            isProcessAlive: () => false,
+            logger: {
+              warn: (message) => warnings.push(message),
+            },
+          },
         }),
-      ]);
+      ).rejects.toBeDefined();
     } finally {
-      await chmod(root, 0o700);
+      await chmod(privateRoot, 0o700);
     }
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("failure_count=1");
+    expect(warnings[0]).not.toContain(stale);
     await expect(stat(stale)).resolves.toBeDefined();
   });
 });

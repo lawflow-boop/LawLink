@@ -19,6 +19,7 @@ import {
 } from "@/server/enterprise/import-schema";
 import {
   WorkspaceCleanupError,
+  WorkspaceConfigurationError,
   type WorkspaceHandle,
   WorkspaceSetupError,
   createAiqichaWorkspace,
@@ -108,6 +109,7 @@ export type AiqichaImportErrorCode =
   | "INVALID_HEADER"
   | "INVALID_BATCH_SIZE"
   | "WORKBOOK_LIMIT_EXCEEDED"
+  | "INVALID_WORKSPACE_CONFIGURATION"
   | "WORKBOOK_CLEANUP_FAILED";
 
 export class AiqichaImportError extends Error {
@@ -192,6 +194,13 @@ function workspaceSetupError(): AiqichaImportError {
   return new AiqichaImportError(
     "INVALID_FILE_TYPE",
     "安全工作目录根路径无效",
+  );
+}
+
+function workspaceConfigurationError(): AiqichaImportError {
+  return new AiqichaImportError(
+    "INVALID_WORKSPACE_CONFIGURATION",
+    "workspace janitor 配置无效",
   );
 }
 
@@ -792,6 +801,9 @@ export async function openAiqichaWorkbook(
       staleMs: options.staleWorkspaceMs,
     });
   } catch (error) {
+    if (error instanceof WorkspaceConfigurationError) {
+      throw workspaceConfigurationError();
+    }
     if (error instanceof WorkspaceCleanupError) {
       throw cleanupFailedError();
     }
