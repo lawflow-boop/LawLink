@@ -209,6 +209,67 @@ describe("企业档案 Prisma 契约", () => {
     );
   });
 
+  it("迁移使用 session 级 lock_timeout，不依赖隐式事务", async () => {
+    const { core, client } = await migrations();
+    for (const migration of [core, client]) {
+      expect(migration).toContain("SET lock_timeout = '5s';");
+      expect(migration).not.toContain("SET LOCAL lock_timeout");
+      expect(migration).not.toMatch(/^\s*BEGIN;/m);
+      expect(migration).not.toMatch(/^\s*COMMIT;/m);
+    }
+    expect(core).toContain("不得假定整文件原子回滚");
+  });
+
+  it("pg_trgm 扩展位于核心迁移所有对象之前", async () => {
+    const { core } = await migrations();
+    const extensionIndex = core.indexOf(
+      "CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+    );
+    const firstObjectIndex = Math.min(
+      ...["CREATE TYPE", "CREATE TABLE", "CREATE FUNCTION", "CREATE TRIGGER"]
+        .map((marker) => core.indexOf(marker))
+        .filter((index) => index >= 0),
+    );
+    expect(extensionIndex).toBeGreaterThanOrEqual(0);
+    expect(extensionIndex).toBeLessThan(firstObjectIndex);
+  });
+
+  it("blindIndex 和 last4 有数据库格式 CHECK", async () => {
+    const { core } = await migrations();
+    const blindChecks = [
+      ["EnterpriseArchive", "unifiedSocialCreditCodeBlind"],
+      ["EnterpriseIdentifier", "blindIndex"],
+      ["EnterprisePhone", "blindIndex"],
+      ["EnterpriseEmail", "blindIndex"],
+    ] as const;
+    const last4Checks = [
+      ["EnterpriseArchive", "unifiedSocialCreditCodeLast4"],
+      ["EnterpriseIdentifier", "last4"],
+      ["EnterprisePhone", "last4"],
+      ["EnterpriseEmail", "last4"],
+    ] as const;
+
+    for (const [table, column] of blindChecks) {
+      expect(core).toContain(
+        `CONSTRAINT "${table}_${column}_format" CHECK ("${column}" ~ '^[0-9a-f]{64}$')`,
+      );
+    }
+    for (const [table, column] of last4Checks) {
+      expect(core).toContain(
+        `CONSTRAINT "${table}_${column}_format" CHECK ("${column}" ~ '^[A-Za-z0-9]{4}$')`,
+      );
+    }
+  });
+
+  it("迁移明确未确认已应用时禁止原地改 checksum", async () => {
+    const { core, client } = await migrations();
+    for (const migration of [core, client]) {
+      expect(migration).toContain("_prisma_migrations");
+      expect(migration).toContain("不得在已应用后原地修改");
+      expect(migration).toContain("新增后续迁移");
+    }
+  });
+
   it("企业主档禁止硬删，子表外键同步使用 RESTRICT", async () => {
     const { sql } = await migrations();
     expect(sql).toContain(
@@ -245,7 +306,8 @@ describe("企业档案 Prisma 契约", () => {
     expect(client).toContain(
       'CREATE INDEX "Client_enterpriseArchiveId_idx"',
     );
-    expect(client).toContain("SET LOCAL lock_timeout = '5s';");
+    expect(client).toContain("SET lock_timeout = '5s';");
+    expect(client).not.toContain("SET LOCAL lock_timeout");
     expect(client).toContain(
       "-- 部署要求：先完成一致性备份，并在维护窗口执行。",
     );

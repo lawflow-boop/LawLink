@@ -1,6 +1,12 @@
--- 企业档案核心对象均为新表，可在同一事务中创建。
--- 执行前仍应先完成一致性备份，并在维护窗口执行。
-SET LOCAL lock_timeout = '5s';
+-- Task 4 pre-application migration。
+-- 当前实现环境未连接共享/正式数据库，无法远程确认；本分支迁移按尚未应用处理。
+-- 发布前查询 "_prisma_migrations"：若同名迁移已应用，不得在已应用后原地修改 checksum，必须新增后续迁移。
+-- 不显式 BEGIN/COMMIT；不得假定整文件原子回滚，失败后按实际 catalog 状态检查并人工恢复。
+-- lock_timeout 为 session 级设置；迁移会话结束自然失效。
+SET lock_timeout = '5s';
+
+-- 优先安装可信扩展；后续 DDL 失败时尽量降低重跑风险。
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- CreateEnum
 CREATE TYPE "EnterpriseSourceType" AS ENUM ('AIQICHA_ENTERPRISE_EXPORT', 'MANUAL', 'YUANDIAN_ENRICHMENT');
@@ -220,12 +226,26 @@ CREATE INDEX "EnterpriseImportBatch_status_createdAt_idx" ON "EnterpriseImportBa
 ALTER TABLE "EnterpriseArchive"
 ADD CONSTRAINT "EnterpriseArchive_registeredCapitalAmount_nonnegative" CHECK ("registeredCapitalAmount" >= 0),
 ADD CONSTRAINT "EnterpriseArchive_paidCapitalAmount_nonnegative" CHECK ("paidCapitalAmount" >= 0),
-ADD CONSTRAINT "EnterpriseArchive_insuredCount_nonnegative" CHECK ("insuredCount" >= 0);
+ADD CONSTRAINT "EnterpriseArchive_insuredCount_nonnegative" CHECK ("insuredCount" >= 0),
+ADD CONSTRAINT "EnterpriseArchive_unifiedSocialCreditCodeBlind_format" CHECK ("unifiedSocialCreditCodeBlind" ~ '^[0-9a-f]{64}$'),
+ADD CONSTRAINT "EnterpriseArchive_unifiedSocialCreditCodeLast4_format" CHECK ("unifiedSocialCreditCodeLast4" ~ '^[A-Za-z0-9]{4}$');
 
 -- AddCheckConstraint
 ALTER TABLE "EnterpriseIdentifier"
 ADD CONSTRAINT "EnterpriseIdentifier_other_label_required"
-CHECK ("type" <> 'OTHER' OR ("label" IS NOT NULL AND btrim("label") <> ''));
+CHECK ("type" <> 'OTHER' OR ("label" IS NOT NULL AND btrim("label") <> '')),
+ADD CONSTRAINT "EnterpriseIdentifier_blindIndex_format" CHECK ("blindIndex" ~ '^[0-9a-f]{64}$'),
+ADD CONSTRAINT "EnterpriseIdentifier_last4_format" CHECK ("last4" ~ '^[A-Za-z0-9]{4}$');
+
+-- AddCheckConstraint
+ALTER TABLE "EnterprisePhone"
+ADD CONSTRAINT "EnterprisePhone_blindIndex_format" CHECK ("blindIndex" ~ '^[0-9a-f]{64}$'),
+ADD CONSTRAINT "EnterprisePhone_last4_format" CHECK ("last4" ~ '^[A-Za-z0-9]{4}$');
+
+-- AddCheckConstraint
+ALTER TABLE "EnterpriseEmail"
+ADD CONSTRAINT "EnterpriseEmail_blindIndex_format" CHECK ("blindIndex" ~ '^[0-9a-f]{64}$'),
+ADD CONSTRAINT "EnterpriseEmail_last4_format" CHECK ("last4" ~ '^[A-Za-z0-9]{4}$');
 
 -- AddForeignKey
 ALTER TABLE "EnterpriseArchive" ADD CONSTRAINT "EnterpriseArchive_sourceBatchId_fkey" FOREIGN KEY ("sourceBatchId") REFERENCES "EnterpriseImportBatch"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -253,10 +273,10 @@ ALTER TABLE "EnterpriseImportBatch" ADD CONSTRAINT "EnterpriseImportBatch_import
 
 -- Document domain-separated blind indexes
 COMMENT ON COLUMN "EnterpriseArchive"."unifiedSocialCreditCodeBlind"
-IS 'HMAC-SHA256 domain=ENTERPRISE_USCC; input=normalized USCC';
+IS 'HMAC-SHA256 domain=ENTERPRISE_USCC; output=lowercase 64-char hex; input=normalized USCC';
 
 COMMENT ON COLUMN "EnterpriseIdentifier"."blindIndex"
-IS 'HMAC-SHA256 domain=ENTERPRISE_IDENTIFIER:<type>[:<label>]; input=normalized identifier';
+IS 'HMAC-SHA256 domain=ENTERPRISE_IDENTIFIER:<type>[:<label>]; output=lowercase 64-char hex; input=normalized identifier';
 
 -- EnterpriseArchive 只允许软删除
 CREATE OR REPLACE FUNCTION lawlink_prevent_enterprise_archive_delete()
@@ -272,9 +292,6 @@ CREATE TRIGGER "EnterpriseArchive_no_delete"
 BEFORE DELETE ON "EnterpriseArchive"
 FOR EACH ROW
 EXECUTE FUNCTION lawlink_prevent_enterprise_archive_delete();
-
--- Enable trusted trigram search extension
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- CreateIndex
 CREATE INDEX "EnterpriseArchive_normalizedName_trgm"

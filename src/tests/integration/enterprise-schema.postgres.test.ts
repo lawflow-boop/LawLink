@@ -1,0 +1,586 @@
+// @vitest-environment node
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { Prisma, PrismaClient } from "@prisma/client";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+// 默认不读取 DATABASE_URL，避免本地误连正式库。CI 可使用专用测试库；
+// 手工执行时优先设置 ENTERPRISE_SCHEMA_TEST_DATABASE_URL。
+const testDatabaseUrl =
+  process.env.ENTERPRISE_SCHEMA_TEST_DATABASE_URL ??
+  (process.env.CI ? process.env.DATABASE_URL : undefined);
+
+const migrationNames = [
+  "20261202150000_enterprise_archive",
+  "20261202151000_client_enterprise_archive_link",
+] as const;
+
+let prisma: PrismaClient;
+
+beforeAll(() => {
+  if (!testDatabaseUrl) {
+    return;
+  }
+  prisma = new PrismaClient({
+    datasources: {
+      db: { url: testDatabaseUrl },
+    },
+  });
+});
+
+afterAll(async () => {
+  await prisma?.$disconnect();
+});
+
+type Transaction = Prisma.TransactionClient;
+
+const hashMigration = (sql: string, lineEnding: "raw" | "lf" | "crlf") => {
+  const normalized =
+    lineEnding === "raw"
+      ? sql
+      : lineEnding === "lf"
+        ? sql.replace(/\r\n/g, "\n")
+        : sql.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n");
+  return createHash("sha256").update(normalized, "utf8").digest("hex");
+};
+
+let savepointCounter = 0;
+
+const expectSqlError = async (
+  tx: Transaction,
+  operation: () => Promise<unknown>,
+  message: RegExp,
+) => {
+  const savepoint = `enterprise_schema_expected_error_${++savepointCounter}`;
+  await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
+  try {
+    await expect(operation()).rejects.toThrow(message);
+  } finally {
+    await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+    await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
+  }
+};
+
+const withRollback = async (run: (tx: Transaction) => Promise<void>) => {
+  const rollbackMarker = "ENTERPRISE_SCHEMA_INTEGRATION_ROLLBACK";
+  try {
+    await prisma.$transaction(
+      async (tx) => {
+        await run(tx);
+        throw new Error(rollbackMarker);
+      },
+      { timeout: 30_000 },
+    );
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !error.message.includes(rollbackMarker)
+    ) {
+      throw error;
+    }
+  }
+};
+
+const blind = (character: string) => character.repeat(64);
+
+describe.skipIf(!testDatabaseUrl)(
+  "企业档案 PostgreSQL 集成契约",
+  () => {
+    it("已应用迁移 checksum 与仓库文件一致", async () => {
+      const rows = await prisma.$queryRaw<
+        Array<{
+          migration_name: string;
+          checksum: string;
+          finished_at: Date | null;
+        }>
+      >`
+        SELECT "migration_name", "checksum", "finished_at"
+        FROM "_prisma_migrations"
+      `;
+
+      for (const migrationName of migrationNames) {
+        const row = rows.find(
+          (item) => item.migration_name === migrationName,
+        );
+        expect(row, `测试库未应用迁移 ${migrationName}`).toBeDefined();
+        expect(row?.finished_at).not.toBeNull();
+
+        const sql = await fs.readFile(
+          path.join(
+            process.cwd(),
+            "prisma/migrations",
+            migrationName,
+            "migration.sql",
+          ),
+          "utf8",
+        );
+        expect([
+          hashMigration(sql, "raw"),
+          hashMigration(sql, "lf"),
+          hashMigration(sql, "crlf"),
+        ]).toContain(row?.checksum);
+      }
+    });
+
+    it("catalog 中存在 DATE、JSONB、GIN、CHECK、partial unique 和 trigger", async () => {
+      const extensions = await prisma.$queryRaw<Array<{ extname: string }>>`
+        SELECT "extname"
+        FROM "pg_extension"
+        WHERE "extname" = 'pg_trgm'
+      `;
+      expect(extensions).toHaveLength(1);
+
+      const columns = await prisma.$queryRaw<
+        Array<{
+          table_name: string;
+          column_name: string;
+          data_type: string;
+        }>
+      >`
+        SELECT "table_name", "column_name", "data_type"
+        FROM "information_schema"."columns"
+        WHERE "table_schema" = current_schema()
+          AND (
+            ("table_name" = 'EnterpriseArchive' AND "column_name" IN ('establishedAt', 'approvedAt'))
+            OR ("table_name" = 'EnterpriseImportBatch' AND "column_name" = 'errorSummary')
+          )
+      `;
+      expect(columns).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            table_name: "EnterpriseArchive",
+            column_name: "establishedAt",
+            data_type: "date",
+          }),
+          expect.objectContaining({
+            table_name: "EnterpriseArchive",
+            column_name: "approvedAt",
+            data_type: "date",
+          }),
+          expect.objectContaining({
+            table_name: "EnterpriseImportBatch",
+            column_name: "errorSummary",
+            data_type: "jsonb",
+          }),
+        ]),
+      );
+
+      const indexes = await prisma.$queryRaw<
+        Array<{ indexname: string; indexdef: string }>
+      >`
+        SELECT "indexname", "indexdef"
+        FROM "pg_indexes"
+        WHERE "schemaname" = current_schema()
+          AND "tablename" IN (
+            'EnterpriseArchive',
+            'EnterprisePhone',
+            'EnterpriseEmail',
+            'EnterpriseFormerName'
+          )
+      `;
+      const indexMap = new Map(
+        indexes.map((item) => [item.indexname, item.indexdef]),
+      );
+      for (const indexName of [
+        "EnterpriseArchive_normalizedName_trgm",
+        "EnterpriseArchive_legalRepresentative_trgm",
+        "EnterpriseFormerName_normalizedName_trgm",
+      ]) {
+        expect(indexMap.get(indexName)).toMatch(/USING gin/i);
+        expect(indexMap.get(indexName)).toContain("gin_trgm_ops");
+      }
+      for (const indexName of [
+        "EnterprisePhone_enterpriseId_primary_key",
+        "EnterpriseEmail_enterpriseId_primary_key",
+      ]) {
+        expect(indexMap.get(indexName)).toMatch(/UNIQUE INDEX/i);
+        expect(indexMap.get(indexName)).toMatch(/WHERE/i);
+        expect(indexMap.get(indexName)).toContain("PRIMARY");
+      }
+
+      const constraints = await prisma.$queryRaw<
+        Array<{ conname: string; definition: string }>
+      >`
+        SELECT "conname", pg_get_constraintdef("oid") AS "definition"
+        FROM "pg_constraint"
+        WHERE "connamespace" = current_schema()::regnamespace
+      `;
+      const constraintMap = new Map(
+        constraints.map((item) => [item.conname, item.definition]),
+      );
+      for (const constraintName of [
+        "EnterpriseArchive_registeredCapitalAmount_nonnegative",
+        "EnterpriseArchive_paidCapitalAmount_nonnegative",
+        "EnterpriseArchive_insuredCount_nonnegative",
+        "EnterpriseIdentifier_other_label_required",
+        "EnterpriseArchive_unifiedSocialCreditCodeBlind_format",
+        "EnterpriseArchive_unifiedSocialCreditCodeLast4_format",
+        "EnterpriseIdentifier_blindIndex_format",
+        "EnterpriseIdentifier_last4_format",
+        "EnterprisePhone_blindIndex_format",
+        "EnterprisePhone_last4_format",
+        "EnterpriseEmail_blindIndex_format",
+        "EnterpriseEmail_last4_format",
+      ]) {
+        expect(constraintMap.has(constraintName)).toBe(true);
+      }
+      expect(
+        constraintMap.get("EnterpriseArchive_sourceBatchId_fkey"),
+      ).toContain("ON DELETE RESTRICT");
+      expect(
+        constraintMap.get("EnterprisePhone_enterpriseId_fkey"),
+      ).toContain("ON DELETE RESTRICT");
+      expect(
+        constraintMap.get("Client_enterpriseArchiveId_fkey"),
+      ).toContain("ON DELETE SET NULL");
+
+      const triggers = await prisma.$queryRaw<Array<{ tgname: string }>>`
+        SELECT "tgname"
+        FROM "pg_trigger"
+        WHERE "tgrelid" = '"EnterpriseArchive"'::regclass
+          AND NOT "tgisinternal"
+      `;
+      expect(triggers.map((item) => item.tgname)).toContain(
+        "EnterpriseArchive_no_delete",
+      );
+    });
+
+    it("约束、禁删 trigger 与 RESTRICT 行为生效且事务回滚无残留", async () => {
+      const ids = {
+        user: `user-${randomUUID()}`,
+        batch: `batch-${randomUUID()}`,
+        archive: `archive-${randomUUID()}`,
+        phone: `phone-${randomUUID()}`,
+        email: `email-${randomUUID()}`,
+        identifier: `identifier-${randomUUID()}`,
+        formerName: `former-${randomUUID()}`,
+      };
+      const uniqueSuffix = randomUUID().replaceAll("-", "");
+
+      await withRollback(async (tx) => {
+        await tx.$executeRaw`
+          INSERT INTO "User" (
+            "id", "name", "email", "passwordHash", "updatedAt"
+          ) VALUES (
+            ${ids.user}, ${"企业档案集成测试"}, ${`${uniqueSuffix}@test.invalid`},
+            ${"test-only"}, CURRENT_TIMESTAMP
+          )
+        `;
+        await tx.$executeRaw`
+          INSERT INTO "EnterpriseImportBatch" (
+            "id", "fileName", "fileSha256", "storagePath", "importedById", "updatedAt"
+          ) VALUES (
+            ${ids.batch}, ${"synthetic.xlsx"},
+            ${createHash("sha256").update(ids.batch).digest("hex")},
+            ${"/tmp/synthetic.xlsx"}, ${ids.user}, CURRENT_TIMESTAMP
+          )
+        `;
+        await tx.$executeRaw`
+          INSERT INTO "EnterpriseArchive" (
+            "id", "name", "normalizedName",
+            "unifiedSocialCreditCodeEncrypted", "unifiedSocialCreditCodeBlind",
+            "unifiedSocialCreditCodeLast4", "sourceType", "sourceBatchId", "updatedAt"
+          ) VALUES (
+            ${ids.archive}, ${"测试企业"}, ${"测试企业"},
+            ${"encrypted-uscc"}, ${blind("a")}, ${"A123"},
+            ${"AIQICHA_ENTERPRISE_EXPORT"}, ${ids.batch}, CURRENT_TIMESTAMP
+          )
+        `;
+        await tx.$executeRaw`
+          INSERT INTO "EnterprisePhone" (
+            "id", "enterpriseId", "encryptedValue", "blindIndex", "last4",
+            "kind", "updatedAt"
+          ) VALUES (
+            ${ids.phone}, ${ids.archive}, ${"encrypted-phone"}, ${blind("b")},
+            ${"1234"}, ${"PRIMARY"}, CURRENT_TIMESTAMP
+          )
+        `;
+        await tx.$executeRaw`
+          INSERT INTO "EnterpriseEmail" (
+            "id", "enterpriseId", "encryptedValue", "blindIndex", "last4",
+            "kind", "updatedAt"
+          ) VALUES (
+            ${ids.email}, ${ids.archive}, ${"encrypted-email"}, ${blind("c")},
+            ${"E123"}, ${"PRIMARY"}, CURRENT_TIMESTAMP
+          )
+        `;
+        await tx.$executeRaw`
+          INSERT INTO "EnterpriseIdentifier" (
+            "id", "enterpriseId", "type", "label", "encryptedValue",
+            "blindIndex", "last4", "sourceBatchId"
+          ) VALUES (
+            ${ids.identifier}, ${ids.archive}, ${"TAXPAYER_ID"}, ${null},
+            ${"encrypted-identifier"}, ${blind("d")}, ${"D123"}, ${ids.batch}
+          )
+        `;
+        await tx.$executeRaw`
+          INSERT INTO "EnterpriseFormerName" (
+            "id", "enterpriseId", "name", "normalizedName", "sourceBatchId"
+          ) VALUES (
+            ${ids.formerName}, ${ids.archive}, ${"旧测试企业"}, ${"旧测试企业"},
+            ${ids.batch}
+          )
+        `;
+        await tx.$executeRaw`
+          UPDATE "EnterpriseArchive"
+          SET "notes" = ${"integration-test-only"}, "updatedAt" = CURRENT_TIMESTAMP
+          WHERE "id" = ${ids.archive}
+        `;
+
+        await expectSqlError(
+          tx,
+          () => tx.$executeRaw`
+            INSERT INTO "EnterprisePhone" (
+              "id", "enterpriseId", "encryptedValue", "blindIndex", "last4",
+              "kind", "updatedAt"
+            ) VALUES (
+              ${`duplicate-phone-${randomUUID()}`}, ${ids.archive},
+              ${"encrypted-phone-2"}, ${blind("e")}, ${"5678"},
+              ${"PRIMARY"}, CURRENT_TIMESTAMP
+            )
+          `,
+          /unique constraint/i,
+        );
+        await expectSqlError(
+          tx,
+          () => tx.$executeRaw`
+            INSERT INTO "EnterpriseEmail" (
+              "id", "enterpriseId", "encryptedValue", "blindIndex", "last4",
+              "kind", "updatedAt"
+            ) VALUES (
+              ${`duplicate-email-${randomUUID()}`}, ${ids.archive},
+              ${"encrypted-email-2"}, ${blind("f")}, ${"E456"},
+              ${"PRIMARY"}, CURRENT_TIMESTAMP
+            )
+          `,
+          /unique constraint/i,
+        );
+        await expectSqlError(
+          tx,
+          () => tx.$executeRaw`
+            UPDATE "EnterpriseArchive"
+            SET "registeredCapitalAmount" = -1, "updatedAt" = CURRENT_TIMESTAMP
+            WHERE "id" = ${ids.archive}
+          `,
+          /registeredCapitalAmount_nonnegative/i,
+        );
+        await expectSqlError(
+          tx,
+          () => tx.$executeRaw`
+            UPDATE "EnterpriseArchive"
+            SET "paidCapitalAmount" = -1, "updatedAt" = CURRENT_TIMESTAMP
+            WHERE "id" = ${ids.archive}
+          `,
+          /paidCapitalAmount_nonnegative/i,
+        );
+        await expectSqlError(
+          tx,
+          () => tx.$executeRaw`
+            UPDATE "EnterpriseArchive"
+            SET "insuredCount" = -1, "updatedAt" = CURRENT_TIMESTAMP
+            WHERE "id" = ${ids.archive}
+          `,
+          /insuredCount_nonnegative/i,
+        );
+        await expectSqlError(
+          tx,
+          () => tx.$executeRaw`
+            INSERT INTO "EnterpriseIdentifier" (
+              "id", "enterpriseId", "type", "label", "encryptedValue",
+              "blindIndex", "last4"
+            ) VALUES (
+              ${`empty-label-${randomUUID()}`}, ${ids.archive}, ${"OTHER"},
+              ${"   "}, ${"encrypted-other"}, ${blind("1")}, ${"X123"}
+            )
+          `,
+          /other_label_required/i,
+        );
+
+        const formatViolations = [
+          {
+            label: "USCC blind",
+            run: () =>
+              tx.$executeRaw`
+                INSERT INTO "EnterpriseArchive" (
+                  "id", "name", "normalizedName",
+                  "unifiedSocialCreditCodeEncrypted", "unifiedSocialCreditCodeBlind",
+                  "unifiedSocialCreditCodeLast4", "sourceType", "updatedAt"
+                ) VALUES (
+                  ${`bad-uscc-blind-${randomUUID()}`}, ${"测试企业2"}, ${"测试企业2"},
+                  ${"encrypted-uscc-2"}, ${"A".repeat(64)}, ${"A123"},
+                  ${"MANUAL"}, CURRENT_TIMESTAMP
+                )
+              `,
+            error: /unifiedSocialCreditCodeBlind_format/i,
+          },
+          {
+            label: "USCC last4",
+            run: () =>
+              tx.$executeRaw`
+                INSERT INTO "EnterpriseArchive" (
+                  "id", "name", "normalizedName",
+                  "unifiedSocialCreditCodeEncrypted", "unifiedSocialCreditCodeBlind",
+                  "unifiedSocialCreditCodeLast4", "sourceType", "updatedAt"
+                ) VALUES (
+                  ${`bad-uscc-last4-${randomUUID()}`}, ${"测试企业3"}, ${"测试企业3"},
+                  ${"encrypted-uscc-3"}, ${blind("2")}, ${"A12"},
+                  ${"MANUAL"}, CURRENT_TIMESTAMP
+                )
+              `,
+            error: /unifiedSocialCreditCodeLast4_format/i,
+          },
+          {
+            label: "identifier blind",
+            run: () =>
+              tx.$executeRaw`
+                INSERT INTO "EnterpriseIdentifier" (
+                  "id", "enterpriseId", "type", "encryptedValue",
+                  "blindIndex", "last4"
+                ) VALUES (
+                  ${`bad-identifier-blind-${randomUUID()}`}, ${ids.archive},
+                  ${"TAXPAYER_ID"}, ${"encrypted-identifier-2"},
+                  ${"G".repeat(64)}, ${"G123"}
+                )
+              `,
+            error: /EnterpriseIdentifier_blindIndex_format/i,
+          },
+          {
+            label: "identifier last4",
+            run: () =>
+              tx.$executeRaw`
+                INSERT INTO "EnterpriseIdentifier" (
+                  "id", "enterpriseId", "type", "encryptedValue",
+                  "blindIndex", "last4"
+                ) VALUES (
+                  ${`bad-identifier-last4-${randomUUID()}`}, ${ids.archive},
+                  ${"TAXPAYER_ID"}, ${"encrypted-identifier-3"},
+                  ${blind("3")}, ${"G12"}
+                )
+              `,
+            error: /EnterpriseIdentifier_last4_format/i,
+          },
+          {
+            label: "phone blind",
+            run: () =>
+              tx.$executeRaw`
+                INSERT INTO "EnterprisePhone" (
+                  "id", "enterpriseId", "encryptedValue", "blindIndex",
+                  "last4", "kind", "updatedAt"
+                ) VALUES (
+                  ${`bad-phone-blind-${randomUUID()}`}, ${ids.archive},
+                  ${"encrypted-phone-3"}, ${"H".repeat(64)},
+                  ${"9012"}, ${"OTHER"}, CURRENT_TIMESTAMP
+                )
+              `,
+            error: /EnterprisePhone_blindIndex_format/i,
+          },
+          {
+            label: "phone last4",
+            run: () =>
+              tx.$executeRaw`
+                INSERT INTO "EnterprisePhone" (
+                  "id", "enterpriseId", "encryptedValue", "blindIndex",
+                  "last4", "kind", "updatedAt"
+                ) VALUES (
+                  ${`bad-phone-last4-${randomUUID()}`}, ${ids.archive},
+                  ${"encrypted-phone-4"}, ${blind("4")},
+                  ${"90-2"}, ${"OTHER"}, CURRENT_TIMESTAMP
+                )
+              `,
+            error: /EnterprisePhone_last4_format/i,
+          },
+          {
+            label: "email blind",
+            run: () =>
+              tx.$executeRaw`
+                INSERT INTO "EnterpriseEmail" (
+                  "id", "enterpriseId", "encryptedValue", "blindIndex",
+                  "last4", "kind", "updatedAt"
+                ) VALUES (
+                  ${`bad-email-blind-${randomUUID()}`}, ${ids.archive},
+                  ${"encrypted-email-3"}, ${"I".repeat(64)},
+                  ${"E789"}, ${"OTHER"}, CURRENT_TIMESTAMP
+                )
+              `,
+            error: /EnterpriseEmail_blindIndex_format/i,
+          },
+          {
+            label: "email last4",
+            run: () =>
+              tx.$executeRaw`
+                INSERT INTO "EnterpriseEmail" (
+                  "id", "enterpriseId", "encryptedValue", "blindIndex",
+                  "last4", "kind", "updatedAt"
+                ) VALUES (
+                  ${`bad-email-last4-${randomUUID()}`}, ${ids.archive},
+                  ${"encrypted-email-4"}, ${blind("5")},
+                  ${".com"}, ${"OTHER"}, CURRENT_TIMESTAMP
+                )
+              `,
+            error: /EnterpriseEmail_last4_format/i,
+          },
+        ];
+        for (const violation of formatViolations) {
+          await expectSqlError(tx, violation.run, violation.error);
+        }
+
+        await expectSqlError(
+          tx,
+          () => tx.$executeRaw`
+            DELETE FROM "EnterpriseImportBatch" WHERE "id" = ${ids.batch}
+          `,
+          /sourceBatchId_fkey/i,
+        );
+        await expectSqlError(
+          tx,
+          () => tx.$executeRaw`
+            DELETE FROM "EnterpriseArchive" WHERE "id" = ${ids.archive}
+          `,
+          /禁止硬删除/,
+        );
+
+        const disposablePhoneId = `disposable-phone-${randomUUID()}`;
+        await tx.$executeRaw`
+          INSERT INTO "EnterprisePhone" (
+            "id", "enterpriseId", "encryptedValue", "blindIndex", "last4",
+            "kind", "updatedAt"
+          ) VALUES (
+            ${disposablePhoneId}, ${ids.archive}, ${"encrypted-phone-5"},
+            ${blind("6")}, ${"3456"}, ${"OTHER"}, CURRENT_TIMESTAMP
+          )
+        `;
+        await tx.$executeRaw`
+          DELETE FROM "EnterprisePhone" WHERE "id" = ${disposablePhoneId}
+        `;
+      });
+
+      const leftovers = await prisma.$queryRaw<
+        Array<{
+          archiveCount: number;
+          phoneCount: number;
+          emailCount: number;
+          identifierCount: number;
+          formerNameCount: number;
+          batchCount: number;
+        }>
+      >`
+        SELECT
+          (SELECT count(*)::int FROM "EnterpriseArchive" WHERE "id" = ${ids.archive}) AS "archiveCount",
+          (SELECT count(*)::int FROM "EnterprisePhone" WHERE "id" = ${ids.phone}) AS "phoneCount",
+          (SELECT count(*)::int FROM "EnterpriseEmail" WHERE "id" = ${ids.email}) AS "emailCount",
+          (SELECT count(*)::int FROM "EnterpriseIdentifier" WHERE "id" = ${ids.identifier}) AS "identifierCount",
+          (SELECT count(*)::int FROM "EnterpriseFormerName" WHERE "id" = ${ids.formerName}) AS "formerNameCount",
+          (SELECT count(*)::int FROM "EnterpriseImportBatch" WHERE "id" = ${ids.batch}) AS "batchCount"
+      `;
+      expect(leftovers[0]).toEqual({
+        archiveCount: 0,
+        phoneCount: 0,
+        emailCount: 0,
+        identifierCount: 0,
+        formerNameCount: 0,
+        batchCount: 0,
+      });
+    });
+  },
+);

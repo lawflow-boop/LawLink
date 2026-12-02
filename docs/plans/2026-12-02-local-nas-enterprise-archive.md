@@ -333,6 +333,7 @@ git commit -m "build: add ARM64 LawLink image workflow"
 **Files:**
 
 - Create: `src/tests/lib/enterprise-schema.test.ts`
+- Create: `src/tests/integration/enterprise-schema.postgres.test.ts`
 - Modify: `prisma/schema.prisma`
 - Create: `prisma/migrations/20261202150000_enterprise_archive/migration.sql`
 - Create: `prisma/migrations/20261202151000_client_enterprise_archive_link/migration.sql`
@@ -375,6 +376,10 @@ describe("企业档案 Prisma 契约", () => {
 - `pg_trgm` GIN 索引。
 - `EnterpriseArchive` 禁删 trigger 与子表 `RESTRICT`。
 - Client 关联位于独立迁移，包含 `lock_timeout` 和维护窗口说明。
+- 两个迁移使用 session 级 `SET lock_timeout`，不显式 `BEGIN/COMMIT`。
+- 核心迁移首先安装 `pg_trgm`。
+- blind index 为 64 位小写 hex，last4 为 4 位 ASCII 字母数字。
+- 迁移文件包含 `_prisma_migrations` 前置检查说明；已应用迁移不得原地修改 checksum。
 
 **Step 2: Add enums and models**
 
@@ -587,11 +592,25 @@ enterpriseArchive   EnterpriseArchive? @relation(fields: [enterpriseArchiveId], 
 
 **Step 3: Add database-only constraints and `pg_trgm` indexes**
 
-核心迁移和 Client 关联迁移均先设置：
+核心迁移和 Client 关联迁移均先设置 session 级锁超时：
 
 ```sql
-SET LOCAL lock_timeout = '5s';
+SET lock_timeout = '5s';
 ```
+
+不要显式 `BEGIN/COMMIT`，也不要假定 Prisma 一定把整份迁移放在单一事务中。迁移失败后按实际 catalog 状态检查并人工恢复。
+
+核心迁移在任何其他对象之前安装：
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+```
+
+两份迁移均须注明：
+
+- 当前实现环境未连接共享/正式数据库，因此按尚未应用处理。
+- 发布前先查询 `_prisma_migrations`。
+- 若同名迁移已应用，不得在已应用后原地修改 checksum，必须新增后续迁移。
 
 核心迁移追加：
 
@@ -612,6 +631,22 @@ ADD CONSTRAINT "EnterpriseArchive_insuredCount_nonnegative" CHECK ("insuredCount
 ALTER TABLE "EnterpriseIdentifier"
 ADD CONSTRAINT "EnterpriseIdentifier_other_label_required"
 CHECK ("type" <> 'OTHER' OR ("label" IS NOT NULL AND btrim("label") <> ''));
+
+ALTER TABLE "EnterpriseArchive"
+ADD CONSTRAINT "EnterpriseArchive_unifiedSocialCreditCodeBlind_format" CHECK ("unifiedSocialCreditCodeBlind" ~ '^[0-9a-f]{64}$'),
+ADD CONSTRAINT "EnterpriseArchive_unifiedSocialCreditCodeLast4_format" CHECK ("unifiedSocialCreditCodeLast4" ~ '^[A-Za-z0-9]{4}$');
+
+ALTER TABLE "EnterpriseIdentifier"
+ADD CONSTRAINT "EnterpriseIdentifier_blindIndex_format" CHECK ("blindIndex" ~ '^[0-9a-f]{64}$'),
+ADD CONSTRAINT "EnterpriseIdentifier_last4_format" CHECK ("last4" ~ '^[A-Za-z0-9]{4}$');
+
+ALTER TABLE "EnterprisePhone"
+ADD CONSTRAINT "EnterprisePhone_blindIndex_format" CHECK ("blindIndex" ~ '^[0-9a-f]{64}$'),
+ADD CONSTRAINT "EnterprisePhone_last4_format" CHECK ("last4" ~ '^[A-Za-z0-9]{4}$');
+
+ALTER TABLE "EnterpriseEmail"
+ADD CONSTRAINT "EnterpriseEmail_blindIndex_format" CHECK ("blindIndex" ~ '^[0-9a-f]{64}$'),
+ADD CONSTRAINT "EnterpriseEmail_last4_format" CHECK ("last4" ~ '^[A-Za-z0-9]{4}$');
 
 CREATE OR REPLACE FUNCTION lawlink_prevent_enterprise_archive_delete()
 RETURNS trigger
@@ -635,8 +670,6 @@ IS 'HMAC-SHA256 domain=ENTERPRISE_IDENTIFIER:<type>[:<label>]; input=normalized 
 ```
 
 ```sql
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-
 CREATE INDEX "EnterpriseArchive_normalizedName_trgm"
 ON "EnterpriseArchive" USING GIN ("normalizedName" gin_trgm_ops);
 
@@ -659,10 +692,19 @@ npm run test:run -- src/tests/lib/enterprise-schema.test.ts
 
 Expected: PASS。仅在具备隔离测试库和明确维护窗口时执行 `prisma migrate deploy`；否则只做 schema 校验、生成和迁移 SQL 静态检查，不得连接正式业务库。
 
+真实 PostgreSQL 验证只在专用测试库运行：
+
+```powershell
+$env:ENTERPRISE_SCHEMA_TEST_DATABASE_URL = "postgresql://..."
+npm run test:run -- src/tests/integration/enterprise-schema.postgres.test.ts
+```
+
+测试须使用事务回滚清理数据，验证 catalog、checksum、约束、trigger 和 `RESTRICT` 行为；本地未配置测试库时报告 skipped，不得用正式库代替。
+
 **Step 5: Commit**
 
 ```powershell
-git add prisma/schema.prisma prisma/migrations/20261202150000_enterprise_archive prisma/migrations/20261202151000_client_enterprise_archive_link src/tests/lib/enterprise-schema.test.ts docs/plans/2026-12-02-local-nas-enterprise-archive-design.md docs/plans/2026-12-02-local-nas-enterprise-archive.md
+git add prisma/schema.prisma prisma/migrations/20261202150000_enterprise_archive prisma/migrations/20261202151000_client_enterprise_archive_link src/tests/lib/enterprise-schema.test.ts src/tests/integration/enterprise-schema.postgres.test.ts docs/plans/2026-12-02-local-nas-enterprise-archive-design.md docs/plans/2026-12-02-local-nas-enterprise-archive.md
 git commit -m "fix: harden enterprise archive schema"
 ```
 
@@ -785,6 +827,8 @@ git commit -m "feat: normalize imported enterprise data"
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   blindEnterpriseContact,
+  blindEnterpriseIdentifier,
+  blindEnterpriseUscc,
   decryptEnterpriseContact,
   encryptEnterpriseContact,
 } from "@/lib/enterprise/contact-crypto";
@@ -806,6 +850,22 @@ describe("企业联系方式加密", () => {
     expect(blindEnterpriseContact("PHONE", "13800000000")).not.toBe(
       blindEnterpriseContact("EMAIL", "13800000000"),
     );
+    expect(blindEnterpriseContact("PHONE", "13800000000")).toMatch(
+      /^[0-9a-f]{64}$/,
+    );
+  });
+
+  it("USCC 与编号类型和 OTHER label 使用不同域", () => {
+    const normalized = "91440300MA5T000001";
+    expect(blindEnterpriseUscc(normalized)).not.toBe(
+      blindEnterpriseIdentifier("TAXPAYER_ID", normalized),
+    );
+    expect(blindEnterpriseIdentifier("TAXPAYER_ID", normalized)).not.toBe(
+      blindEnterpriseIdentifier("REGISTRATION_NUMBER", normalized),
+    );
+    expect(blindEnterpriseIdentifier("OTHER", normalized, "CUSTOM_A")).not.toBe(
+      blindEnterpriseIdentifier("OTHER", normalized, "CUSTOM_B"),
+    );
   });
 });
 ```
@@ -825,6 +885,8 @@ Reuse the same `STORAGE_ENCRYPTION_KEY` master key through the existing storage 
 - 企业编号与 USCC 同样只保存密文、域分离 HMAC 盲索引和末四位。
 - `OTHER` 编号的 HMAC 域必须包含规范化后的 `label`。
 - 导出 `blindEnterpriseUscc`、`blindEnterpriseIdentifier` 及对应的加密/解密 helper，供导入和精确检索复用。
+- 所有 HMAC helper 输出 64 位小写 hex，数据库 CHECK 按该格式验证。
+- 所有 `last4` 统一从规范化值的 ASCII 字母数字序列取末 4 位；不足 4 位时拒绝导入，不自行补位。
 - Plaintext is never logged.
 
 `upsertEnterprisePhones(tx, enterpriseId, values)`:
@@ -1024,6 +1086,12 @@ describe("企业导入幂等", () => {
 });
 ```
 
+同一测试文件还必须覆盖主联系方式替换：
+
+- 已有 `isSourceManaged=true` 的主电话/主邮箱被新导入值替换时，同一事务先删除或降级旧主记录，再写入新主记录。
+- 人工维护的主联系方式优先；若导入值与其冲突，保留人工主记录并记录明确冲突结果。
+- 禁止仅按 blindIndex 盲 upsert 后直接把新行设为 `PRIMARY`，避免触发 partial unique index。
+
 **Step 2: Add `APP_IMPORT_DIR`**
 
 In NAS compose:
@@ -1061,6 +1129,10 @@ APP_IMPORT_DIR=/app/imports
 6. Encrypt USCC and identifiers before writing; persist only ciphertext, blind index and last4.
 7. Set `sourceType` explicitly from the import source.
 8. Replace source-managed phones/emails/former names/identifiers.
+   - 先读取并区分人工主联系方式与 source-managed 主联系方式。
+   - 人工主联系方式存在时保留人工主记录；新导入主值按明确冲突策略处理。
+   - 无人为主记录且主值变化时，在同一事务先删除或降级旧 source-managed `PRIMARY`，再写入新 `PRIMARY`。
+   - 不得直接 upsert 两行 `PRIMARY` 造成 partial unique 冲突。
 9. Preserve manual notes and manual contact records.
 10. Update batch counters.
 11. Mark `COMPLETED` only when every row has a final result.
