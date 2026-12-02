@@ -13,6 +13,7 @@ import {
   ENTERPRISE_CANDIDATE_BRANCH_LIMIT,
   escapeEnterpriseLikePattern,
   searchEnterpriseArchives,
+  TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS,
   type EnterpriseSearchDatabase,
 } from "@/server/enterprise/search";
 
@@ -79,6 +80,7 @@ describe("企业模糊检索 SQL", () => {
       district: "浦东新区",
     });
     const sql = query.strings.join("");
+    const compactSql = sql.replace(/\s+/g, " ");
 
     expect(sql).not.toContain(malicious);
     expect(sql).not.toContain("OR 1=1");
@@ -90,6 +92,7 @@ describe("企业模糊检索 SQL", () => {
     expect(sql).not.toContain('"normalizedLegalRepresentative"');
     expect(sql.match(/LIMIT 50/g)).toHaveLength(9);
     expect(sql.match(/ORDER BY/g)?.length).toBeGreaterThanOrEqual(8);
+    expect(compactSql).toContain(") UNION ALL (");
     expect(query.values).toContain("上海_%公司'OR1=1--");
     expect(query.values).toContain("%上海\\_\\%公司'OR1=1--%");
     expect(query.values).toContain("存续");
@@ -107,8 +110,8 @@ describe("企业模糊检索 SQL", () => {
       'e."normalizedLegalRepresentative" %',
     );
     expect(compactSql).toContain('AS "similarity"');
-    expect(sql).not.toMatch(/similarity\([^)]*\)\s*>=/);
-    expect(sql.match(/LIMIT 50/g)).toHaveLength(1);
+    expect(compactSql).toContain('e."similarity" >= ');
+    expect(sql.match(/LIMIT 50/g)).toHaveLength(2);
     expect(query.values).toContain("周慕云");
   });
 
@@ -131,14 +134,16 @@ describe("企业模糊检索 SQL", () => {
     expect(buildEnterpriseNameCandidateQuery("甲").strings.join("")).toBe("");
   });
 
-  it("两字查询只生成当前名和曾用名精确候选", () => {
+  it("两字查询生成精确、前缀和包含 fallback，但不使用 trigram 运算符", () => {
     const sql = buildEnterpriseNameCandidateQuery("上海").strings.join("");
+    const compactSql = sql.replace(/\s+/g, " ");
 
     expect(sql).toContain('e."normalizedName" = ');
     expect(sql).toContain('f."normalizedName" = ');
-    expect(sql).not.toContain("ILIKE");
+    expect(sql).toContain("ILIKE");
     expect(sql).not.toContain('"normalizedName" % ');
-    expect(sql.match(/LIMIT 50/g)).toHaveLength(3);
+    expect(compactSql).toContain(") UNION ALL (");
+    expect(sql.match(/LIMIT 50/g)).toHaveLength(7);
 
     const legalSql =
       buildEnterpriseLegalRepresentativeCandidateQuery("上海").strings.join(
@@ -148,8 +153,12 @@ describe("企业模糊检索 SQL", () => {
     expect(compactLegalSql).toContain(
       'e."normalizedLegalRepresentative" = ',
     );
+    expect(compactLegalSql).toContain(
+      'e."normalizedLegalRepresentative" ILIKE',
+    );
     expect(compactLegalSql).not.toContain("%");
-    expect(legalSql.match(/LIMIT 50/g)).toHaveLength(1);
+    expect(compactLegalSql).toContain(") UNION ALL (");
+    expect(legalSql.match(/LIMIT 50/g)).toHaveLength(4);
   });
 });
 
@@ -399,7 +408,6 @@ describe("企业精确检索路径", () => {
     mocks.transactionRaw
       .mockResolvedValueOnce([{ setConfig: "0.22" }])
       .mockResolvedValueOnce(fuzzyRows)
-      .mockResolvedValueOnce([{ setConfig: "0.35" }])
       .mockResolvedValueOnce(legalRows);
 
     const results = await searchEnterpriseArchives(
@@ -434,12 +442,8 @@ describe("企业精确检索路径", () => {
     expect(nameCall?.values).toContain("存续");
     expect(nameCall?.values).toContain("科技推广和应用服务业");
     expect(nameCall?.values).toContain("上海市");
-    const legalThresholdCall = mocks.transactionRaw.mock.calls[2]?.[0] as
-      | { strings?: string[]; values?: unknown[] }
-      | undefined;
-    expect(legalThresholdCall?.strings?.join("")).toContain("set_config");
-    expect(legalThresholdCall?.values).toContain("0.35");
-    const legalCall = mocks.transactionRaw.mock.calls[3]?.[0] as
+    expect(mocks.transactionRaw).toHaveBeenCalledTimes(3);
+    const legalCall = mocks.transactionRaw.mock.calls[2]?.[0] as
       | { values?: unknown[] }
       | undefined;
     expect(legalCall?.values).toContain("存续");
@@ -450,9 +454,10 @@ describe("企业精确检索路径", () => {
     ]);
   });
 
-  it("两个汉字只查询精确名称、曾用名和法人，不设置 trigram 阈值", async () => {
+  it("两个汉字设置 2 秒 statement_timeout 后执行受限 fallback", async () => {
     const { db, mocks } = createSearchDb();
     mocks.transactionRaw
+      .mockResolvedValueOnce([{ setConfig: "2000ms" }])
       .mockResolvedValueOnce([{ ...summary, score: 800 }])
       .mockResolvedValueOnce([
         {
@@ -466,11 +471,19 @@ describe("企业精确检索路径", () => {
     const results = await searchEnterpriseArchives("上海", {}, db);
 
     expect(mocks.$transaction).toHaveBeenCalledOnce();
-    expect(mocks.transactionRaw).toHaveBeenCalledTimes(2);
-    expect(
-      (mocks.transactionRaw.mock.calls[0]?.[0] as { strings?: string[] })
-        ?.strings?.join(""),
-    ).not.toContain("pg_trgm.similarity_threshold");
+    expect(mocks.transactionRaw).toHaveBeenCalledTimes(3);
+    const timeoutCall = mocks.transactionRaw.mock.calls[0]?.[0] as
+      | { strings?: string[]; values?: unknown[] }
+      | undefined;
+    expect(timeoutCall?.strings?.join("")).toContain(
+      "statement_timeout",
+    );
+    expect(timeoutCall?.values).toContain(
+      `${TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS}ms`,
+    );
+    expect(timeoutCall?.strings?.join("")).not.toContain(
+      "pg_trgm.similarity_threshold",
+    );
     expect(results.map((item) => [item.id, item.rank])).toEqual([
       ["enterprise-1", 800],
       ["legal-exact", 400],

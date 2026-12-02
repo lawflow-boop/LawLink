@@ -362,6 +362,31 @@ PostgreSQL 启用 `pg_trgm`，建立 GIN 索引：
 
 搜索词至少两个字符；纯电话、USCC 和编号输入按精确条件处理。
 
+三字及以上名称/曾用名查询使用等值、前缀/包含 `ILIKE` 与 pg_trgm `%`
+候选分支，每个分支独立限 50；曾用名在分支限流前按企业收敛，避免多曾用名
+挤占候选名额。名称前缀为固定 700 分，同层排序统一
+`updatedAt DESC, id ASC`。法人候选使用同一事务内 0.22 的 `%` 候选，
+在 builder 内显式保留 `similarity >= 0.35` 后才计
+`400 × similarity`，不再依赖第二个 GUC 或额外数据库往返。
+
+两字查询保留 exact/prefix/contains 的业务可用性，作为明确的受限扫描
+fallback：不宣称 `ILIKE '%xx%'` 有可靠的 pg_trgm 索引，事务内设置
+`statement_timeout = 2000ms`，各分支仍独立限 50。当前 9,119 条本地样本
+可按此口径使用；大库必须改用 `pg_bigm` 或专用 bigram/生成列索引。
+pg_trgm 对两字字符串的 similarity 为 0，因此两字 fallback 使用显式权重：
+名称/曾用名 contains 为 500；法人 exact/prefix/contains 分别为
+400/300/200。该权重只适用于受限 fallback，不改变三字以上 trigram 与
+法人 0.35 契约。
+
+多分支 `ORDER BY/LIMIT` SELECT 在 `UNION ALL` 前必须逐分支加括号。
+PostgreSQL 自然计划验证必须使用专用测试库，执行 `VACUUM (ANALYZE)`（刷新
+GIN fastupdate pending list）与
+`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`，同时断言具体 GIN 索引名及
+不存在 `Seq Scan`/`Parallel Seq Scan`。2026-12-03 已在临时本地
+PostgreSQL 18 ICU zh-CN 库实际跑通 Task9 PG 套件 14/14；CI 的 PostgreSQL
+16 验证仍待执行，不能以本地 PG18 结果代替。未配置专用测试 URL 时只能记为
+skipped，不得写成通过。
+
 ## 16. 权限
 
 新增权限：

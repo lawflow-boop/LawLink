@@ -78,6 +78,7 @@ export const MAX_ENTERPRISE_SEARCH_QUERY_LENGTH = 200;
 export const ENTERPRISE_NAME_SIMILARITY_THRESHOLD = 0.22;
 export const LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD = 0.35;
 export const LEGAL_REPRESENTATIVE_RANK_MAX = 400;
+export const TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS = 2_000;
 export { MAX_ENTERPRISE_IDENTIFIER_LABEL_LENGTH };
 const STANDARD_IDENTIFIER_TYPES: readonly EnterpriseIdentifierType[] = [
   "TAXPAYER_ID",
@@ -130,6 +131,10 @@ export function legalRepresentativeRank(similarity: number): number {
   return similarity >= LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD
     ? LEGAL_REPRESENTATIVE_RANK_MAX * similarity
     : 0;
+}
+
+export function legalRepresentativeFallbackRank(similarity: number): number {
+  return LEGAL_REPRESENTATIVE_RANK_MAX * Math.max(0, similarity);
 }
 
 export function classifyEnterpriseQuery(
@@ -253,6 +258,7 @@ function currentCandidateBranch(input: {
   score: Prisma.Sql;
 }): Prisma.Sql {
   return Prisma.sql`
+  (
     SELECT
       ${candidateColumns},
       ${input.score} AS "score"
@@ -262,26 +268,43 @@ function currentCandidateBranch(input: {
       AND (${input.condition})
     ORDER BY ${input.orderBy}
     LIMIT ${candidateLimit()}
+  )
   `;
 }
 
 function formerCandidateBranch(input: {
   condition: Prisma.Sql;
   filters: EnterpriseSearchFilters;
+  normalized: string;
   orderBy: Prisma.Sql;
   score: Prisma.Sql;
 }): Prisma.Sql {
   return Prisma.sql`
+  (
     SELECT
       ${candidateColumns},
-      ${input.score} AS "score"
-    FROM "EnterpriseFormerName" f
-    JOIN "EnterpriseArchive" e ON e."id" = f."enterpriseId"
-    WHERE e."deletedAt" IS NULL
-      ${filterSql(input.filters)}
-      AND (${input.condition})
+      e."score" AS "score"
+    FROM (
+      SELECT DISTINCT ON (e."id")
+        ${candidateColumns},
+        ${input.score} AS "score",
+        similarity(
+          f."normalizedName",
+          ${input.normalized}
+        )::double precision AS "branchSimilarity"
+      FROM "EnterpriseFormerName" f
+      JOIN "EnterpriseArchive" e ON e."id" = f."enterpriseId"
+      WHERE e."deletedAt" IS NULL
+        ${filterSql(input.filters)}
+        AND (${input.condition})
+      ORDER BY
+        e."id" ASC,
+        "branchSimilarity" DESC,
+        f."id" ASC
+    ) e
     ORDER BY ${input.orderBy}
     LIMIT ${candidateLimit()}
+  )
   `;
 }
 
@@ -299,6 +322,19 @@ function similarityScore(
   `;
 }
 
+function positiveSimilarityScore(
+  factor: number,
+  column: Prisma.Sql,
+  normalized: string,
+): Prisma.Sql {
+  return Prisma.sql`
+    GREATEST(
+      1::double precision,
+      ${factor}::double precision * similarity(${column}, ${normalized})
+    )
+  `;
+}
+
 function updatedAtOrder(): Prisma.Sql {
   return Prisma.sql`e."updatedAt" DESC, e."id" ASC`;
 }
@@ -306,13 +342,19 @@ function updatedAtOrder(): Prisma.Sql {
 function similarityOrder(
   column: Prisma.Sql,
   normalized: string,
-  includeFormerId = false,
 ): Prisma.Sql {
   return Prisma.sql`
     similarity(${column}, ${normalized}) DESC,
     e."updatedAt" DESC,
     e."id" ASC
-    ${includeFormerId ? Prisma.sql`, f."id" ASC` : Prisma.empty}
+  `;
+}
+
+function formerSimilarityOrder(): Prisma.Sql {
+  return Prisma.sql`
+    e."branchSimilarity" DESC,
+    e."updatedAt" DESC,
+    e."id" ASC
   `;
 }
 
@@ -330,6 +372,15 @@ export function buildEnterpriseNameCandidateQuery(
   const containsPattern = `%${escaped}%`;
   const currentName = Prisma.sql`e."normalizedName"`;
   const formerName = Prisma.sql`f."normalizedName"`;
+  const queryLength = [...normalized].length;
+  const containsScore =
+    queryLength === 2
+      ? fixedScore(500)
+      : positiveSimilarityScore(600, currentName, normalized);
+  const formerContainsScore =
+    queryLength === 2
+      ? fixedScore(500)
+      : positiveSimilarityScore(600, formerName, normalized);
   const branches = [
     currentCandidateBranch({
       condition: Prisma.sql`${currentName} = ${normalized}`,
@@ -340,47 +391,54 @@ export function buildEnterpriseNameCandidateQuery(
     formerCandidateBranch({
       condition: Prisma.sql`${formerName} = ${normalized}`,
       filters,
-      orderBy: Prisma.sql`
-        e."updatedAt" DESC, e."id" ASC, f."id" ASC
-      `,
+      normalized,
+      orderBy: updatedAtOrder(),
       score: fixedScore(750),
+    }),
+    currentCandidateBranch({
+      condition: Prisma.sql`
+        ${currentName} ILIKE ${prefixPattern} ESCAPE '\\'
+      `,
+      filters,
+      orderBy: updatedAtOrder(),
+      score: fixedScore(700),
+    }),
+    formerCandidateBranch({
+      condition: Prisma.sql`
+        ${formerName} ILIKE ${prefixPattern} ESCAPE '\\'
+      `,
+      filters,
+      normalized,
+      orderBy: updatedAtOrder(),
+      score: fixedScore(700),
+    }),
+    currentCandidateBranch({
+      condition: Prisma.sql`
+        ${currentName} ILIKE ${containsPattern} ESCAPE '\\'
+      `,
+      filters,
+      orderBy:
+        queryLength === 2
+          ? updatedAtOrder()
+          : similarityOrder(currentName, normalized),
+      score: containsScore,
+    }),
+    formerCandidateBranch({
+      condition: Prisma.sql`
+        ${formerName} ILIKE ${containsPattern} ESCAPE '\\'
+      `,
+      filters,
+      normalized,
+      orderBy:
+        queryLength === 2
+          ? updatedAtOrder()
+          : formerSimilarityOrder(),
+      score: formerContainsScore,
     }),
   ];
 
-  if ([...normalized].length >= 3) {
+  if (queryLength >= 3) {
     branches.push(
-      currentCandidateBranch({
-        condition: Prisma.sql`
-          ${currentName} ILIKE ${prefixPattern} ESCAPE '\\'
-        `,
-        filters,
-        orderBy: similarityOrder(currentName, normalized),
-        score: fixedScore(700),
-      }),
-      formerCandidateBranch({
-        condition: Prisma.sql`
-          ${formerName} ILIKE ${prefixPattern} ESCAPE '\\'
-        `,
-        filters,
-        orderBy: similarityOrder(formerName, normalized, true),
-        score: fixedScore(700),
-      }),
-      currentCandidateBranch({
-        condition: Prisma.sql`
-          ${currentName} ILIKE ${containsPattern} ESCAPE '\\'
-        `,
-        filters,
-        orderBy: similarityOrder(currentName, normalized),
-        score: similarityScore(600, currentName, normalized),
-      }),
-      formerCandidateBranch({
-        condition: Prisma.sql`
-          ${formerName} ILIKE ${containsPattern} ESCAPE '\\'
-        `,
-        filters,
-        orderBy: similarityOrder(formerName, normalized, true),
-        score: similarityScore(600, formerName, normalized),
-      }),
       currentCandidateBranch({
         condition: Prisma.sql`${currentName} % ${normalized}`,
         filters,
@@ -390,7 +448,8 @@ export function buildEnterpriseNameCandidateQuery(
       formerCandidateBranch({
         condition: Prisma.sql`${formerName} % ${normalized}`,
         filters,
-        orderBy: similarityOrder(formerName, normalized, true),
+        normalized,
+        orderBy: formerSimilarityOrder(),
         score: similarityScore(600, formerName, normalized),
       }),
     );
@@ -412,6 +471,28 @@ export function buildEnterpriseNameCandidateQuery(
   `;
 }
 
+function legalCandidateBranch(input: {
+  condition: Prisma.Sql;
+  filters: EnterpriseSearchFilters;
+  orderBy: Prisma.Sql;
+  similarity: Prisma.Sql;
+}): Prisma.Sql {
+  return Prisma.sql`
+  (
+    SELECT
+      ${candidateColumns},
+      ${input.similarity} AS "similarity"
+    FROM "EnterpriseArchive" e
+    WHERE e."deletedAt" IS NULL
+      ${filterSql(input.filters)}
+      AND e."normalizedLegalRepresentative" IS NOT NULL
+      AND (${input.condition})
+    ORDER BY ${input.orderBy}
+    LIMIT ${candidateLimit()}
+  )
+  `;
+}
+
 export function buildEnterpriseLegalRepresentativeCandidateQuery(
   input: string,
   filters: EnterpriseSearchFilters = {},
@@ -424,33 +505,80 @@ export function buildEnterpriseLegalRepresentativeCandidateQuery(
   const legalRepresentative = Prisma.sql`
     e."normalizedLegalRepresentative"
   `;
-  const exact = [...normalized].length === 2;
-  return Prisma.sql`
-    SELECT
-      ${candidateColumns},
-      ${
-        exact
-          ? fixedScore(1)
-          : Prisma.sql`
-              similarity(${legalRepresentative}, ${normalized})
-            `
-      } AS "similarity"
-    FROM "EnterpriseArchive" e
-    WHERE e."deletedAt" IS NULL
-      ${filterSql(filters)}
-      AND ${legalRepresentative} IS NOT NULL
-      AND (
-        ${
-          exact
-            ? Prisma.sql`${legalRepresentative} = ${normalized}`
-            : Prisma.sql`${legalRepresentative} % ${normalized}`
-        }
+  const similarity = Prisma.sql`
+    similarity(${legalRepresentative}, ${normalized})
+  `;
+  const escaped = escapeEnterpriseLikePattern(normalized);
+  const prefixPattern = `${escaped}%`;
+  const containsPattern = `%${escaped}%`;
+  const queryLength = [...normalized].length;
+
+  if (queryLength >= 3) {
+    return Prisma.sql`
+      WITH "legalCandidates" AS (
+        SELECT
+          ${candidateColumns},
+          ${similarity}::double precision AS "similarity"
+        FROM "EnterpriseArchive" e
+        WHERE e."deletedAt" IS NULL
+          ${filterSql(filters)}
+          AND ${legalRepresentative} IS NOT NULL
+          AND ${legalRepresentative} % ${normalized}
+        ORDER BY
+          "similarity" DESC,
+          e."updatedAt" DESC,
+          e."id" ASC
+        LIMIT ${candidateLimit()}
       )
-    ORDER BY ${
-      exact
-        ? updatedAtOrder()
-        : similarityOrder(legalRepresentative, normalized)
-    }
+      SELECT *
+      FROM "legalCandidates" e
+      WHERE e."similarity" >=
+        ${LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD}
+      ORDER BY e."similarity" DESC, e."updatedAt" DESC, e."id" ASC
+      LIMIT ${candidateLimit()}
+    `;
+  }
+
+  const branches = Prisma.join(
+    [
+      legalCandidateBranch({
+        condition: Prisma.sql`${legalRepresentative} = ${normalized}`,
+        filters,
+        orderBy: updatedAtOrder(),
+        similarity: fixedScore(1),
+      }),
+      legalCandidateBranch({
+        condition: Prisma.sql`
+          ${legalRepresentative} ILIKE ${prefixPattern} ESCAPE '\\'
+        `,
+        filters,
+        orderBy: updatedAtOrder(),
+        similarity: fixedScore(0.75),
+      }),
+      legalCandidateBranch({
+        condition: Prisma.sql`
+          ${legalRepresentative} ILIKE ${containsPattern} ESCAPE '\\'
+        `,
+        filters,
+        orderBy: similarityOrder(legalRepresentative, normalized),
+        similarity: fixedScore(0.5),
+      }),
+    ],
+    " UNION ALL ",
+  );
+
+  return Prisma.sql`
+    WITH "candidateBranches" AS (
+      ${branches}
+    ),
+    "dedupedCandidates" AS (
+      SELECT DISTINCT ON ("id") *
+      FROM "candidateBranches"
+      ORDER BY "id", "similarity" DESC, "updatedAt" DESC
+    )
+    SELECT *
+    FROM "dedupedCandidates"
+    ORDER BY "similarity" DESC, "updatedAt" DESC, "id" ASC
     LIMIT ${candidateLimit()}
   `;
 }
@@ -613,7 +741,15 @@ async function searchText(
     filters,
   );
   const candidateRows = await db.$transaction(async (tx) => {
-    if (queryLength >= 3) {
+    if (queryLength === 2) {
+      await tx.$queryRaw(Prisma.sql`
+        SELECT set_config(
+          'statement_timeout',
+          ${`${TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS}ms`},
+          true
+        )
+      `);
+    } else {
       await tx.$queryRaw(Prisma.sql`
         SELECT set_config(
           'pg_trgm.similarity_threshold',
@@ -623,16 +759,6 @@ async function searchText(
       `);
     }
     const nameRows = await tx.$queryRaw<FuzzySearchRow[]>(nameQuery);
-
-    if (queryLength >= 3) {
-      await tx.$queryRaw(Prisma.sql`
-        SELECT set_config(
-          'pg_trgm.similarity_threshold',
-          ${String(LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD)},
-          true
-        )
-      `);
-    }
     const legalRows = await tx.$queryRaw<LegalCandidateRow[]>(legalQuery);
     return { legalRows, nameRows };
   });
@@ -664,7 +790,10 @@ async function searchText(
       district: row.district,
       industry: row.industry,
       updatedAt: row.updatedAt,
-      rank: legalRepresentativeRank(Number(row.similarity)),
+      rank:
+        queryLength === 2
+          ? legalRepresentativeFallbackRank(Number(row.similarity))
+          : legalRepresentativeRank(Number(row.similarity)),
     })),
   ]);
 }

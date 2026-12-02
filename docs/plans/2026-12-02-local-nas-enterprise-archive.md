@@ -1402,56 +1402,87 @@ prisma.enterprisePhone.findMany({
 Use bounded, deterministic candidate branches. Candidate conditions may only
 use equality, escaped `ILIKE`, or the pg_trgm `%` operator. Every exact,
 prefix, contains, trigram and legal-representative branch has its own `LIMIT
-50` and deterministic `ORDER BY`; the outer query only deduplicates and ranks
-the resulting bounded candidate set. Exact and prefix matches therefore have
-their own slots and cannot be displaced by lower-confidence fuzzy rows. The
-final result is still the documented Top 30.
+50` and deterministic `ORDER BY`. Each branch SELECT that contains
+`ORDER BY`/`LIMIT` must be wrapped in parentheses before `UNION ALL`;
+PostgreSQL does not permit another top-level clause before the union keyword.
+The outer query only deduplicates and ranks the resulting bounded candidate
+set. Exact and prefix matches therefore have their own slots and cannot be
+displaced by lower-confidence fuzzy rows. The final result is still the
+documented Top 30.
+
+For queries of three or more characters there are eight name/former branches:
+current exact, former exact, current prefix, former prefix, current contains,
+former contains, current trigram and former trigram. For two-character queries
+the six equality/prefix/contains branches run as an explicit limited fallback;
+trigram branches are omitted. Prefix branches have a fixed score, so their
+pre-`LIMIT`/final same-layer ordering is `updatedAt DESC, id ASC`, not
+similarity. Former-name branches use `DISTINCT ON (enterpriseId)` before their
+branch limit, selecting the best alias by similarity and alias ID, so one
+enterprise with many historical names cannot occupy multiple slots.
 
 ```ts
 await prisma.$transaction(async (tx) => {
-  // >= 3 字符时才运行名称 trigram 分支。
-  await tx.$queryRaw(Prisma.sql`
-    SELECT set_config('pg_trgm.similarity_threshold', '0.22', true)
-  `);
-  const names = await tx.$queryRaw(/* 8 bounded name/former branches */);
-
-  // 法人使用独立候选查询，候选和评分共享同一 0.35 阈值。
-  await tx.$queryRaw(Prisma.sql`
-    SELECT set_config('pg_trgm.similarity_threshold', '0.35', true)
-  `);
+  if (queryLength === 2) {
+    await tx.$queryRaw(Prisma.sql`
+      SELECT set_config('statement_timeout', '2000ms', true)
+    `);
+  } else {
+    // >= 3 字符时名称和法人候选统一使用 0.22 `%` 候选。
+    await tx.$queryRaw(Prisma.sql`
+      SELECT set_config('pg_trgm.similarity_threshold', '0.22', true)
+    `);
+  }
+  const names = await tx.$queryRaw(/* bounded name/former branches */);
   const legalRepresentatives = await tx.$queryRaw(
-    /* one bounded legalRepresentative % query returning similarity, LIMIT 50 */
+    /* self-contained bounded legalRepresentative builder */
   );
   return [...names, ...legalRepresentatives];
 });
 ```
 
-The legal candidate query returns `similarity`; the final rank is computed by
-the shared `legalRepresentativeRank(0.35)` contract
-(`400 × similarity`, otherwise zero), so candidate generation and scoring
-cannot drift to different thresholds.
+For three-or-more-character queries the legal builder is self-contained:
+inside the same 0.22-threshold transaction it uses a bounded `%` candidate
+subquery, computes `similarity`, and applies an explicit outer
+`similarity >= 0.35` filter. The final rank uses the shared
+`legalRepresentativeRank(0.35)` contract (`400 × similarity`, otherwise zero).
+No second `set_config` or extra database round-trip is required.
 
-For normalized text of two Unicode characters, only current-name exact,
-former-name exact and legal-representative exact branches run. They use the
-existing btree indexes. Two-character queries do **not** run arbitrary middle
-`ILIKE '%xx%'`, prefix `ILIKE` or trigram `%` scans. Three-or-more-character
-queries use prefix and middle-substring `ILIKE` plus trigram candidate branches.
-Former-name middle substrings are explicitly supported and tested with a query
-whose actual pg_trgm similarity is below 0.22, proving the contains branch is
-doing the work.
+For normalized text of two Unicode characters, current/former name and legal
+representative support exact, prefix and contains matching as a limited
+fallback. PostgreSQL has no reliable 2-character trigram index for
+`ILIKE '%xx%'`; this path may scan and is explicitly **not** claimed as an
+indexed trigram match. The search transaction sets a transaction-local
+`statement_timeout` of 2,000 ms, and every fallback branch remains separately
+limited to 50. The documented 9,119-row sample archive is expected to tolerate
+this fallback. Larger archives must move to a dedicated bigram solution such
+as `pg_bigm` or a generated bigram index rather than increasing this timeout.
+Because pg_trgm returns zero similarity for two-character strings, the
+two-character fallback uses explicit branch weights: name/former-name contains
+is 500; legal exact/prefix/contains is 400/300/200. These weights are only for
+the documented limited fallback and do not change the >=3-character trigram or
+0.35 legal contracts.
+
+Three-or-more-character former-name middle substrings are explicitly supported
+and tested with a query whose actual pg_trgm similarity is below 0.22, proving
+the contains branch is doing the work.
 
 Fuzzy filters (status/industry/province/city/district) apply inside every raw
 candidate branch. PostgreSQL integration tests must run only against the
 dedicated test database and are skipped locally when
 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL` is absent. CI is required to seed at
-least 3,000 distribution-varied synthetic rows, run `ANALYZE`, and verify
-natural `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` plans separately for current
+least 3,000 distribution-varied synthetic rows, run `VACUUM (ANALYZE)` to
+flush the GIN fastupdate pending list, and verify natural
+`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` plans separately for current
 name middle substring, former name middle substring and legal representative.
 The assertions require the concrete trigram GIN index name and no full-table
-`Seq Scan` on the primary/former-name tables. A forced `enable_seqscan = off`
-plan may remain only as a supplementary diagnostic, not as the primary proof.
-These PostgreSQL assertions are not considered passed until CI or a dedicated
-test database actually runs them.
+`Seq Scan` node on the primary/former-name tables, including
+`Parallel Seq Scan`. A forced `enable_seqscan = off` plan may remain only as a
+supplementary diagnostic, not as the primary proof. On 2026-12-03 the Task9 PG
+suite was actually run against a temporary local PostgreSQL 18 ICU zh-CN
+database after all migrations: 14/14 passed. CI PostgreSQL 16 validation is
+still pending and must not be inferred from the local PG18 result. When
+`ENTERPRISE_SCHEMA_TEST_DATABASE_URL` is absent, these tests are skipped, not
+passed.
 
 Phone/email exact candidates use a deterministic order:
 

@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyEnterpriseQuery,
+  legalRepresentativeFallbackRank,
   legalRepresentativeRank,
   mergeEnterpriseSearchResults,
 } from "@/server/enterprise/search";
@@ -109,5 +110,9 @@ describe("legalRepresentativeRank", () => {
 
   it("法人相似度达到 0.35 时按 400 × similarity 计分", () => {
     expect(legalRepresentativeRank(0.35)).toBeCloseTo(140);
+  });
+
+  it("两字受限 fallback 对任意正 similarity 仍按 400 × similarity 计分", () => {
+    expect(legalRepresentativeFallbackRank(0.2)).toBeCloseTo(80);
   });
 });

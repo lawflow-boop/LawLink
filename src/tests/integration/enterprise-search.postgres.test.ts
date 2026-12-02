@@ -19,6 +19,7 @@ import {
   ENTERPRISE_NAME_SIMILARITY_THRESHOLD,
   LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
   searchEnterpriseArchives,
+  TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS,
 } from "@/server/enterprise/search";
 import { resolveEnterpriseSchemaPostgresConfig } from "@/tests/integration/enterprise-schema-postgres-config";
 
@@ -160,13 +161,13 @@ async function createEnterpriseFixture(input: {
   };
 }
 
-async function createLargeSearchCorpus(count = 1_200) {
+async function createLargeSearchCorpus(count = 5_000) {
   const suffix = randomBytes(4).toString("hex").toUpperCase();
   const updatedAt = new Date("2026-11-01T00:00:00.000Z");
   const currentPrefix = `bulk-current-${suffix}-`;
   const formerPrefix = `bulk-former-${suffix}-`;
   const legalPrefix = `bulk-legal-${suffix}-`;
-  const matching = 30;
+  const matching = 5;
   const currentIds = Array.from(
     { length: count },
     (_, index) => `${currentPrefix}${String(index + 1).padStart(5, "0")}`,
@@ -290,8 +291,12 @@ async function createLargeSearchCorpus(count = 1_200) {
   }, { timeout: 60_000 });
 
   fixtureIds.push(...currentIds, ...formerIds, ...legalIds);
-  await prisma.$executeRawUnsafe('ANALYZE "EnterpriseArchive"');
-  await prisma.$executeRawUnsafe('ANALYZE "EnterpriseFormerName"');
+  await prisma.$executeRawUnsafe(
+    'VACUUM (ANALYZE) "EnterpriseArchive"',
+  );
+  await prisma.$executeRawUnsafe(
+    'VACUUM (ANALYZE) "EnterpriseFormerName"',
+  );
 
   return {
     current: {
@@ -498,6 +503,112 @@ async function createHighConfidenceNameCorpus(count = 55) {
   };
 }
 
+async function createFormerAliasCorpus(aliasCount = 100, peers = 30) {
+  const suffix = randomBytes(4).toString("hex").toUpperCase();
+  const updatedAt = new Date("2026-11-06T00:00:00.000Z");
+  const targetId = `former-alias-${suffix}-000`;
+  const peerIds = Array.from(
+    { length: peers },
+    (_, index) =>
+      `former-alias-${suffix}-${String(index + 1).padStart(3, "0")}`,
+  );
+  const ids = [targetId, ...peerIds];
+
+  await prisma.enterpriseArchive.createMany({
+    data: ids.map((id, index) => ({
+      id,
+      name: `曾用名去重测试企业${suffix}${index}`,
+      normalizedName: `曾用名去重测试企业${suffix}${index}`,
+      unifiedSocialCreditCodeEncrypted: `former-alias-encrypted-${index}`,
+      unifiedSocialCreditCodeBlind: createHash("sha256")
+        .update(id)
+        .digest("hex"),
+      unifiedSocialCreditCodeLast4: "TEST",
+      legalRepresentative: null,
+      normalizedLegalRepresentative: null,
+      registrationStatus: "存续",
+      industry: "商务服务业",
+      province: "广东省",
+      city: "深圳市",
+      district: "南山区",
+      sourceType: "MANUAL" as const,
+      createdAt: updatedAt,
+      updatedAt,
+    })),
+  });
+  await prisma.enterpriseFormerName.createMany({
+    data: [
+      ...Array.from({ length: aliasCount }, (_, index) => ({
+        id: `${targetId}-former-${String(index).padStart(3, "0")}`,
+        enterpriseId: targetId,
+        name: `曾用名重复目标历史企业${index}有限公司`,
+        normalizedName: `曾用名重复目标历史企业${index}有限公司`,
+        isSourceManaged: false,
+        createdAt: updatedAt,
+      })),
+      ...peerIds.map((id, index) => ({
+        id: `${id}-former`,
+        enterpriseId: id,
+        name: `曾用名重复其他历史企业${index}有限公司`,
+        normalizedName: `曾用名重复其他历史企业${index}有限公司`,
+        isSourceManaged: false,
+        createdAt: updatedAt,
+      })),
+    ],
+  });
+  fixtureIds.push(...ids);
+
+  return {
+    query: "曾用名重复",
+    targetId,
+    peerIds,
+  };
+}
+
+async function createPrefixTieCorpus(count = 55) {
+  const suffix = randomBytes(4).toString("hex").toUpperCase();
+  const baseUpdatedAt = new Date("2026-11-07T00:00:00.000Z");
+  const ids = Array.from(
+    { length: count },
+    (_, index) =>
+      `prefix-tie-${suffix}-${String(index).padStart(3, "0")}`,
+  );
+
+  await prisma.enterpriseArchive.createMany({
+    data: ids.map((id, index) => {
+      const updatedAt = new Date(
+        baseUpdatedAt.getTime() - index * 60_000,
+      );
+      return {
+        id,
+        name: `前缀稳定${"甲".repeat(count - index)}有限公司`,
+        normalizedName: `前缀稳定${"甲".repeat(count - index)}有限公司`,
+        unifiedSocialCreditCodeEncrypted: `prefix-tie-encrypted-${index}`,
+        unifiedSocialCreditCodeBlind: createHash("sha256")
+          .update(id)
+          .digest("hex"),
+        unifiedSocialCreditCodeLast4: "TEST",
+        legalRepresentative: null,
+        normalizedLegalRepresentative: null,
+        registrationStatus: "存续",
+        industry: "商务服务业",
+        province: "广东省",
+        city: "深圳市",
+        district: "南山区",
+        sourceType: "MANUAL" as const,
+        createdAt: updatedAt,
+        updatedAt,
+      };
+    }),
+  });
+  fixtureIds.push(...ids);
+
+  return {
+    query: "前缀稳定",
+    expectedTop30: ids.slice(0, 30),
+  };
+}
+
 type PlanRow = {
   "QUERY PLAN": unknown;
 };
@@ -559,17 +670,26 @@ function expectNaturalTrigramPlan(
   nodes: PlanNode[],
   indexName: string,
 ) {
+  const summary = JSON.stringify(
+    nodes.map((node) => ({
+      nodeType: node["Node Type"],
+      relation: node["Relation Name"],
+      index: node["Index Name"],
+    })),
+  );
   expect(
     nodes.some((node) => node["Index Name"] === indexName),
+    summary,
   ).toBe(true);
   expect(
     nodes.some(
       (node) =>
-        node["Node Type"] === "Seq Scan" &&
+        String(node["Node Type"] ?? "").includes("Seq Scan") &&
         ["EnterpriseArchive", "EnterpriseFormerName"].includes(
           String(node["Relation Name"] ?? ""),
         ),
     ),
+    summary,
   ).toBe(false);
 }
 
@@ -746,7 +866,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
       );
       expect(nullLegal[0]).toMatchObject({
         id: nullLegalRepresentative.id,
-        rank: 800,
+        rank: 700,
       });
     });
 
@@ -789,6 +909,31 @@ describe.skipIf(postgresConfig.mode !== "run")(
         label: "法人阈值命中的企业",
         legalRepresentative: atOrAbove!.value,
       });
+      const directRows = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT set_config(
+            'pg_trgm.similarity_threshold',
+            ${String(ENTERPRISE_NAME_SIMILARITY_THRESHOLD)},
+            true
+          )
+        `;
+        return tx.$queryRaw<
+          Array<{ id: string; similarity: number }>
+        >(
+          buildEnterpriseLegalRepresentativeCandidateQuery(query),
+        );
+      });
+      expect(directRows.some((item) => item.id === belowFixture.id)).toBe(false);
+      expect(
+        directRows.find((item) => item.id === aboveFixture.id)?.similarity,
+      ).toBeGreaterThanOrEqual(LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD);
+      expect(
+        directRows.every(
+          (item) =>
+            item.similarity >= LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
+        ),
+      ).toBe(true);
+
       const results = await searchEnterpriseArchives(query, {}, prisma);
 
       expect(results.some((item) => item.id === belowFixture.id)).toBe(false);
@@ -873,7 +1018,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(results.filter((item) => item.id === target.id)).toHaveLength(1);
     });
 
-    it("两字查询只返回精确名称并按稳定顺序截断 Top30", async () => {
+    it("两字精确候选按稳定顺序截断 Top30", async () => {
       const corpus = await createTwoCharExactCorpus();
 
       const results = await searchEnterpriseArchives(
@@ -885,9 +1030,58 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(results.map((item) => item.id)).toEqual(
         corpus.expectedTop30,
       );
-      expect(results.some((item) => item.id === corpus.internalId)).toBe(
-        false,
+    });
+
+    it("两字 query 通过受限 fallback 命中当前名、曾用名和法人前缀", async () => {
+      const current = await createEnterpriseFixture({
+        label: "华为技术有限公司",
+      });
+      const former = await createEnterpriseFixture({
+        label: "远山通信有限公司",
+        formerName: "华为通信有限公司",
+      });
+      const legal = await createEnterpriseFixture({
+        label: "法人华为检索企业有限公司",
+        legalRepresentative: "华为技术",
+      });
+
+      const results = await searchEnterpriseArchives("华为", {}, prisma);
+
+      expect(results.find((item) => item.id === current.id)?.rank).toBe(700);
+      expect(results.find((item) => item.id === former.id)?.rank).toBe(700);
+      expect(
+        results.find((item) => item.id === legal.id)?.rank,
+      ).toBeGreaterThan(0);
+    });
+
+    it("固定 700 分前缀层在 LIMIT 前按 updatedAt 和 ID 稳定排序", async () => {
+      const corpus = await createPrefixTieCorpus();
+
+      const results = await searchEnterpriseArchives(
+        corpus.query,
+        {},
+        prisma,
       );
+
+      expect(results.map((item) => item.id)).toEqual(corpus.expectedTop30);
+    });
+
+    it("一家企业 100 个曾用名在 LIMIT 前按企业收敛，不挤占其他企业", async () => {
+      const corpus = await createFormerAliasCorpus();
+
+      const results = await searchEnterpriseArchives(
+        corpus.query,
+        {},
+        prisma,
+      );
+
+      expect(results).toHaveLength(30);
+      expect(results.filter((item) => item.id === corpus.targetId)).toHaveLength(
+        1,
+      );
+      expect(
+        corpus.peerIds.some((id) => results.some((item) => item.id === id)),
+      ).toBe(true);
     });
 
     it("超过 50 个精确命中时高置信分支不会被前缀或模糊结果挤出 Top30", async () => {
@@ -902,6 +1096,37 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(results.map((item) => item.id)).toEqual(
         corpus.expectedExactTop30,
       );
+    });
+
+    it("两字和三字候选 builder 在真实 PostgreSQL 中可执行", async () => {
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT set_config(
+            'pg_trgm.similarity_threshold',
+            ${String(ENTERPRISE_NAME_SIMILARITY_THRESHOLD)},
+            true
+          )
+        `;
+        await tx.$queryRaw`
+          SELECT set_config(
+            'statement_timeout',
+            ${`${TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS}ms`},
+            true
+          )
+        `;
+        await tx.$queryRaw(
+          buildEnterpriseNameCandidateQuery("华为"),
+        );
+        await tx.$queryRaw(
+          buildEnterpriseLegalRepresentativeCandidateQuery("华为"),
+        );
+        await tx.$queryRaw(
+          buildEnterpriseNameCandidateQuery("华为技术"),
+        );
+        await tx.$queryRaw(
+          buildEnterpriseLegalRepresentativeCandidateQuery("华为技术"),
+        );
+      });
     });
 
     it("数千行自然计划分别命中当前名、曾用名和法人 trigram GIN 索引", async () => {
