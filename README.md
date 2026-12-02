@@ -82,7 +82,9 @@ npm run dev
 context 均排除 `imports/`，不得把真实导出文件复制到项目目录后提交或构建镜像。
 备份会生成 `imports.tar.gz`（仅正式 xlsx，排除 `.work` 私有快照），并在
 `manifest.json` 记录 `imports_path`。恢复时按数据库 → 附件 → imports 的顺序执行，
-否则已恢复批次的源文件校验与重试会失败。
+否则已恢复批次的源文件校验与重试会失败。加密恢复必须提供
+`BACKUP_PASSPHRASE`；`restore.sh` 会先在临时 staging 中验证 manifest、
+`SHA256SUMS`、解密结果和 tar 可读性，全部成功后才执行 `pg_restore --clean`。
 
 ## 验证
 

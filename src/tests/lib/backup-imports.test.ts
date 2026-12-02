@@ -14,6 +14,7 @@ describe("企业导入源文件备份与恢复契约", () => {
     expect(backup).toContain("enterprise-aiqicha/.work");
     expect(backup).toContain('"imports_path"');
     expect(backup).toContain("database.dump storage.tar.gz imports.tar.gz");
+    expect(backup).toContain("sha256sum $CHECKSUM_FILES > SHA256SUMS");
   });
 
   it("restore.sh 使用 APP_IMPORT_DIR 并恢复 imports 归档", async () => {
@@ -26,5 +27,9 @@ describe("企业导入源文件备份与恢复契约", () => {
     );
     expect(restore).toContain("imports.tar.gz");
     expect(restore).toContain("APP_STORAGE_DIR");
+    expect(restore).toContain("BACKUP_PASSPHRASE");
+    expect(restore).toContain("sha256sum -c SHA256SUMS");
+    expect(restore).toContain("BACKUP_RESTORE_DRY_RUN");
+    expect(restore).toContain("DRY_RUN_READY");
   });
 });

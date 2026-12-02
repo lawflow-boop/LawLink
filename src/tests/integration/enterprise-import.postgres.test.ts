@@ -109,6 +109,36 @@ const createdBatchIds: string[] = [];
 const createdEnterpriseIds: string[] = [];
 const tempDirectories: string[] = [];
 
+type Deferred = {
+  promise: Promise<void>;
+  resolve: () => void;
+};
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function waitFor(signal: Promise<void>, label: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      signal,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`等待接管屏障超时：${label}`)),
+          10_000,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function workbookRow(input: SyntheticRow): unknown[] {
   const row: unknown[] = Array.from({ length: HEADERS.length }, () => null);
   row[COLUMN.name] = input.name;
@@ -1119,35 +1149,49 @@ describe.skipIf(postgresConfig.mode !== "run")(
         },
       });
 
-      const takeover = await applyEnterpriseImport({
+      const newWorkerClaimed = deferred();
+      const releaseNewWorker = deferred();
+      const takeoverPromise = applyEnterpriseImport({
         batchId: preview.batchId,
         importRoot,
         tempDirectory: importRoot,
         now: new Date("2026-12-03T12:05:00.000Z"),
         leaseDurationMs: 60_000,
+        hooks: {
+          afterClaim: async () => {
+            newWorkerClaimed.resolve();
+            await releaseNewWorker.promise;
+          },
+        },
       });
+      await waitFor(newWorkerClaimed.promise, "新 worker 获得租约");
+
+      try {
+        await expect(
+          renewEnterpriseImportBatchLease({
+            batchId: preview.batchId,
+            processingToken: oldClaim.processingToken!,
+            now: new Date("2026-12-03T12:06:00.000Z"),
+            leaseDurationMs: 60_000,
+          }),
+        ).rejects.toThrow("租约");
+        const staleCommit = await prisma.enterpriseImportBatch.updateMany({
+          where: {
+            id: preview.batchId,
+            processingToken: oldClaim.processingToken!,
+            status: "RUNNING",
+          },
+          data: { status: "COMPLETED" },
+        });
+        expect(staleCommit.count).toBe(0);
+      } finally {
+        releaseNewWorker.resolve();
+      }
+      const takeover = await takeoverPromise;
       expect(takeover).toMatchObject({
         status: "COMPLETED",
         insertedRows: 2,
       });
-
-      await expect(
-        renewEnterpriseImportBatchLease({
-          batchId: preview.batchId,
-          processingToken: oldClaim.processingToken!,
-          now: new Date("2026-12-03T12:06:00.000Z"),
-          leaseDurationMs: 60_000,
-        }),
-      ).rejects.toThrow("租约");
-      const staleCommit = await prisma.enterpriseImportBatch.updateMany({
-        where: {
-          id: preview.batchId,
-          processingToken: oldClaim.processingToken!,
-          status: "RUNNING",
-        },
-        data: { status: "COMPLETED" },
-      });
-      expect(staleCommit.count).toBe(0);
 
       const finalBatch =
         await prisma.enterpriseImportBatch.findUniqueOrThrow({

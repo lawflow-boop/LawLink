@@ -9,27 +9,44 @@
  * 本测试扫描全仓 action/targetType 字面量做元断言，防止同类回归。
  */
 import { describe, expect, it } from "vitest";
-import { execSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { auditActionLabel, auditTargetLabel } from "@/lib/audit-labels";
 
-function scan(pattern: string): string[] {
-  const out = execSync(`grep -rhoE '${pattern}' src/server src/app src/lib || true`, {
-    encoding: "utf-8",
-    cwd: process.cwd()
+const sourceRoots = ["src/server", "src/app", "src/lib"].map((item) =>
+  path.join(process.cwd(), item),
+);
+
+function sourceFiles(directory: string): string[] {
+  if (!fs.existsSync(directory)) return [];
+  return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const fullPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) return sourceFiles(fullPath);
+    return /\.(?:ts|tsx)$/.test(entry.name) ? [fullPath] : [];
   });
-  return [...new Set([...out.matchAll(/"([A-Za-z_]+)"/g)].map((m) => m[1]))].sort();
+}
+
+function scan(pattern: RegExp): string[] {
+  const values = sourceRoots.flatMap((root) =>
+    sourceFiles(root).flatMap((file) =>
+      [...fs.readFileSync(file, "utf8").matchAll(pattern)].flatMap((match) =>
+        match[1] ? [match[1]] : [],
+      ),
+    ),
+  );
+  return [...new Set(values)].sort();
 }
 
 describe("审计动作标签", () => {
   it("全仓每个 action 都能拼出中文，不落到「其他操作」", () => {
-    const actions = scan('action: ?"[A-Z_]+"');
+    const actions = scan(/action:\s*"([A-Z_]+)"/g);
     expect(actions.length).toBeGreaterThan(150); // 扫描确实生效
     const degraded = actions.filter((a) => auditActionLabel(a) === "其他操作（详见技术详情）");
     expect(degraded, `以下动作缺词条，请补 src/lib/audit-labels.ts 的 words：\n${degraded.join("\n")}`).toEqual([]);
   });
 
   it("全仓每个 targetType 都有中文标签，不落到「其他对象」", () => {
-    const types = scan('targetType: ?"[A-Za-z]+"');
+    const types = scan(/targetType:\s*"([A-Za-z_]+)"/g);
     expect(types.length).toBeGreaterThan(40);
     const degraded = types.filter((t) => auditTargetLabel(t) === "其他对象");
     expect(degraded, `以下对象缺标签，请补 src/lib/audit-labels.ts 的 targetLabels：\n${degraded.join("\n")}`).toEqual([]);
@@ -40,5 +57,11 @@ describe("审计动作标签", () => {
     expect(auditActionLabel("ARCHIVE_BORROW_RETURN")).toBe("归档 · 借阅 · 归还");
     expect(auditActionLabel("USER_TOTP_REBIND_RESET")).toBe("用户 · 二次验证 · 重新绑定 · 重置");
     expect(auditTargetLabel("ArchiveBorrowRequest")).toBe("案卷借阅申请");
+    expect(auditActionLabel("ENTERPRISE_IMPORT_JANITOR")).toBe(
+      "企业 · 导入 · 清理",
+    );
+    expect(auditTargetLabel("EnterpriseImportBatch")).toBe(
+      "企业导入批次",
+    );
   });
 });

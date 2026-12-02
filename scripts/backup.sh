@@ -133,6 +133,19 @@ elif [ "${BACKUP_ALLOW_PLAINTEXT:-}" != "true" ]; then
   echo "警告: 设置 BACKUP_PASSPHRASE 可自动加密；确认接受明文请设 BACKUP_ALLOW_PLAINTEXT=true。"
 fi
 
+CHECKSUM_FILES="manifest.json"
+for f in database.dump storage.tar.gz imports.tar.gz; do
+  if [ -f "${BACKUP_PATH}/${f}.enc" ]; then
+    CHECKSUM_FILES="${CHECKSUM_FILES} ${f}.enc"
+  elif [ -f "${BACKUP_PATH}/${f}" ]; then
+    CHECKSUM_FILES="${CHECKSUM_FILES} ${f}"
+  fi
+done
+(
+  cd "$BACKUP_PATH"
+  sha256sum $CHECKSUM_FILES > SHA256SUMS
+)
+
 echo ""
 echo "=== 备份完成 ==="
 echo "路径: ${BACKUP_PATH}"

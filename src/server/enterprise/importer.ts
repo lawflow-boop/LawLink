@@ -66,11 +66,15 @@ const MAX_RETURNED_ISSUES = 100;
 const PROCESS_BATCH_SIZE = 500;
 const DEFAULT_LEASE_DURATION_MS = 5 * 60_000;
 const WORK_DIRECTORY = ".work";
-const WORK_MARKER = ".lawlink-enterprise-import-work.json";
 const WORK_LEASE_DURATION_MS = 30 * 60_000;
+const WORK_CLAIM_GRACE_MS = 5 * 60_000;
 const DEFAULT_STALE_WORK_MS = 24 * 60 * 60_000;
 const DEFAULT_STALE_SOURCE_MS = 24 * 60 * 60_000;
-const MAX_WORK_MARKER_BYTES = 4096;
+const MAX_WORK_LEASE_BYTES = 4096;
+const WORK_LEASE_FILE =
+  /^lease-(\d{13})-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.json$/i;
+const WORK_CLAIM_FILE =
+  /^claim-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i;
 const TRANSACTION_OPTIONS = {
   maxWait: 10_000,
   timeout: 120_000,
@@ -98,6 +102,9 @@ export type EnterpriseImportPreviewInput = ImportRootOptions & {
 export type EnterpriseImportApplyInput = ImportRootOptions & {
   batchId: string;
   leaseDurationMs?: number;
+  hooks?: {
+    afterClaim?: (input: { batchId: string }) => Promise<void>;
+  };
 };
 
 export type SafeImportIssue = {
@@ -323,12 +330,13 @@ type SnapshotFile = {
   size: number;
 };
 
-type WorkMarker = {
+type WorkLease = {
   workspaceId: string;
+  leaseId: string;
   state: "ACTIVE";
   pid: number;
   createdAt: string;
-  updatedAt: string;
+  issuedAt: string;
   leaseUntil: string;
 };
 
@@ -353,24 +361,35 @@ function reportFsFailure(
   );
 }
 
-async function writeWorkMarker(
+async function writeWorkLeaseFile(
   workPath: string,
-  marker: WorkMarker,
-  exclusive: boolean,
-): Promise<void> {
-  const markerPath = path.join(workPath, WORK_MARKER);
-  const handle = await open(
-    markerPath,
-    exclusive ? "wx" : "w",
-    0o600,
-  );
+  lease: WorkLease,
+): Promise<string> {
+  const fileName = `${lease.leaseId}.json`;
+  const leasePath = path.join(workPath, fileName);
+  const handle = await open(leasePath, "wx", 0o600);
   try {
-    await handle.writeFile(`${JSON.stringify(marker)}\n`, "utf8");
+    await handle.writeFile(`${JSON.stringify(lease)}\n`, "utf8");
     await handle.sync();
   } finally {
     await handle.close();
   }
-  await chmod(markerPath, 0o600);
+  await chmod(leasePath, 0o600);
+  return fileName;
+}
+
+async function assertWorkNotClaimed(
+  work: PrivateWorkDirectory,
+): Promise<void> {
+  const entries = await readdir(work.path).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    },
+  );
+  if (entries.some((entry) => WORK_CLAIM_FILE.test(entry))) {
+    throw new ActionError("企业导入私有快照已被清理接管，请重试");
+  }
 }
 
 async function createPrivateWorkDirectory(
@@ -394,19 +413,19 @@ async function createPrivateWorkDirectory(
     if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
       throw new ActionError("企业导入私有快照目录不安全");
     }
-    await writeWorkMarker(
+    await writeWorkLeaseFile(
       workPath,
       {
         workspaceId: id,
+        leaseId: `lease-${createdAt.getTime()}-${randomUUID()}`,
         state: "ACTIVE",
         pid: process.pid,
         createdAt: createdAt.toISOString(),
-        updatedAt: createdAt.toISOString(),
+        issuedAt: createdAt.toISOString(),
         leaseUntil: new Date(
           createdAt.getTime() + WORK_LEASE_DURATION_MS,
         ).toISOString(),
       },
-      true,
     );
     return {
       path: workPath,
@@ -434,20 +453,45 @@ async function refreshPrivateWorkLease(
   work: PrivateWorkDirectory,
   now = new Date(),
 ): Promise<void> {
-  await writeWorkMarker(
+  await assertWorkNotClaimed(work);
+  const leaseId = `lease-${now.getTime()}-${randomUUID()}`;
+  const leaseFile = await writeWorkLeaseFile(
     work.path,
     {
       workspaceId: work.id,
+      leaseId,
       state: "ACTIVE",
       pid: process.pid,
       createdAt: work.createdAt.toISOString(),
-      updatedAt: now.toISOString(),
+      issuedAt: now.toISOString(),
       leaseUntil: new Date(
         now.getTime() + WORK_LEASE_DURATION_MS,
       ).toISOString(),
     },
-    false,
   );
+  let entries: string[] = [];
+  try {
+    entries = await readdir(work.path);
+  } catch (error) {
+    reportFsFailure(
+      work.logger,
+      "enterprise_import_work_lease_scan_failed",
+      work.id,
+      error,
+    );
+    return;
+  }
+  for (const entry of entries) {
+    if (entry === `${leaseFile}` || !WORK_LEASE_FILE.test(entry)) continue;
+    await unlink(path.join(work.path, entry)).catch((error) => {
+      reportFsFailure(
+        work.logger,
+        "enterprise_import_work_lease_cleanup_failed",
+        work.id,
+        error,
+      );
+    });
+  }
 }
 
 async function removePrivateWorkDirectory(
@@ -1235,6 +1279,7 @@ export async function previewEnterpriseImport(
     const published = await db.$transaction(
       async (tx) => {
         await lockEnterpriseImportFile(tx, snapshot.sha256);
+        await assertWorkNotClaimed(work);
         const concurrent = await tx.enterpriseImportBatch.findUnique({
           where: { fileSha256: snapshot.sha256 },
         });
@@ -1980,6 +2025,7 @@ export async function applyEnterpriseImport(
     processingToken,
     now: clock(),
   });
+  await input.hooks?.afterClaim?.({ batchId: input.batchId });
 
   return withPrivateWorkDirectory(importRoot, async (work) => {
     await refreshPrivateWorkLease(work, clock());
@@ -2164,6 +2210,7 @@ export type EnterpriseImportJanitorOptions = {
   db?: PrismaClient;
   now?: Date;
   staleWorkMs?: number;
+  workGraceMs?: number;
   staleSourceMs?: number;
   logger?: { warn(message: string): void };
 };
@@ -2184,51 +2231,153 @@ function normalizedStaleMs(value: number | undefined, fallback: number) {
   return Math.floor(staleMs);
 }
 
+function normalizedGraceMs(value: number | undefined, fallback: number) {
+  const graceMs = value ?? fallback;
+  if (!Number.isFinite(graceMs) || graceMs < 0) {
+    throw new ActionError("企业导入 janitor grace 不能为负数");
+  }
+  return Math.floor(graceMs);
+}
+
 function safeDate(value: unknown): Date | null {
   if (typeof value !== "string") return null;
   const parsed = new Date(value);
   return Number.isFinite(parsed.getTime()) ? parsed : null;
 }
 
-async function readWorkMarker(
+type WorkLeaseScan = {
+  latest: WorkLease | null;
+  invalidLeaseFiles: number;
+};
+
+async function readWorkLeaseFile(
   workPath: string,
   workspaceId: string,
-): Promise<WorkMarker | null> {
-  const markerPath = path.join(workPath, WORK_MARKER);
-  const metadata = await lstat(markerPath).catch(() => null);
+  fileName: string,
+): Promise<WorkLease | null> {
+  const match = fileName.match(WORK_LEASE_FILE);
+  if (!match) return null;
+  const leasePath = path.join(workPath, fileName);
+  const metadata = await lstat(leasePath).catch(() => null);
   if (
     !metadata ||
     metadata.isSymbolicLink() ||
     !metadata.isFile() ||
-    metadata.size > MAX_WORK_MARKER_BYTES
+    metadata.size > MAX_WORK_LEASE_BYTES
   ) {
     return null;
   }
   try {
-    const parsed = JSON.parse(await readFile(markerPath, "utf8")) as unknown;
+    const parsed = JSON.parse(await readFile(leasePath, "utf8")) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return null;
     }
-    const marker = parsed as Record<string, unknown>;
+    const lease = parsed as Record<string, unknown>;
     if (
-      marker.workspaceId !== workspaceId ||
-      marker.state !== "ACTIVE" ||
-      !safeDate(marker.createdAt) ||
-      !safeDate(marker.updatedAt) ||
-      !safeDate(marker.leaseUntil)
+      lease.workspaceId !== workspaceId ||
+      lease.leaseId !== fileName.slice(0, -".json".length) ||
+      lease.state !== "ACTIVE" ||
+      !safeDate(lease.createdAt) ||
+      !safeDate(lease.issuedAt) ||
+      !safeDate(lease.leaseUntil)
     ) {
       return null;
     }
-    return marker as WorkMarker;
+    return lease as WorkLease;
   } catch {
     return null;
   }
+}
+
+async function scanWorkLeases(
+  workPath: string,
+  workspaceId: string,
+): Promise<WorkLeaseScan> {
+  const entries = await readdir(workPath).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    },
+  );
+  let latest: WorkLease | null = null;
+  let invalidLeaseFiles = 0;
+  for (const entry of entries) {
+    if (!entry.startsWith("lease-")) continue;
+    const lease = await readWorkLeaseFile(workPath, workspaceId, entry);
+    if (!lease) {
+      invalidLeaseFiles += 1;
+      continue;
+    }
+    if (
+      !latest ||
+      Date.parse(lease.issuedAt) > Date.parse(latest.issuedAt) ||
+      (lease.issuedAt === latest.issuedAt &&
+        Date.parse(lease.leaseUntil) > Date.parse(latest.leaseUntil))
+    ) {
+      latest = lease;
+    }
+  }
+  return { latest, invalidLeaseFiles };
+}
+
+function workLeaseIsStale(input: {
+  scan: WorkLeaseScan;
+  originalDirectoryMtimeMs: number;
+  now: Date;
+  staleWorkMs: number;
+  workGraceMs: number;
+}): boolean {
+  if (input.scan.latest) {
+    return (
+      input.now.getTime() - Date.parse(input.scan.latest.leaseUntil) >=
+      input.staleWorkMs
+    );
+  }
+  return (
+    input.now.getTime() - input.originalDirectoryMtimeMs >=
+    input.staleWorkMs + input.workGraceMs
+  );
+}
+
+async function createWorkClaim(
+  workPath: string,
+  workspaceId: string,
+  now: Date,
+): Promise<string> {
+  const claimId = `claim-${randomUUID()}`;
+  const claimPath = path.join(workPath, `${claimId}.json`);
+  const handle = await open(claimPath, "wx", 0o600);
+  try {
+    await handle.writeFile(
+      `${JSON.stringify({
+        workspaceId,
+        claimId,
+        pid: process.pid,
+        createdAt: now.toISOString(),
+      })}\n`,
+      "utf8",
+    );
+    await handle.sync();
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    await unlink(claimPath).catch(() => undefined);
+    throw error;
+  }
+  try {
+    await handle.close();
+  } catch (error) {
+    await unlink(claimPath).catch(() => undefined);
+    throw error;
+  }
+  await chmod(claimPath, 0o600);
+  return claimPath;
 }
 
 async function cleanupStaleWorkDirectories(input: {
   importRoot: string;
   now: Date;
   staleWorkMs: number;
+  workGraceMs: number;
   result: EnterpriseImportJanitorResult;
   fsCodes: Set<string>;
 }): Promise<void> {
@@ -2269,17 +2418,18 @@ async function cleanupStaleWorkDirectories(input: {
         input.result.failures += 1;
         continue;
       }
-      const marker = await readWorkMarker(workPath, entry.name);
-      const leaseUntil = marker ? safeDate(marker.leaseUntil) : null;
-      if (!marker || !leaseUntil) {
-        input.fsCodes.add("INVALID_MARKER");
+      const initialLeaseScan = await scanWorkLeases(workPath, entry.name);
+      if (!initialLeaseScan.latest && initialLeaseScan.invalidLeaseFiles > 0) {
+        input.fsCodes.add("INVALID_LEASE");
         input.result.failures += 1;
-        continue;
       }
-      if (
-        input.now.getTime() - leaseUntil.getTime() <
-        input.staleWorkMs
-      ) {
+      if (!workLeaseIsStale({
+        scan: initialLeaseScan,
+        originalDirectoryMtimeMs: metadata.mtimeMs,
+        now: input.now,
+        staleWorkMs: input.staleWorkMs,
+        workGraceMs: input.workGraceMs,
+      })) {
         continue;
       }
       const resolvedWorkRoot = path.resolve(workRoot);
@@ -2292,8 +2442,54 @@ async function cleanupStaleWorkDirectories(input: {
         input.result.failures += 1;
         continue;
       }
-      await rm(resolvedWork, { recursive: true, force: true });
-      input.result.deletedWorkDirectories += 1;
+      const currentEntries = await readdir(resolvedWork);
+      let anotherClaimActive = false;
+      for (const fileName of currentEntries) {
+        if (!WORK_CLAIM_FILE.test(fileName)) continue;
+        const claimPath = path.join(resolvedWork, fileName);
+        const claimMetadata = await lstat(claimPath).catch(() => null);
+        if (
+          claimMetadata &&
+          input.now.getTime() - claimMetadata.mtimeMs <=
+            input.workGraceMs
+        ) {
+          anotherClaimActive = true;
+          break;
+        }
+        await unlink(claimPath).catch(() => undefined);
+      }
+      if (anotherClaimActive) continue;
+
+      const claimPath = await createWorkClaim(
+        resolvedWork,
+        entry.name,
+        input.now,
+      );
+      let deleted = false;
+      try {
+        const confirmedLeaseScan = await scanWorkLeases(
+          resolvedWork,
+          entry.name,
+        );
+        if (
+          !workLeaseIsStale({
+            scan: confirmedLeaseScan,
+            originalDirectoryMtimeMs: metadata.mtimeMs,
+            now: input.now,
+            staleWorkMs: input.staleWorkMs,
+            workGraceMs: input.workGraceMs,
+          })
+        ) {
+          continue;
+        }
+        await rm(resolvedWork, { recursive: true, force: true });
+        deleted = true;
+        input.result.deletedWorkDirectories += 1;
+      } finally {
+        if (!deleted) {
+          await unlink(claimPath).catch(() => undefined);
+        }
+      }
     } catch (error) {
       input.fsCodes.add(safeFsCode(error));
       input.result.failures += 1;
@@ -2420,6 +2616,10 @@ export async function cleanupStaleEnterpriseImports(
     options.staleWorkMs,
     DEFAULT_STALE_WORK_MS,
   );
+  const workGraceMs = normalizedGraceMs(
+    options.workGraceMs,
+    WORK_CLAIM_GRACE_MS,
+  );
   const staleSourceMs = normalizedStaleMs(
     options.staleSourceMs,
     DEFAULT_STALE_SOURCE_MS,
@@ -2447,6 +2647,7 @@ export async function cleanupStaleEnterpriseImports(
       importRoot,
       now,
       staleWorkMs,
+      workGraceMs,
       result,
       fsCodes,
     });

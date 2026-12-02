@@ -1,28 +1,38 @@
 #!/bin/bash
 # LawLink 数据恢复脚本
 # 用法: ./scripts/restore.sh <备份目录>
-# 例如: ./scripts/restore.sh ./backups/20260524_020000
+# 加密备份需设置 BACKUP_PASSPHRASE；BACKUP_RESTORE_DRY_RUN=1 只做预检与 staging。
 
 set -euo pipefail
 
 BACKUP_PATH="${1:?用法: $0 <备份目录路径>}"
 
 if [ ! -d "$BACKUP_PATH" ]; then
-  echo "错误: 备份目录不存在: $BACKUP_PATH"
+  echo "错误: 备份目录不存在: $BACKUP_PATH" >&2
   exit 1
 fi
 
-# 从 .env 读取
 if [ -f .env ]; then
+  # shellcheck disable=SC1091
   source .env
 fi
 
 DB_URL="${DATABASE_URL:-}"
 STORAGE_DIR="${APP_STORAGE_DIR:-./storage}"
 IMPORT_DIR="${APP_IMPORT_DIR:-./imports}"
+MANIFEST_FILE="${BACKUP_PATH}/manifest.json"
+CHECKSUM_FILE="${BACKUP_PATH}/SHA256SUMS"
 
 if [ -z "$DB_URL" ]; then
-  echo "错误: DATABASE_URL 未设置"
+  echo "错误: DATABASE_URL 未设置" >&2
+  exit 1
+fi
+if [ ! -f "$MANIFEST_FILE" ]; then
+  echo "错误: manifest.json 缺失" >&2
+  exit 1
+fi
+if [ ! -f "$CHECKSUM_FILE" ]; then
+  echo "错误: SHA256SUMS 缺失，拒绝恢复" >&2
   exit 1
 fi
 
@@ -32,9 +42,94 @@ DB_NAME=$(echo "$DB_URL" | sed -E 's/.*\/([^?]+).*/\1/')
 DB_USER=$(echo "$DB_URL" | sed -E 's/.*:\/\/([^:]+):.*/\1/')
 DB_PASS=$(echo "$DB_URL" | sed -E 's/.*:\/\/[^:]+:([^@]+)@.*/\1/')
 
-DUMP_FILE="${BACKUP_PATH}/database.dump"
-STORAGE_FILE="${BACKUP_PATH}/storage.tar.gz"
-IMPORT_FILE="${BACKUP_PATH}/imports.tar.gz"
+node - "$MANIFEST_FILE" <<'NODE'
+const fs = require("node:fs");
+const manifestPath = process.argv[2];
+const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+if (!manifest || typeof manifest !== "object") throw new Error("manifest 不是对象");
+if (!Array.isArray(manifest.files)) throw new Error("manifest.files 缺失");
+if (!Array.isArray(manifest.restore_order)) throw new Error("manifest.restore_order 缺失");
+for (const name of ["database.dump", "storage.tar.gz"]) {
+  if (!manifest.restore_order.includes(name)) throw new Error(`restore_order 缺少 ${name}`);
+}
+NODE
+
+(
+  cd "$BACKUP_PATH"
+  sha256sum -c SHA256SUMS
+)
+
+artifact_for() {
+  local name="$1"
+  if [ -f "${BACKUP_PATH}/${name}.enc" ]; then
+    printf '%s\n' "${BACKUP_PATH}/${name}.enc"
+  elif [ -f "${BACKUP_PATH}/${name}" ]; then
+    printf '%s\n' "${BACKUP_PATH}/${name}"
+  fi
+}
+
+DB_ARTIFACT=$(artifact_for database.dump)
+STORAGE_ARTIFACT=$(artifact_for storage.tar.gz)
+IMPORT_ARTIFACT=$(artifact_for imports.tar.gz)
+
+if [ -z "$DB_ARTIFACT" ]; then
+  echo "错误: 数据库备份缺失" >&2
+  exit 1
+fi
+if [ -z "${BACKUP_PASSPHRASE:-}" ]; then
+  for artifact in "$DB_ARTIFACT" "$STORAGE_ARTIFACT" "$IMPORT_ARTIFACT"; do
+    case "$artifact" in
+      *.enc)
+        echo "错误: 加密备份缺少 BACKUP_PASSPHRASE" >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
+
+STAGING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/lawlink-restore.XXXXXX")
+trap 'rm -rf "$STAGING_DIR"' EXIT
+
+stage_artifact() {
+  local name="$1"
+  local artifact="$2"
+  local required="$3"
+  if [ -z "$artifact" ]; then
+    if [ "$required" = "true" ]; then
+      echo "错误: 缺少 ${name}" >&2
+      exit 1
+    fi
+    return 0
+  fi
+  case "$artifact" in
+    *.enc)
+      openssl enc -d -aes-256-cbc -pbkdf2 \
+        -in "$artifact" \
+        -out "${STAGING_DIR}/${name}" \
+        -pass env:BACKUP_PASSPHRASE
+      ;;
+    *)
+      cp "$artifact" "${STAGING_DIR}/${name}"
+      ;;
+  esac
+  chmod 600 "${STAGING_DIR}/${name}"
+}
+
+stage_artifact database.dump "$DB_ARTIFACT" true
+stage_artifact storage.tar.gz "$STORAGE_ARTIFACT" false
+stage_artifact imports.tar.gz "$IMPORT_ARTIFACT" false
+
+if [ -f "${STAGING_DIR}/storage.tar.gz" ]; then
+  tar tzf "${STAGING_DIR}/storage.tar.gz" >/dev/null
+fi
+if [ -f "${STAGING_DIR}/imports.tar.gz" ]; then
+  tar tzf "${STAGING_DIR}/imports.tar.gz" >/dev/null
+fi
+
+if [ "${BACKUP_RESTORE_DRY_RUN:-}" = "1" ]; then
+  echo "DRY_RUN_READY"
+  exit 0
+fi
 
 echo "=== LawLink 数据恢复 ==="
 echo "备份: ${BACKUP_PATH}"
@@ -47,42 +142,33 @@ if [ "$CONFIRM" != "YES" ]; then
   exit 0
 fi
 
-# 恢复顺序：先数据库，再附件，再企业导入源文件。导入批次只引用最终 xlsx；
-# 数据库恢复后必须恢复 imports，后续重试/审计才能找到原文件。
-# 1. 恢复数据库
-if [ -f "$DUMP_FILE" ]; then
-  echo "[1/3] 恢复数据库..."
-  PGPASSWORD="$DB_PASS" pg_restore \
-    -h "$DB_HOST" \
-    -p "$DB_PORT" \
-    -U "$DB_USER" \
-    -d "$DB_NAME" \
-    --clean \
-    --if-exists \
-    --no-owner \
-    "$DUMP_FILE"
-  echo "  数据库恢复完成"
+# 所有源文件已在 staging 完成解密、SHA256 与 tar 可读性验证。
+# 从这里开始才允许执行破坏性的 pg_restore --clean。
+echo "[1/3] 恢复数据库..."
+PGPASSWORD="$DB_PASS" pg_restore \
+  -h "$DB_HOST" \
+  -p "$DB_PORT" \
+  -U "$DB_USER" \
+  -d "$DB_NAME" \
+  --clean \
+  --if-exists \
+  --no-owner \
+  "${STAGING_DIR}/database.dump"
+
+echo "[2/3] 恢复文件存储..."
+if [ -f "${STAGING_DIR}/storage.tar.gz" ]; then
+  tar xzf "${STAGING_DIR}/storage.tar.gz" \
+    -C "$(dirname "$STORAGE_DIR" 2>/dev/null || echo ".")"
 else
-  echo "[1/3] 跳过: 未找到数据库备份文件"
+  echo "  跳过: 备份中无文件存储"
 fi
 
-# 2. 恢复文件存储
-if [ -f "$STORAGE_FILE" ]; then
-  echo "[2/3] 恢复文件存储..."
-  tar xzf "$STORAGE_FILE" -C "$(dirname "$STORAGE_DIR" 2>/dev/null || echo ".")"
-  echo "  文件存储恢复完成"
-else
-  echo "[2/3] 跳过: 未找到文件存储备份"
-fi
-
-# 3. 恢复企业导入源文件
-if [ -f "$IMPORT_FILE" ]; then
-  echo "[3/3] 恢复企业导入源文件..."
+echo "[3/3] 恢复企业导入源文件..."
+if [ -f "${STAGING_DIR}/imports.tar.gz" ]; then
   mkdir -p "$IMPORT_DIR"
-  tar xzf "$IMPORT_FILE" -C "$IMPORT_DIR"
-  echo "  企业导入源文件恢复完成"
+  tar xzf "${STAGING_DIR}/imports.tar.gz" -C "$IMPORT_DIR"
 else
-  echo "[3/3] 跳过: 未找到企业导入源文件备份"
+  echo "  跳过: 备份中无企业导入源文件"
 fi
 
 echo ""
