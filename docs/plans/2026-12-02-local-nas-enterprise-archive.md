@@ -1723,8 +1723,8 @@ git commit -m "feat: expose enterprise archive queries"
   不逐企业查询。
 - `getEnterpriseSession` 提供 API-safe 判权：未登录返回 `null`，无企业权限抛
   `ActionError`；现有 `requireEnterpriseSession` 的 redirect 行为保持不变。
-- 新增 `enterprise-actions.postgres.test.ts` 6 例、更新
-  `enterprise-access.postgres.test.ts` 为 6 例，共 12 例已在隔离 PostgreSQL
+- 新增 `enterprise-actions.postgres.test.ts` 7 例、更新
+  `enterprise-access.postgres.test.ts` 为 6 例，共 13 例已在隔离 PostgreSQL
   18.1 临时库实际通过：唯一 USCC 搜索审计、详情解密与 Client 关联、软删除剔除、
   search 快照与并发软删除、detail 并发软删除等待、B→A 导入锁与 A/B 搜索并发
   无 40P01、email reveal 审计与软删除拒绝。

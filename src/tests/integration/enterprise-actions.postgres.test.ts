@@ -18,7 +18,10 @@ import {
   searchEnterprises,
   type EnterpriseSearchActionDatabase,
 } from "@/server/enterprise/actions";
-import type { EnterpriseSearchResult } from "@/server/enterprise/search";
+import {
+  searchEnterpriseArchives as searchEnterpriseCore,
+  type EnterpriseSearchResult,
+} from "@/server/enterprise/search";
 import {
   getEnterpriseArchive,
   type EnterpriseDetailDatabase,
@@ -485,6 +488,56 @@ describe.skipIf(postgresConfig.mode !== "run")(
       });
       releaseImport.resolve();
       await expect(importLockPromise).resolves.toBeUndefined();
+    }, 20_000);
+
+    it("搜索核心与投影同快照，并发改名当前响应旧值下一响应新值", async () => {
+      const fixture = await createFixture();
+      const searched = deferred();
+      const release = deferred();
+      const oldName = "企业查询接口集成测试有限公司";
+      const newName = "企业查询接口并发新名称有限公司";
+      const first = searchEnterprises(
+        { query: FULL_USCC },
+        {
+          requireEnterpriseSession: async () => actorSession(),
+          db: prisma as unknown as EnterpriseSearchActionDatabase,
+          searchEnterpriseArchives: async (query, options, db) => {
+            const results = await searchEnterpriseCore(query, options, db);
+            searched.resolve();
+            await release.promise;
+            return results;
+          },
+          auditTx: auditWith,
+        },
+      );
+      await waitFor(searched.promise, "Task9 搜索已建立快照");
+
+      await prisma.enterpriseArchive.update({
+        where: { id: fixture.enterpriseId },
+        data: {
+          name: newName,
+          normalizedName: newName,
+        },
+      });
+      release.resolve();
+
+      await expect(first).resolves.toMatchObject({
+        total: 1,
+        items: [{ id: fixture.enterpriseId, name: oldName }],
+      });
+      await expect(
+        searchEnterprises(
+          { query: FULL_USCC },
+          {
+            requireEnterpriseSession: async () => actorSession(),
+            db: prisma as unknown as EnterpriseSearchActionDatabase,
+            auditTx: auditWith,
+          },
+        ),
+      ).resolves.toMatchObject({
+        total: 1,
+        items: [{ id: fixture.enterpriseId, name: newName }],
+      });
     }, 20_000);
 
     it("详情持有企业锁时并发软删除等待事务提交", async () => {

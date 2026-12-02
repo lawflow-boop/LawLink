@@ -97,7 +97,7 @@ export type EnterpriseSearchActionDeps = {
   searchEnterpriseArchives?: (
     input: string,
     options: EnterpriseSearchOptions,
-    db: EnterpriseSearchActionDatabase,
+    db: EnterpriseSearchDatabase,
   ) => Promise<EnterpriseSearchResult[]>;
   db?: EnterpriseSearchActionDatabase;
   decryptUscc?: typeof decryptEnterpriseUscc;
@@ -126,6 +126,22 @@ function maskedValue(last4: string): string {
   return `***${last4}`;
 }
 
+function searchDatabaseFromTransaction(
+  tx: Prisma.TransactionClient,
+): EnterpriseSearchDatabase {
+  const flatTransaction = async <T>(
+    callback: (client: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> => callback(tx);
+  return {
+    enterpriseArchive: tx.enterpriseArchive,
+    enterpriseIdentifier: tx.enterpriseIdentifier,
+    enterprisePhone: tx.enterprisePhone,
+    enterpriseEmail: tx.enterpriseEmail,
+    $queryRaw: tx.$queryRaw.bind(tx),
+    $transaction: flatTransaction as EnterpriseSearchDatabase["$transaction"],
+  };
+}
+
 export async function searchEnterprises(
   input: SearchEnterprisesInput,
   deps: EnterpriseSearchActionDeps = {},
@@ -151,42 +167,31 @@ export async function searchEnterprises(
   const db =
     deps.db ?? (prisma as unknown as EnterpriseSearchActionDatabase);
   const search =
-    deps.searchEnterpriseArchives ??
-    ((
-      query: string,
-      options: EnterpriseSearchOptions,
-      searchDb: EnterpriseSearchActionDatabase,
-    ) =>
-      searchEnterpriseArchives(
-        query,
-        options,
-        searchDb as unknown as EnterpriseSearchDatabase,
-      ));
+    deps.searchEnterpriseArchives ?? searchEnterpriseArchives;
   const decryptUscc = deps.decryptUscc ?? decryptEnterpriseUscc;
   const writeAudit = deps.auditTx ?? auditTx;
 
   try {
-    const results = await search(
-      parsed.query,
-      { filters: mappedFilters(parsed.filters) },
-      db,
-    );
-    const atLimit = results.length >= ENTERPRISE_SEARCH_PAGE_SIZE;
-    const resultIds = [...new Set(results.map((result) => result.id))];
-    if (resultIds.length === 0) {
-      return enterpriseSearchResponseSchema.parse({
-        items: [],
-        total: 0,
-        page: parsed.page,
-        pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
-        atLimit,
-      });
-    }
-
-    const rankById = new Map(
-      results.map((result) => [result.id, result.rank]),
-    );
     return await db.$transaction(async (tx) => {
+      const results = await search(
+        parsed.query,
+        { filters: mappedFilters(parsed.filters) },
+        searchDatabaseFromTransaction(tx),
+      );
+      const atLimit = results.length >= ENTERPRISE_SEARCH_PAGE_SIZE;
+      const resultIds = [...new Set(results.map((result) => result.id))];
+      if (resultIds.length === 0) {
+        return enterpriseSearchResponseSchema.parse({
+          items: [],
+          total: 0,
+          page: parsed.page,
+          pageSize: ENTERPRISE_SEARCH_PAGE_SIZE,
+          atLimit,
+        });
+      }
+      const rankById = new Map(
+        results.map((result) => [result.id, result.rank]),
+      );
       const archiveRows = await tx.enterpriseArchive.findMany({
         where: { id: { in: resultIds }, deletedAt: null },
         select: {

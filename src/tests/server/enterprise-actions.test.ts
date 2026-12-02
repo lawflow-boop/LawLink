@@ -117,9 +117,16 @@ function createSearchHarness(input: {
     events.push("phone");
     return phoneRows;
   });
+  const flatQueryRaw = vi.fn(async () => {
+    events.push("flat:query");
+    return [{ ok: 1 }];
+  });
   const tx = {
+    $queryRaw: flatQueryRaw,
     enterpriseArchive: { findMany: archiveFindMany },
+    enterpriseIdentifier: { findMany: vi.fn(async () => []) },
     enterprisePhone: { findMany: phoneFindMany },
+    enterpriseEmail: { findMany: vi.fn(async () => []) },
   } as unknown as Prisma.TransactionClient;
   const transaction = vi.fn(
     async (
@@ -138,10 +145,20 @@ function createSearchHarness(input: {
       }
     },
   );
-  const search = vi.fn(async () => {
-    events.push("search");
-    return results;
-  });
+  const search = vi.fn(
+    async (
+      _query: string,
+      _options: unknown,
+      searchDb: { $transaction: (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => Promise<unknown> },
+    ) => {
+      events.push("search");
+      await searchDb.$transaction(async (flatTx) => {
+        events.push("flat:tx");
+        await flatTx.$queryRaw(Prisma.sql`SELECT 1`);
+      });
+      return results;
+    },
+  );
   const decryptUscc = vi.fn(
     (ciphertext: string) =>
       ciphertext === "cipher-e1"
@@ -175,6 +192,7 @@ function createSearchHarness(input: {
     deps,
     events,
     phoneFindMany,
+    flatQueryRaw,
     search,
     transaction,
     transactionOptions,
@@ -256,7 +274,18 @@ describe("企业搜索服务", () => {
           district: "南山",
         },
       },
-      harness.deps.db,
+      expect.objectContaining({
+        enterpriseArchive: expect.objectContaining({
+          findMany: harness.archiveFindMany,
+        }),
+        enterpriseIdentifier: expect.anything(),
+        enterprisePhone: expect.objectContaining({
+          findMany: harness.phoneFindMany,
+        }),
+        enterpriseEmail: expect.anything(),
+        $queryRaw: expect.any(Function),
+        $transaction: expect.any(Function),
+      }),
     );
   });
 
@@ -330,9 +359,13 @@ describe("企业搜索服务", () => {
 
     expect(harness.archiveFindMany).toHaveBeenCalledOnce();
     expect(harness.phoneFindMany).toHaveBeenCalledOnce();
+    expect(harness.flatQueryRaw).toHaveBeenCalledOnce();
+    expect(harness.transaction).toHaveBeenCalledOnce();
     expect(harness.events).toEqual([
-      "search",
       "tx:start",
+      "search",
+      "flat:tx",
+      "flat:query",
       "archive",
       "phone",
       "tx:commit",
@@ -379,8 +412,8 @@ describe("企业搜索服务", () => {
 
     await searchEnterprises({ query: "测试企业" }, harness.deps);
 
-    expect(harness.events.indexOf("search")).toBeLessThan(
-      harness.events.indexOf("tx:start"),
+    expect(harness.events.indexOf("tx:start")).toBeLessThan(
+      harness.events.indexOf("search"),
     );
     expect(harness.events).not.toContain("lock");
     expect(harness.transactionOptions).toEqual([
@@ -412,8 +445,10 @@ describe("企业搜索服务", () => {
     );
     expect(auditPayload).not.toContain(query);
     expect(harness.events).toEqual([
-      "search",
       "tx:start",
+      "search",
+      "flat:tx",
+      "flat:query",
       "archive",
       "phone",
       "audit",
@@ -443,8 +478,10 @@ describe("企业搜索服务", () => {
     expect((failure as Error).message).not.toContain(query);
     expect((failure as Error).message).not.toContain("raw sql");
     expect(harness.events).toEqual([
-      "search",
       "tx:start",
+      "search",
+      "flat:tx",
+      "flat:query",
       "archive",
       "phone",
       "audit",
