@@ -132,7 +132,7 @@ describe("企业档案详情", () => {
     expect(screen.getByText(/销售机会将在后续 CRM 阶段接入/)).toBeVisible();
   });
 
-  it("电话只揭示所点击行，防双击重复审计，并可重新遮挡", async () => {
+  it("电话操作切换后保持键盘焦点，防双击重复审计，并可重新遮挡", async () => {
     const pending = deferred<string>();
     mocks.revealPhone.mockReturnValueOnce(pending.promise);
     render(<EnterpriseDetail detail={DETAIL} />);
@@ -143,6 +143,8 @@ describe("企业档案详情", () => {
     const reveal = within(first).getByRole("button", {
       name: "查看完整电话，尾号 0000",
     });
+    reveal.focus();
+    expect(document.activeElement).toBe(reveal);
     fireEvent.click(reveal);
     fireEvent.click(reveal);
     expect(
@@ -156,18 +158,44 @@ describe("企业档案详情", () => {
     expect(mocks.revealPhone).toHaveBeenCalledOnce();
     expect(mocks.revealPhone).toHaveBeenCalledWith("phone-1");
 
-    fireEvent.click(
-      within(first).getByRole("button", {
-        name: "重新遮挡电话，尾号 0000",
-      }),
-    );
+    const remask = within(first).getByRole("button", {
+      name: "重新遮挡电话，尾号 0000",
+    });
+    expect(document.activeElement).toBe(remask);
+    fireEvent.click(remask);
     expect(within(first).getByText("***0000")).toBeVisible();
     expect(within(first).queryByText("13800000000")).not.toBeInTheDocument();
-    expect(
-      within(first).getByRole("button", {
-        name: "查看完整电话，尾号 0000",
-      }),
-    ).toBeVisible();
+    const revealAgain = within(first).getByRole("button", {
+      name: "查看完整电话，尾号 0000",
+    });
+    expect(revealAgain).toBeVisible();
+    expect(document.activeElement).toBe(revealAgain);
+  });
+
+  it("邮箱揭示和重新遮挡后焦点落到对应新按钮", async () => {
+    mocks.revealEmail.mockResolvedValueOnce("contact@example.test");
+    render(<EnterpriseDetail detail={DETAIL} />);
+    const emailList = screen.getByRole("list", { name: "企业邮箱" });
+    const row = within(emailList).getByRole("listitem", { name: /尾号 ecom/ });
+    const reveal = within(row).getByRole("button", {
+      name: "查看完整邮箱，尾号 ecom",
+    });
+
+    reveal.focus();
+    expect(document.activeElement).toBe(reveal);
+    fireEvent.click(reveal);
+
+    const remask = await within(row).findByRole("button", {
+      name: "重新遮挡邮箱，尾号 ecom",
+    });
+    expect(document.activeElement).toBe(remask);
+    fireEvent.click(remask);
+
+    const revealAgain = within(row).getByRole("button", {
+      name: "查看完整邮箱，尾号 ecom",
+    });
+    expect(document.activeElement).toBe(revealAgain);
+    expect(within(row).queryByText("contact@example.test")).not.toBeInTheDocument();
   });
 
   it("邮箱揭示失败只显示该行错误，不暴露多余值", async () => {

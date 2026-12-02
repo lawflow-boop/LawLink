@@ -243,6 +243,26 @@ describe("企业搜索服务", () => {
     expect(harness.auditTx).not.toHaveBeenCalled();
   });
 
+  it.each(["企", "１"])(
+    "少于 2 个 Unicode 字符的查询 %s 返回空页且不进入事务",
+    async (query) => {
+      const harness = createSearchHarness();
+
+      await expect(
+        searchEnterprises({ query }, harness.deps),
+      ).resolves.toEqual({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 30,
+        atLimit: false,
+      });
+      expect(harness.search).not.toHaveBeenCalled();
+      expect(harness.transaction).not.toHaveBeenCalled();
+      expect(harness.auditTx).not.toHaveBeenCalled();
+    },
+  );
+
   it("query 与过滤器先 NFKC trim，status 映射为 registrationStatus", async () => {
     const harness = createSearchHarness({
       results: [searchResult("e1", 800)],

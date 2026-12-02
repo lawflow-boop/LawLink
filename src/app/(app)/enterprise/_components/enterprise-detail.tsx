@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Building2,
@@ -316,38 +316,13 @@ function ContactPanel({
                     </p>
                   ) : null}
                 </div>
-                {state?.value ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="min-h-11 shrink-0"
-                    onClick={() => onRemask(item.id)}
-                    aria-label={`重新遮挡${kindLabel}，尾号 ${item.last4}`}
-                  >
-                    <EyeOff aria-hidden />
-                    重新遮挡
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="min-h-11 shrink-0"
-                    disabled={state?.loading}
-                    onClick={() => onReveal(item.id)}
-                    aria-label={
-                      state?.loading
-                        ? `正在读取完整${kindLabel}，尾号 ${item.last4}`
-                        : `查看完整${kindLabel}，尾号 ${item.last4}`
-                    }
-                  >
-                    {state?.loading ? (
-                      <LoaderCircle className="animate-spin" aria-hidden />
-                    ) : (
-                      <Eye aria-hidden />
-                    )}
-                    {state?.loading ? "读取中" : `查看完整${kindLabel}`}
-                  </Button>
-                )}
+                <ContactAction
+                  kindLabel={kindLabel}
+                  last4={item.last4}
+                  state={state}
+                  onReveal={() => onReveal(item.id)}
+                  onRemask={() => onRemask(item.id)}
+                />
               </li>
             );
           })}
@@ -356,5 +331,73 @@ function ContactPanel({
         <p className="text-[12.5px] text-[var(--t-muted)]">暂无{kindLabel}</p>
       )}
     </Panel>
+  );
+}
+
+function ContactAction({
+  kindLabel,
+  last4,
+  state,
+  onReveal,
+  onRemask,
+}: {
+  kindLabel: string;
+  last4: string;
+  state?: RevealState;
+  onReveal: () => void;
+  onRemask: () => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const revealRef = useRef<HTMLButtonElement>(null);
+  const remaskRef = useRef<HTMLButtonElement>(null);
+  const mode = state?.value ? "remask" : "reveal";
+  const previousMode = useRef(mode);
+
+  useEffect(() => {
+    if (previousMode.current === mode) return;
+    previousMode.current = mode;
+    const target = mode === "remask" ? remaskRef.current : revealRef.current;
+    if (target && containerRef.current?.contains(target)) {
+      target.focus();
+    }
+  }, [mode]);
+
+  return (
+    <div ref={containerRef} className="shrink-0">
+      {mode === "remask" ? (
+        <Button
+          ref={remaskRef}
+          type="button"
+          variant="outline"
+          className="min-h-11"
+          onClick={onRemask}
+          aria-label={`重新遮挡${kindLabel}，尾号 ${last4}`}
+        >
+          <EyeOff aria-hidden />
+          重新遮挡
+        </Button>
+      ) : (
+        <Button
+          ref={revealRef}
+          type="button"
+          variant="outline"
+          className="min-h-11"
+          disabled={state?.loading}
+          onClick={onReveal}
+          aria-label={
+            state?.loading
+              ? `正在读取完整${kindLabel}，尾号 ${last4}`
+              : `查看完整${kindLabel}，尾号 ${last4}`
+          }
+        >
+          {state?.loading ? (
+            <LoaderCircle className="animate-spin" aria-hidden />
+          ) : (
+            <Eye aria-hidden />
+          )}
+          {state?.loading ? "读取中" : `查看完整${kindLabel}`}
+        </Button>
+      )}
+    </div>
   );
 }

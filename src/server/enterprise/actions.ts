@@ -154,7 +154,7 @@ export async function searchEnterprises(
     throw new ActionError(ENTERPRISE_SEARCH_INPUT_INVALID);
   }
   const parsed = parsedResult.data;
-  if (!parsed.query) {
+  if (Array.from(parsed.query).length < 2) {
     return enterpriseSearchResponseSchema.parse({
       items: [],
       total: 0,

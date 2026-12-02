@@ -4,6 +4,10 @@ import { normalizeEnterpriseWebsite } from "@/lib/enterprise/website";
 describe("企业网站 URL 白名单", () => {
   it.each([
     ["example.com", "https://example.com/"],
+    ["example.com:8080", "https://example.com:8080/"],
+    ["example.com:8443/path?q=1", "https://example.com:8443/path?q=1"],
+    ["localhost:8080", "https://localhost:8080/"],
+    ["127.0.0.1:3000", "https://127.0.0.1:3000/"],
     ["www.example.com/path?q=1", "https://www.example.com/path?q=1"],
     ["http://example.com", "http://example.com/"],
     ["https://example.com", "https://example.com/"],
@@ -18,9 +22,11 @@ describe("企业网站 URL 白名单", () => {
 
   it.each([
     "javascript:alert(1)",
+    "javascript:8080",
     "data:text/html,<script>alert(1)</script>",
     "file:///etc/passwd",
     "mailto:test@example.test",
+    "mailto:8080",
     "//evil.example",
     "https://user:pass@example.test",
     "https://",

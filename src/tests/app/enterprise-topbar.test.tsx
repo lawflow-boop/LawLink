@@ -59,6 +59,7 @@ describe("顶栏企业档案入口", () => {
       expect(link?.className).toContain("h-11");
       expect(link?.className).toContain("w-11");
       expect(link?.className).toContain("sm:w-auto");
+      expect(link?.className).not.toContain("sm:h-[34px]");
       expect(screen.getByText("企业档案", { selector: "span" })).toHaveClass(
         "hidden",
         "sm:inline",

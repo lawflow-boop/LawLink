@@ -61,7 +61,7 @@ export function Topbar({ onMobileMenuToggle, userAvatar }: { onMobileMenuToggle?
       {canReadEnterprise ? (
         <Link
           href="/enterprise"
-          className="btn btn-secondary h-11 w-11 shrink-0 px-0 sm:h-[34px] sm:w-auto sm:px-[11px]"
+          className="btn btn-secondary h-11 w-11 shrink-0 px-0 sm:w-auto sm:px-[11px]"
           aria-label="企业档案"
           title="企业档案"
         >

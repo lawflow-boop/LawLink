@@ -5,6 +5,8 @@ export type NormalizedEnterpriseWebsite =
 
 const SAFE_PROTOCOLS = new Set(["http:", "https:"]);
 const EXPLICIT_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+const BARE_HOST_PORT =
+  /^(?:localhost|(?:[^:/?#\s]+\.)+[^:/?#\s]+):\d{1,5}(?:[/?#]|$)/i;
 
 /**
  * 企业网站只允许 http/https。裸域名补 https://；其余协议和带凭据 URL
@@ -19,7 +21,8 @@ export function normalizeEnterpriseWebsite(
     return { kind: "invalid", display };
   }
 
-  const candidate = EXPLICIT_SCHEME.test(display)
+  const isBareHostPort = BARE_HOST_PORT.test(display);
+  const candidate = EXPLICIT_SCHEME.test(display) && !isBareHostPort
     ? display
     : `https://${display}`;
 
