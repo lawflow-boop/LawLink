@@ -87,6 +87,8 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被�
 
 升级或重新部署前必须重新核验对应 ARM64 标签和 digest；如条件允许，应将最终 digest 写回 Compose。
 
+**NAS 验收门槛：** 当前环境没有 Docker CLI，未伪造基础镜像 digest。正式验收前必须在 NAS 或 CI 上使用 `docker buildx imagetools inspect` 核验两个标签的 `linux/arm64` 清单，并记录或固定实际 digest；未完成该项前不得宣称基础镜像可复现部署。
+
 ## 全新部署与初始化
 
 首次启动必须执行数据库迁移和幂等 base seed，不能只执行 `docker compose up -d`。推荐使用：
@@ -98,10 +100,10 @@ sh scripts/init.sh
 脚本依次执行：
 
 1. 使用 `docker compose ... config --quiet` 静默校验配置，不输出展开后的环境变量。
-2. 运行一次性 `init` 服务，执行 `node /opt/lawlink/validate-nas-env.mjs`。
+2. 运行一次性 `init` 服务，执行 `node /app/deploy/validate-nas-env.mjs`。
 3. 执行 `npx prisma migrate deploy`。
 4. 执行 `npx prisma db seed`，创建初始超级管理员和 base 数据。
-5. 执行 `docker compose ... up -d` 启动 db、app 与 Caddy。
+5. 执行 `docker compose ... up -d --wait` 启动并等待 db、app 与 Caddy 全部 healthy。
 
 一次性 init 服务挂载与 app 相同的 NAS storage，base seed 生成的内置加密模板文件不会留在临时容器中。
 
@@ -117,12 +119,14 @@ docker compose --env-file .env -f compose.yaml -f compose.init.yaml --profile in
 
 禁止运行会展开并打印数据库 URL、密码或其他密钥的 `docker compose config` 输出，也不要将任何配置展开结果粘贴到工单、聊天或日志中。
 
+`up --wait` 在 Docker Compose v2.15.0 已可用；UGOS Pro 必须提供该版本或更高版本，更旧版本需先升级 Docker Compose。
+
 ## 日常启动
 
 初始化成功后，日常启动只运行运行时服务：
 
 ```sh
-docker compose --env-file .env -f compose.yaml up -d
+docker compose --env-file .env -f compose.yaml up -d --wait
 docker compose --env-file .env -f compose.yaml ps
 ```
 

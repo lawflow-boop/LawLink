@@ -18,4 +18,4 @@ docker compose --env-file "$ENV_FILE" -f compose.yaml -f compose.init.yaml \
 docker compose --env-file "$ENV_FILE" -f compose.yaml -f compose.init.yaml \
   --profile init run --rm -T init
 
-docker compose --env-file "$ENV_FILE" -f compose.yaml up -d
+docker compose --env-file "$ENV_FILE" -f compose.yaml up -d --wait

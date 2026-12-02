@@ -132,6 +132,13 @@ function stripCaddyComments(source: string): string {
     .join("\n");
 }
 
+function stripDockerComments(source: string): string {
+  return source
+    .split(/\r?\n/)
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+}
+
 function mergeCompose(
   base: ComposeDocument,
   overlay: ComposeDocument,
@@ -407,7 +414,9 @@ describe("NAS 部署契约", () => {
     expect(runner).toContain(
       "COPY --from=builder --chown=nextjs:nodejs /app/node_modules ./node_modules",
     );
-    expect(runner).toContain("/app/deploy");
+    expect(stripDockerComments(runner)).toMatch(
+      /RUN mkdir -p \/app\/storage \/app\/backups \/app\/deploy/,
+    );
     expect(packageJson.prisma?.seed).toBe("tsx prisma/seed.ts");
     expect(packageJson.devDependencies?.tsx).toBeDefined();
   });
@@ -520,6 +529,20 @@ describe("NAS 部署契约", () => {
     expect(result.stderr).toContain("must be distinct");
   });
 
+  it.each(["NEXTAUTH_SECRET", "STORAGE_ENCRYPTION_KEY"])(
+    "管理员密码直接复用 %s 原文时必须拒绝",
+    (secretName) => {
+      const secret = Buffer.alloc(32, 5).toString("base64");
+      const overrides: TestEnv = { SEED_ADMIN_PASSWORD: secret };
+      overrides[secretName] = secret;
+
+      const result = runValidator(validatorEnv(overrides));
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("must be distinct");
+    },
+  );
+
   it("拒绝包含大写字母的管理员邮箱", () => {
     const result = runValidator(
       validatorEnv({ SEED_ADMIN_EMAIL: "Admin@example.com" }),
@@ -597,7 +620,7 @@ describe("NAS 部署契约", () => {
 
     expect(script).toContain("config --quiet");
     expect(script).toContain("--profile init run --rm -T init");
-    expect(script).toContain("up -d");
+    expect(script).toMatch(/docker compose[\s\S]* up -d --wait/);
   });
 
   it("README 记录安全初始化、base64 存储密钥与无备份风险", async () => {
@@ -609,6 +632,8 @@ describe("NAS 部署契约", () => {
     expect(readme).toContain("STORAGE_ENCRYPTION_KEY");
     expect(readme).toContain("openssl rand -base64 32");
     expect(readme).toContain("config --quiet");
+    expect(readme).toContain("up --wait");
+    expect(readme).toContain("NAS 验收门槛");
     expect(readme).not.toContain("docker compose --env-file .env config\n");
     expect(readme).toMatch(/当前阶段[\s\S]*不启用自动备份/);
   });

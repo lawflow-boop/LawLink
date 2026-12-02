@@ -21,4 +21,11 @@ describe("认证 proxy 公开路径", () => {
   it("业务页面仍要求认证", () => {
     expect(proxyMatches("/matters")).toBe(true);
   });
+
+  it.each(["/api/readystate", "/api/ready-admin", "/api/healthz"])(
+    "%s 必须进入认证 proxy，不能被公共路径前缀放行",
+    (url) => {
+      expect(proxyMatches(url)).toBe(true);
+    },
+  );
 });

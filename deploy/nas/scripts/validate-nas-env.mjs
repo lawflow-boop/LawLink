@@ -115,35 +115,45 @@ if (
 
 required("SEED_ADMIN_NAME");
 
-const normalizedSecrets = [
+const rawSecrets = [
   {
     name: "POSTGRES_PASSWORD",
     value: postgresPassword,
-    material: Buffer.from(postgresPassword, "utf8").toString("hex"),
   },
   {
     name: "NEXTAUTH_SECRET",
     value: nextAuthSecret,
-    material: Buffer.from(nextAuthSecret, "base64").toString("hex"),
   },
   {
     name: "STORAGE_ENCRYPTION_KEY",
     value: storageEncryptionKey,
-    material: Buffer.from(storageEncryptionKey, "base64").toString("hex"),
   },
   {
     name: "SEED_ADMIN_PASSWORD",
     value: seedAdminPassword,
-    material: Buffer.from(seedAdminPassword, "utf8").toString("hex"),
   },
 ].filter((secret) => secret.value);
-const secretGroups = new Map();
-for (const secret of normalizedSecrets) {
-  const names = secretGroups.get(secret.material) ?? [];
+
+let secretsMustBeDistinct =
+  new Set(rawSecrets.map((secret) => secret.value)).size !==
+  rawSecrets.length;
+
+const normalizedSecretGroups = new Map();
+for (const secret of rawSecrets) {
+  const encodedAsBase64 = ["NEXTAUTH_SECRET", "STORAGE_ENCRYPTION_KEY"].includes(
+    secret.name,
+  );
+  const material = encodedAsBase64
+    ? Buffer.from(secret.value, "base64").toString("hex")
+    : Buffer.from(secret.value, "utf8").toString("hex");
+  const names = normalizedSecretGroups.get(material) ?? [];
   names.push(secret.name);
-  secretGroups.set(secret.material, names);
+  normalizedSecretGroups.set(material, names);
 }
-if ([...secretGroups.values()].some((names) => names.length > 1)) {
+if ([...normalizedSecretGroups.values()].some((names) => names.length > 1)) {
+  secretsMustBeDistinct = true;
+}
+if (secretsMustBeDistinct) {
   failures.push(
     "POSTGRES_PASSWORD, NEXTAUTH_SECRET, STORAGE_ENCRYPTION_KEY, and SEED_ADMIN_PASSWORD must be distinct",
   );
