@@ -12,12 +12,25 @@ describe("企业档案 PostgreSQL 集成测试环境守卫", () => {
   });
 
   it("CI 缺少专用 URL 时失败且不回退 DATABASE_URL", () => {
-    expect(
-      resolveEnterpriseSchemaPostgresConfig({
-        CI: "true",
-        DATABASE_URL: "postgresql://localhost/lawlink_test",
-      }),
-    ).toMatchObject({ mode: "fail" });
+    for (const ci of ["true", "1"]) {
+      expect(
+        resolveEnterpriseSchemaPostgresConfig({
+          CI: ci,
+          DATABASE_URL: "postgresql://localhost/lawlink_test",
+        }),
+      ).toMatchObject({ mode: "fail" });
+    }
+  });
+
+  it("CI=false 或 CI=0 不启用严格 CI 守卫", () => {
+    for (const ci of ["false", "0"]) {
+      expect(
+        resolveEnterpriseSchemaPostgresConfig({
+          CI: ci,
+          DATABASE_URL: "postgresql://localhost/lawlink_test",
+        }),
+      ).toMatchObject({ mode: "skip" });
+    }
   });
 
   it("接受明确命名的隔离测试库", () => {

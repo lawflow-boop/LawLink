@@ -11,7 +11,7 @@ export function resolveEnterpriseSchemaPostgresConfig(
   env: NodeJS.ProcessEnv,
 ): EnterpriseSchemaPostgresConfig {
   const configuredUrl = env.ENTERPRISE_SCHEMA_TEST_DATABASE_URL?.trim();
-  const isCi = Boolean(env.CI);
+  const isCi = env.CI === "true" || env.CI === "1";
 
   if (!configuredUrl) {
     return isCi
