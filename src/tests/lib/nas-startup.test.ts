@@ -19,12 +19,30 @@ const alertUnitPath = path.join(
 );
 const readmePath = path.join(deployRoot, "README.md");
 const initScriptPath = path.join(deployRoot, "scripts/init.sh");
+const validatorPath = path.join(
+  deployRoot,
+  "scripts/validate-nas-env.mjs",
+);
+const validAppImage = `ghcr.io/example/lawlink@sha256:${"a".repeat(64)}`;
 
 async function createStartupHarness(
   envOverrides: Record<string, string> = {},
 ) {
   const fixture = await createShellFixture();
   const envValues = {
+    LAWLINK_DOMAIN: "lawlink.example.com",
+    LAWLINK_IMAGE: validAppImage,
+    POSTGRES_DB: "lawlink",
+    POSTGRES_USER: "lawlink",
+    POSTGRES_PASSWORD: "a".repeat(64),
+    NEXTAUTH_SECRET: Buffer.alloc(32, 1).toString("base64"),
+    STORAGE_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString("base64"),
+    SEED_ADMIN_EMAIL: "admin@example.com",
+    SEED_ADMIN_PASSWORD: "synthetic-admin-password-2026",
+    SEED_ADMIN_NAME: "系统管理员",
+    DISABLE_CRON: "0",
+    BACKUP_CRON_ENABLED: "false",
+    NEXTAUTH_URL: "https://lawlink.example.com",
     NAS_WG_IP: "10.88.0.2",
     NAS_WG_INTERFACE: "wg0",
     NAS_LAN_BIND_IP: "192.168.1.10",
@@ -33,13 +51,19 @@ async function createStartupHarness(
   const envPath = await fixture.writeText(
     "deploy/.env",
     [
-      `NAS_WG_IP=${envValues.NAS_WG_IP}`,
-      `NAS_WG_INTERFACE=${envValues.NAS_WG_INTERFACE}`,
-      `NAS_LAN_BIND_IP=${envValues.NAS_LAN_BIND_IP}`,
+      ...Object.entries(envValues).map(([key, value]) => `${key}=${value}`),
       "",
     ].join("\n"),
   );
   await fixture.writeText("deploy/compose.yaml", "name: lawlink\n");
+  await fixture.writeText(
+    "deploy/compose.init.yaml",
+    "name: lawlink\nservices: {}\n",
+  );
+  await fixture.writeText(
+    "deploy/scripts/validate-nas-env.mjs",
+    "// runtime fixture\n",
+  );
 
   const ipBin = await fixture.writeMock(
     "ip",
@@ -71,7 +95,27 @@ fi
     "docker",
     `
 printf '%s\\n' "$*" >> "$MOCK_STATE_DIR/docker.log"
-if [[ "\${MOCK_DOCKER_FAIL:-0}" == "1" ]]; then
+if [[ "$*" == *"validate-nas-env.mjs"* ]]; then
+  env_file=""
+  previous=""
+  for argument in "$@"; do
+    if [[ "$previous" == "--env-file" ]]; then
+      env_file="$argument"
+    fi
+    previous="$argument"
+  done
+  if [[ -z "$env_file" ]]; then
+    echo "mock docker: --env-file missing" >&2
+    exit 2
+  fi
+  set -a
+  . "$env_file"
+  set +a
+  "$MOCK_NODE_BIN" "$MOCK_VALIDATOR_PATH"
+  exit $?
+fi
+if [[ "\${MOCK_DOCKER_UP_FAIL:-0}" == "1" ]] &&
+    [[ "$*" == *"up -d --wait"* ]]; then
   exit 1
 fi
 `,
@@ -87,6 +131,8 @@ fi
       IP_BIN: ipBin,
       SLEEP_BIN: sleepBin,
       DOCKER_BIN: dockerBin,
+      MOCK_NODE_BIN: fixture.toBashPath(process.execPath),
+      MOCK_VALIDATOR_PATH: fixture.toBashPath(validatorPath),
     } satisfies NodeJS.ProcessEnv,
   };
 }
@@ -106,8 +152,11 @@ describe("NAS 开机恢复契约", () => {
     expect(unit).toContain("RemainAfterExit=yes");
     expect(unit).toContain("Restart=on-failure");
     expect(unit).toContain("RestartSec=10s");
-    expect(unit).toContain("StartLimitIntervalSec=10min");
+    expect(unit).toContain("StartLimitIntervalSec=2h");
     expect(unit).toContain("StartLimitBurst=5");
+    expect(unit).toContain(
+      "Five starts can each consume TimeoutStartSec plus RestartSec",
+    );
     expect(unit).toContain("OnFailure=lawlink-stack-alert@%i.service");
     expect(unit).toContain("TimeoutStartSec=");
     expect(unit).toContain("StandardOutput=journal");
@@ -119,6 +168,11 @@ describe("NAS 开机恢复契约", () => {
     expect(alertUnit).toContain("Type=oneshot");
     expect(alertUnit).toContain("logger");
     expect(alertUnit).toContain("人工");
+    expect(alertUnit).not.toContain("/bin/sh");
+    expect(alertUnit).not.toMatch(/\s-c\s/);
+    expect(alertUnit).toContain(
+      "ExecStart=/usr/bin/logger -p daemon.err -t lawlink-stack-alert",
+    );
   });
 
   it("等待 WireGuard 地址后执行 compose up --wait", async () => {
@@ -135,6 +189,7 @@ describe("NAS 开机恢复契约", () => {
         path.join(harness.fixture.stateDir, "docker.log"),
         "utf8",
       );
+      expect(dockerLog).toContain("validate-nas-env.mjs");
       expect(dockerLog).toContain("compose");
       expect(dockerLog).toContain("up -d --wait");
     } finally {
@@ -206,7 +261,7 @@ describe("NAS 开机恢复契约", () => {
       const result = harness.fixture.run(wrapperPath, [], {
         ...harness.env,
         MOCK_SLEEP_MAKES_WG_READY: "1",
-        MOCK_DOCKER_FAIL: "1",
+        MOCK_DOCKER_UP_FAIL: "1",
       });
 
       expect(result.status).not.toBe(0);
@@ -220,6 +275,43 @@ describe("NAS 开机恢复契约", () => {
       await harness.fixture.cleanup();
     }
   });
+
+  it.each([
+    {
+      label: "弱管理员密码",
+      overrides: { SEED_ADMIN_PASSWORD: "short-password" },
+      expected: "SEED_ADMIN_PASSWORD",
+    },
+    {
+      label: "浮动镜像标签",
+      overrides: {
+        LAWLINK_IMAGE: "ghcr.io/example/lawlink:latest",
+      },
+      expected: "LAWLINK_IMAGE",
+    },
+  ])(
+    "完整环境 validator 在 Compose 前阻止$label",
+    async ({ overrides, expected }) => {
+      const harness = await createStartupHarness(overrides);
+      try {
+        const result = harness.fixture.run(wrapperPath, [], {
+          ...harness.env,
+          MOCK_WG_READY: "1",
+        });
+
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain(expected);
+        const dockerLog = await fs.readFile(
+          path.join(harness.fixture.stateDir, "docker.log"),
+          "utf8",
+        );
+        expect(dockerLog).toContain("validate-nas-env.mjs");
+        expect(dockerLog).not.toContain("up -d --wait");
+      } finally {
+        await harness.fixture.cleanup();
+      }
+    },
+  );
 
   it("模板实例与 NAS_WG_INTERFACE 不一致时拒绝启动", async () => {
     const harness = await createStartupHarness();

@@ -111,15 +111,20 @@ fi
     "curl",
     `
 printf '%s\\n' "$*" >> "$MOCK_STATE_DIR/curl.log"
-if [[ "$*" == *"http://"* ]]; then
-  status="\${MOCK_CURL_HTTP_STATUS:-308}"
-  printf 'HTTP/1.1 %s Redirect\\r\\n' "$status"
-  if [[ "\${MOCK_CURL_HTTP_NO_LOCATION:-0}" != "1" ]]; then
-    printf 'Location: https://%s/\\r\\n' "$MOCK_DOMAIN"
+if [[ "$*" == *"/api/health"* ]]; then
+  if [[ "$*" == *"http://"* ]]; then
+    status="\${MOCK_CURL_HTTP_STATUS:-308}"
+    printf 'HTTP/1.1 %s Redirect\\r\\n' "$status"
+    if [[ "\${MOCK_CURL_HTTP_NO_LOCATION:-0}" != "1" ]]; then
+      printf 'Location: https://%s/api/health\\r\\n' "$MOCK_DOMAIN"
+    fi
+  else
+    status="\${MOCK_CURL_HTTPS_STATUS:-200}"
+    printf 'HTTP/1.1 %s OK\\r\\n' "$status"
   fi
 else
-  status="\${MOCK_CURL_HTTPS_STATUS:-200}"
-  printf 'HTTP/1.1 %s OK\\r\\n' "$status"
+  printf 'HTTP/1.1 307 Temporary Redirect\\r\\n'
+  printf 'Location: https://%s/\\r\\n' "$MOCK_DOMAIN"
 fi
 if [[ "\${MOCK_CURL_NO_HEADER:-0}" != "1" ]]; then
   printf 'X-LawLink-Node: nas\\r\\n'
@@ -128,6 +133,37 @@ printf 'Content-Type: text/plain\\r\\n\\r\\n'
 `,
   );
   const sleepBin = await fixture.writeMock("sleep", "exit 0");
+  const opensslBin = await fixture.writeMock(
+    "openssl",
+    `
+printf '%s\\n' "$*" >> "$MOCK_STATE_DIR/openssl.log"
+if [[ "\${1:-}" == "s_client" ]]; then
+  source="public"
+  if [[ " $* " == *" -4 "* ]]; then
+    source="ipv4"
+  elif [[ " $* " == *" -6 "* ]]; then
+    source="ipv6"
+  elif [[ "$*" == *"-connect 10.88.0.2:9443"* ]]; then
+    source="nas"
+  fi
+  printf '%s' "$source" > "$MOCK_STATE_DIR/openssl-source"
+  printf '%s\\n' '-----BEGIN CERTIFICATE-----' 'synthetic' '-----END CERTIFICATE-----'
+  exit 0
+fi
+if [[ "\${1:-}" == "x509" ]]; then
+  source="$(cat "$MOCK_STATE_DIR/openssl-source")"
+  case "$source" in
+    nas) fingerprint="\${MOCK_NAS_CERT_FP:-AA:AA}" ;;
+    ipv4) fingerprint="\${MOCK_IPV4_CERT_FP:-AA:AA}" ;;
+    ipv6) fingerprint="\${MOCK_IPV6_CERT_FP:-AA:AA}" ;;
+    *) fingerprint="\${MOCK_PUBLIC_CERT_FP:-AA:AA}" ;;
+  esac
+  printf 'sha256 Fingerprint=%s\\n' "$fingerprint"
+  exit 0
+fi
+exit 2
+`,
+  );
 
   return {
     fixture,
@@ -136,6 +172,7 @@ printf 'Content-Type: text/plain\\r\\n\\r\\n'
       SYSTEMCTL_BIN: systemctlBin,
       SS_BIN: ssBin,
       CURL_BIN: curlBin,
+      OPENSSL_BIN: opensslBin,
       SLEEP_BIN: sleepBin,
       MOCK_NGINX_INITIAL: fixture.toBashPath(initialPath),
       MOCK_DOMAIN: domain,
@@ -144,7 +181,7 @@ printf 'Content-Type: text/plain\\r\\n\\r\\n'
 }
 
 describe("check-ports.sh 行为契约", { timeout: 20_000 }, () => {
-  it("通过 stream 标记、精确 upstream、实际监听和 NAS header", async () => {
+  it("根路径 307 但 /api/health 返回 HTTP 308/HTTPS 200 时探针通过", async () => {
     const harness = await createCheckPortsHarness(validExpandedConfig);
     try {
       const result = harness.fixture.run(
@@ -160,8 +197,22 @@ describe("check-ports.sh 行为契约", { timeout: 20_000 }, () => {
         path.join(harness.fixture.stateDir, "curl.log"),
         "utf8",
       );
-      expect(curlLog.match(/--connect-to/g)).toHaveLength(4);
-      expect(curlLog).toContain(domain);
+      const curlRequests = curlLog.trim().split(/\r?\n/);
+      expect(curlRequests).toHaveLength(4);
+      for (const request of curlRequests) {
+        expect(request).toContain(`/${domain}/api/health`);
+      }
+      const opensslLog = await fs.readFile(
+        path.join(harness.fixture.stateDir, "openssl.log"),
+        "utf8",
+      );
+      expect(opensslLog).toContain(
+        `-connect ${domain}:443 -servername ${domain}`,
+      );
+      expect(opensslLog).toContain(
+        "-connect 10.88.0.2:9443 -servername lawlink.example.com",
+      );
+      expect(result.stdout).toContain("证书 SHA256");
     } finally {
       await harness.fixture.cleanup();
     }
@@ -169,6 +220,10 @@ describe("check-ports.sh 行为契约", { timeout: 20_000 }, () => {
 
   it("listen、upstream 和 proxy_pass 跨行时仍能按 token 校验", async () => {
     const crossLineConfig = validExpandedConfig
+      .replace(
+        "listen 127.0.0.1:8080;",
+        'listen 127.0.0.1:8080;\n        set\n            $brace_fixture "{";',
+      )
       .replace(
         "upstream lawlink_http {",
         "upstream lawlink_http\n    {",
@@ -365,7 +420,11 @@ http {
         path.join(harness.fixture.stateDir, "curl.log"),
         "utf8",
       );
-      expect(curlLog.match(/--connect-to/g)).toHaveLength(4);
+      const curlRequests = curlLog.trim().split(/\r?\n/);
+      expect(curlRequests).toHaveLength(4);
+      for (const request of curlRequests) {
+        expect(request).toContain(`/${domain}/api/health`);
+      }
     } finally {
       await harness.fixture.cleanup();
     }
@@ -455,10 +514,30 @@ http {
       await harness.fixture.cleanup();
     }
   });
+
+  it("公网与 NAS WireGuard 证书 SHA256 不一致时必须失败", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        checkPortsPath,
+        ["--domain", domain],
+        {
+          ...harness.env,
+          MOCK_PUBLIC_CERT_FP: "AA:AA",
+          MOCK_NAS_CERT_FP: "BB:BB",
+        },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("证书 SHA256");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
 });
 
 describe("external-probe.sh 行为契约", { timeout: 20_000 }, () => {
-  it("外部探针确认 IPv4/IPv6 HTTP/HTTPS 均到达 NAS", async () => {
+  it("外部探针忽略根路径 307 并确认 /api/health 到达 NAS", async () => {
     const harness = await createCheckPortsHarness(validExpandedConfig);
     try {
       const result = harness.fixture.run(
@@ -469,6 +548,20 @@ describe("external-probe.sh 行为契约", { timeout: 20_000 }, () => {
 
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.match(/外部网络探针：/g)).toHaveLength(4);
+      const curlLog = await fs.readFile(
+        path.join(harness.fixture.stateDir, "curl.log"),
+        "utf8",
+      );
+      for (const request of curlLog.trim().split(/\r?\n/)) {
+        expect(request).toContain(`/${domain}/api/health`);
+      }
+      const opensslLog = await fs.readFile(
+        path.join(harness.fixture.stateDir, "openssl.log"),
+        "utf8",
+      );
+      expect(opensslLog).toContain(" -4 ");
+      expect(opensslLog).toContain(" -6 ");
+      expect(result.stdout).toContain("证书 SHA256");
     } finally {
       await harness.fixture.cleanup();
     }
@@ -533,6 +626,26 @@ describe("external-probe.sh 行为契约", { timeout: 20_000 }, () => {
 
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("Location");
+    } finally {
+      await harness.fixture.cleanup();
+    }
+  });
+
+  it("外部探针 IPv4/IPv6 证书 SHA256 不一致时必须失败", async () => {
+    const harness = await createCheckPortsHarness(validExpandedConfig);
+    try {
+      const result = harness.fixture.run(
+        externalProbePath,
+        ["--domain", domain],
+        {
+          ...harness.env,
+          MOCK_IPV4_CERT_FP: "AA:AA",
+          MOCK_IPV6_CERT_FP: "BB:BB",
+        },
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("证书 SHA256");
     } finally {
       await harness.fixture.cleanup();
     }

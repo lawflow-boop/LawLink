@@ -5,21 +5,23 @@ NGINX_BIN="${NGINX_BIN:-nginx}"
 SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-systemctl}"
 SS_BIN="${SS_BIN:-ss}"
 CURL_BIN="${CURL_BIN:-curl}"
+OPENSSL_BIN="${OPENSSL_BIN:-openssl}"
 SLEEP_BIN="${SLEEP_BIN:-sleep}"
 
 usage() {
   cat <<'EOF'
-用法: sudo ./check-ports.sh --domain DOMAIN [--reload]
+用法: sudo ./check-ports.sh --domain DOMAIN [--nas-wg-ip IP] [--reload]
 
 先用 nginx -T 校验磁盘配置中的顶层 stream 标记区间、双栈监听、
 upstream、proxy_pass 与超时。--reload 只执行一次 reload，随后以
-reload 结果、实际监听和 HTTP/HTTPS 运行态探针为准，不再读取
-reload 后的 nginx -T。本机探针只验证“云主机 -> WireGuard -> NAS”。
+reload 结果、实际监听、/api/health 和证书 SHA256 指纹为准，不再
+读取 reload 后的 nginx -T。本机探针只验证“云主机 -> WireGuard -> NAS”。
 EOF
 }
 
 reload=0
 domain=""
+nas_wg_ip="${NAS_WG_IP:-10.88.0.2}"
 
 while (($# > 0)); do
   case "$1" in
@@ -34,6 +36,14 @@ while (($# > 0)); do
     --reload)
       reload=1
       shift
+      ;;
+    --nas-wg-ip)
+      if (($# < 2)) || [[ -z "${2:-}" ]]; then
+        echo "--nas-wg-ip requires an address" >&2
+        exit 2
+      fi
+      nas_wg_ip="$2"
+      shift 2
       ;;
     -h|--help)
       usage
@@ -58,6 +68,7 @@ for command_name in \
   "$SYSTEMCTL_BIN" \
   "$SS_BIN" \
   "$CURL_BIN" \
+  "$OPENSSL_BIN" \
   "$SLEEP_BIN" \
   awk \
   sort; do
@@ -70,77 +81,6 @@ done
 fail() {
   echo "$*" >&2
   exit 1
-}
-
-extract_managed_stream() {
-  awk '
-    function brace_delta(line, copy, opens, closes) {
-      copy = line
-      opens = gsub(/\{/, "", copy)
-      copy = line
-      closes = gsub(/\}/, "", copy)
-      return opens - closes
-    }
-
-    BEGIN {
-      global_depth = 0
-      in_stream = 0
-      stream_depth = 0
-      printing = 0
-      begin_count = 0
-      end_count = 0
-      bad = 0
-    }
-
-    {
-      original = $0
-      code = original
-      sub(/#.*/, "", code)
-
-      if (!in_stream) {
-        delta = brace_delta(code)
-        if (global_depth == 0 &&
-            code ~ /^[[:space:]]*stream[[:space:]]*\{/) {
-          in_stream = 1
-          stream_depth = delta
-          if (stream_depth <= 0) bad = 1
-          next
-        }
-        global_depth += delta
-        if (global_depth < 0) bad = 1
-        next
-      }
-
-      if (original ~ /# BEGIN LAWLINK_RELAY_STREAM/) {
-        begin_count++
-        if (begin_count != 1 || end_count > 0 || printing) bad = 1
-        printing = 1
-      }
-
-      if (printing &&
-          original !~ /# BEGIN LAWLINK_RELAY_STREAM/ &&
-          original !~ /# END LAWLINK_RELAY_STREAM/) {
-        print original
-      }
-
-      if (original ~ /# END LAWLINK_RELAY_STREAM/) {
-        end_count++
-        printing = 0
-      }
-
-      stream_depth += brace_delta(code)
-      if (stream_depth < 0) bad = 1
-      if (stream_depth == 0) {
-        if (printing || begin_count != end_count) bad = 1
-        in_stream = 0
-        global_depth = 0
-      }
-    }
-
-    END {
-      if (bad || begin_count != 1 || end_count != 1) exit 10
-    }
-  '
 }
 
 parse_nginx_tokens() {
@@ -182,11 +122,16 @@ parse_nginx_tokens() {
 
       if (name == "listen") {
         print "listen|" context "|" join_tokens(2, token_count, " ")
+        if (managed_active) {
+          print "managed_listen|" context "|" \
+            join_tokens(2, token_count, " ")
+        }
       }
 
-      if (depth > 0 && block_type[depth] == "upstream" &&
+      if (managed_active &&
+          depth > 0 && block_type[depth] == "upstream" &&
           name == "server") {
-        print "upstream_server|" block_name[depth] "|" \
+        print "managed_upstream_server|" block_name[depth] "|" \
           join_tokens(2, token_count, " ")
       }
 
@@ -205,9 +150,10 @@ parse_nginx_tokens() {
         }
       }
 
-      if (depth == 1 && block_type[1] == "stream" &&
+      if (managed_active &&
+          depth == 1 && block_type[1] == "stream" &&
           name == "access_log") {
-        print "stream_access_log|" join_tokens(2, token_count, " ")
+        print "managed_access_log|" join_tokens(2, token_count, " ")
       }
 
       reset_tokens()
@@ -242,6 +188,7 @@ parse_nginx_tokens() {
       depth++
       block_type[depth] = type
       block_name[depth] = name
+      block_managed[depth] = managed_active
       if (type == "server") block_server_id[depth] = active_server_id
       reset_tokens()
     }
@@ -253,8 +200,11 @@ parse_nginx_tokens() {
       }
       if (block_type[depth] == "server") {
         sid = block_server_id[depth]
-        print "server|" server_listen[sid] "|" server_proxy[sid] "|" \
-          server_connect[sid] "|" server_timeout[sid]
+        if (block_managed[depth]) {
+          print "managed_server|" server_listen[sid] "|" \
+            server_proxy[sid] "|" server_connect[sid] "|" \
+            server_timeout[sid]
+        }
       }
       depth--
       reset_tokens()
@@ -268,6 +218,10 @@ parse_nginx_tokens() {
       escaped = 0
       server_sequence = 0
       active_server_id = 0
+      managed_active = 0
+      begin_count = 0
+      end_count = 0
+      marker_bad = 0
       bad = 0
     }
 
@@ -292,6 +246,22 @@ parse_nginx_tokens() {
           continue
         }
         if (char == "#") {
+          comment = substr($0, char_index)
+          if (comment ~ /^#[ \t]*BEGIN LAWLINK_RELAY_STREAM/) {
+            begin_count++
+            if (begin_count != 1 || managed_active ||
+                context_path() != "stream") {
+              marker_bad = 1
+            }
+            managed_active = 1
+          } else if (comment ~ /^#[ \t]*END LAWLINK_RELAY_STREAM/) {
+            end_count++
+            if (end_count != 1 || !managed_active ||
+                context_path() != "stream") {
+              marker_bad = 1
+            }
+            managed_active = 0
+          }
           in_comment = 1
           break
         }
@@ -322,6 +292,8 @@ parse_nginx_tokens() {
 
     END {
       if (depth != 0 || quote != "") bad = 1
+      if (managed_active || marker_bad ||
+          begin_count != 1 || end_count != 1) bad = 1
       if (bad) exit 11
     }
   '
@@ -329,9 +301,7 @@ parse_nginx_tokens() {
 
 verify_nginx_disk_config() {
   local complete_config
-  local managed_region
-  local managed_parsed
-  local global_parsed
+  local parsed
   local actual_listeners
   local expected_listeners
   local access_logs
@@ -350,33 +320,16 @@ verify_nginx_disk_config() {
     fail "nginx -T failed"
   fi
 
-  if ! managed_region="$(
-    printf '%s\n' "$complete_config" | extract_managed_stream
-  )"; then
-    fail "top-level stream marker LAWLINK_RELAY_STREAM is missing, duplicated, or outside stream context"
-  fi
-  if [[ -z "$managed_region" ]]; then
-    fail "LAWLINK_RELAY_STREAM marker interval is empty"
-  fi
-
-  if ! managed_parsed="$(
-    {
-      printf 'stream {\n'
-      printf '%s\n' "$managed_region"
-      printf '}\n'
-    } | parse_nginx_tokens
-  )"; then
-    fail "token parser rejected managed stream configuration"
-  fi
-  if ! global_parsed="$(
+  if ! parsed="$(
     printf '%s\n' "$complete_config" | parse_nginx_tokens
   )"; then
-    fail "token parser rejected complete nginx configuration"
+    fail "token parser rejected configuration or LAWLINK_RELAY_STREAM is missing, duplicated, or outside stream context"
   fi
 
   actual_listeners="$(
-    printf '%s\n' "$managed_parsed" |
-      awk -F'|' '$1 == "listen" && $2 == "stream>server" { print $3 }' |
+    printf '%s\n' "$parsed" |
+      awk -F'|' '$1 == "managed_listen" &&
+        $2 == "stream>server" { print $3 }' |
       sort
   )"
   expected_listeners="$(
@@ -391,16 +344,18 @@ verify_nginx_disk_config() {
   fi
 
   access_logs="$(
-    printf '%s\n' "$managed_parsed" |
-      awk -F'|' '$1 == "stream_access_log" { print $2 }'
+    printf '%s\n' "$parsed" |
+      awk -F'|' '$1 == "managed_access_log" { print $2 }'
   )"
   if [[ "$access_logs" != "off" ]]; then
     fail "managed stream access_log must be exactly off"
   fi
 
   upstream_servers="$(
-    printf '%s\n' "$managed_parsed" |
-      awk -F'|' '$1 == "upstream_server" { print $2 "=" $3 }' |
+    printf '%s\n' "$parsed" |
+      awk -F'|' '$1 == "managed_upstream_server" {
+        print $2 "=" $3
+      }' |
       sort
   )"
   expected_upstreams="$(
@@ -418,8 +373,8 @@ verify_nginx_disk_config() {
   fi
 
   server_summaries="$(
-    printf '%s\n' "$managed_parsed" |
-      awk -F'|' '$1 == "server" {
+    printf '%s\n' "$parsed" |
+      awk -F'|' '$1 == "managed_server" {
         print "listen=" $2 ";proxy=" $3 ";connect=" $4 ";timeout=" $5
       }'
   )"
@@ -437,7 +392,7 @@ verify_nginx_disk_config() {
   fi
 
   global_listeners="$(
-    printf '%s\n' "$global_parsed" |
+    printf '%s\n' "$parsed" |
       awk -F'|' '
         $1 == "listen" {
           split($3, parts, " ")
@@ -525,6 +480,43 @@ check_family_listener 6 443
 
 echo "实际 TCP 监听已同时存在 IPv4 与 IPv6：80/443。"
 
+certificate_fingerprint() {
+  local connect_target="$1"
+  local fingerprint
+
+  if ! fingerprint="$(
+    "$OPENSSL_BIN" s_client \
+      -connect "$connect_target" \
+      -servername "$domain" \
+      </dev/null 2>/dev/null |
+      "$OPENSSL_BIN" x509 -noout -fingerprint -sha256 2>/dev/null |
+      awk -F'Fingerprint=' '
+        NF > 1 {
+          value = tolower($2)
+          gsub(/[[:space:]]/, "", value)
+          print value
+          exit
+        }
+      '
+  )"; then
+    return 1
+  fi
+  [[ -n "$fingerprint" ]] || return 1
+  printf '%s' "$fingerprint"
+}
+
+echo "比较公网入口与 NAS WireGuard 直连的 TLS 证书 SHA256..."
+if ! public_fingerprint="$(certificate_fingerprint "${domain}:443")"; then
+  fail "无法从公网域名提取 TLS 证书 SHA256"
+fi
+if ! nas_fingerprint="$(certificate_fingerprint "${nas_wg_ip}:9443")"; then
+  fail "无法从 NAS WireGuard 地址提取 TLS 证书 SHA256"
+fi
+echo "证书 SHA256：public=${public_fingerprint} nas=${nas_fingerprint}"
+if [[ "$public_fingerprint" != "$nas_fingerprint" ]]; then
+  fail "证书 SHA256 不一致：公网入口未由该 NAS Caddy 终止"
+fi
+
 extract_status() {
   awk '
     toupper($1) ~ /^HTTP\// {
@@ -576,7 +568,7 @@ assert_http_redirect() {
     fail "${label} 必须返回 HTTP 3xx，实际为 ${status:-<none>}"
   fi
   location="$(printf '%s\n' "$headers" | extract_header_value "Location")"
-  if [[ "$location" != "https://${domain}/" ]]; then
+  if [[ "$location" != "https://${domain}/api/health" ]]; then
     fail "${label} 缺少正确 Location，实际为 ${location:-<none>}"
   fi
 }
@@ -612,7 +604,7 @@ check_local_probe() {
       --dump-header - \
       --output /dev/null \
       --connect-to "${domain}:${port}:${connect_host}:${port}" \
-      "${scheme}://${domain}/" 2>&1
+      "${scheme}://${domain}/api/health" 2>&1
   )"; then
     fail "本地 relay 链路失败：${label}"
   fi

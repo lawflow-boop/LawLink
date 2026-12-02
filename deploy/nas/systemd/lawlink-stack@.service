@@ -5,7 +5,8 @@ Wants=network-online.target wg-quick@%i.service
 After=docker.service network-online.target wg-quick@%i.service
 PartOf=docker.service wg-quick@%i.service
 OnFailure=lawlink-stack-alert@%i.service
-StartLimitIntervalSec=10min
+# Five starts can each consume TimeoutStartSec plus RestartSec within this window.
+StartLimitIntervalSec=2h
 StartLimitBurst=5
 
 [Service]

@@ -131,7 +131,8 @@ sudo ./deploy/cloud/check-ports.sh \
 3. 校验标记区间内的活动 `access_log off`、双栈四条监听、两个精确 upstream、各自的 `proxy_pass`、`proxy_connect_timeout 5s` 和 `proxy_timeout 30m`。
 4. 校验完整配置中所有 TCP `80`/`443` 监听仍恰好是四条，从而发现 HTTP/旧配置冲突；`*`、`0.0.0.0`、指定地址、重复项和额外参数都会失败。
 5. `nginx -T` 只校验磁盘配置；reload 后不再读取第二次 `nginx -T`。运行态真相由 reload 命令成功、`ss` 实际 IPv4/IPv6 监听和非 Nginx 占用检查共同决定。
-6. 用 `curl --connect-to` 将请求固定到本机 `127.0.0.1`/`::1`，只验证“云主机 -> WireGuard -> NAS Caddy”本地链路：HTTP 必须返回 3xx 且带正确的 HTTPS `Location`，当前 Caddy 固定返回 308；HTTPS 必须返回 200，两者都必须带 `X-LawLink-Node: nas`。
+6. 用 `curl --connect-to` 将请求固定到本机 `127.0.0.1`/`::1`，只验证“云主机 -> WireGuard -> NAS Caddy”本地链路。请求路径固定为 `/api/health`：HTTP 必须返回 3xx 且 `Location` 精确指向 `https://<LAWLINK_DOMAIN>/api/health`，当前 Caddy 固定返回 308；HTTPS 必须返回 200，两者都必须带 `X-LawLink-Node: nas`。
+7. 使用 `openssl s_client` 分别连接公网域名的 443 和 NAS WireGuard 的 `9443`，两边都使用正式域名作为 SNI，提取证书 SHA256 指纹并比较。脚本只输出指纹，不输出私钥、会话密钥或证书正文；指纹不等即失败。
 
 relay 主机本机 curl 不能证明公网链路成功。必须再从腾讯云和 NAS 之外的外部网络主机运行 [external-probe.sh](./external-probe.sh)：
 
@@ -139,13 +140,15 @@ relay 主机本机 curl 不能证明公网链路成功。必须再从腾讯云�
 ./deploy/cloud/external-probe.sh --domain "<LAWLINK_DOMAIN>"
 ```
 
-外部探针分别访问公网 IPv4/IPv6 的 HTTP/HTTPS，验证请求确实到达 NAS 并返回独有响应头：
+外部探针分别访问公网 IPv4/IPv6 的 `/api/health`。HTTP 必须返回带正确 `Location` 的 308/3xx，HTTPS 必须返回 200，并验证响应头：
 
 ```text
 X-LawLink-Node: nas
 ```
 
 `X-LawLink-Node: nas` 仅表示响应经过 NAS Caddy 的可达性标记，不是 TLS 完整性、身份认证或安全证明。HTTPS 仍必须由 curl 的标准证书校验确认域名与证书有效。
+
+外部探针还会通过 `openssl s_client` 提取公网 IPv4 与 IPv6 的证书 SHA256 指纹并比较；只报告指纹，不输出密钥或完整证书内容。
 
 只有 `check-ports.sh` 的本地链路检查和外部主机上的 `external-probe.sh` 都通过，才能将公网链路标记为验收通过。不得用 relay 本机 curl 代替外部探针。
 
@@ -158,8 +161,8 @@ X-LawLink-Node: nas
 3. 停止腾讯云上的旧 LawLink 容器，确认其不再占用 `80/443`，并保留容器和业务数据作回滚，不要立即删除。
 4. 停用腾讯云 Nginx 原有 `http` 的 `80/443` server，安装本 stream 配置。
 5. 在 relay 主机运行 `check-ports.sh --reload --domain`，确认标记区间、完整磁盘配置、reload 命令成功、实际监听和到 NAS 的本地链路全部通过。
-6. 在第三台外部网络主机运行 `external-probe.sh --domain`，确认公网 IPv4/IPv6 HTTP 均为带 `Location` 的 `308`/3xx，HTTPS 均为 `200`，且两者都返回 `X-LawLink-Node: nas`。
-7. 验证 HTTPS 证书与 TLS 会话由 NAS 提供。腾讯云不持有 LawLink 证书或私钥。
+6. 在第三台外部网络主机运行 `external-probe.sh --domain`，确认公网 IPv4/IPv6 `/api/health` 的 HTTP 均为带 `Location` 的 `308`/3xx，HTTPS 均为 `200`，两者都返回 `X-LawLink-Node: nas`，且 IPv4/IPv6 证书 SHA256 相同。
+7. 结合 relay 主机“公网域名证书 = NAS WireGuard:9443 证书”的 SHA256 比较结果，确认 HTTPS 由 NAS Caddy 终止。腾讯云不持有 LawLink 证书或私钥。
 8. 若失败，恢复原反向代理配置并重新启动已停止的旧容器。只有在完成 NAS 与外部探针验收后，才能按需清理旧资源。
 
 ## 6. 客户端 IP、审计与限流边界

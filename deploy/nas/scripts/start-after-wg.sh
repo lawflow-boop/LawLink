@@ -95,6 +95,12 @@ fi
 if [[ ! -f "$DEPLOY_DIR/compose.yaml" ]]; then
   fail "missing compose.yaml in $DEPLOY_DIR"
 fi
+if [[ ! -f "$DEPLOY_DIR/compose.init.yaml" ]]; then
+  fail "missing compose.init.yaml in $DEPLOY_DIR"
+fi
+if [[ ! -f "$DEPLOY_DIR/scripts/validate-nas-env.mjs" ]]; then
+  fail "missing scripts/validate-nas-env.mjs in $DEPLOY_DIR"
+fi
 
 wg_ip="$(read_env_value NAS_WG_IP)"
 wg_interface="$(read_env_value NAS_WG_INTERFACE)"
@@ -147,6 +153,17 @@ fi
 log "NAS_LAN_BIND_IP=${lan_ip} 已在 NAS 接口上分配"
 
 cd "$DEPLOY_DIR"
+log "运行完整 NAS 环境校验（validate-nas-env.mjs）"
+if ! "$DOCKER_BIN" compose \
+  --env-file "$ENV_FILE" \
+  -f compose.yaml \
+  -f compose.init.yaml \
+  --profile init \
+  run --rm --no-deps -T init \
+  node /app/deploy/validate-nas-env.mjs; then
+  fail "full NAS environment validation failed; Compose startup aborted"
+fi
+
 log "WireGuard 前置条件满足，启动 LawLink Compose 并等待健康"
 if ! "$DOCKER_BIN" compose \
   --env-file "$ENV_FILE" \

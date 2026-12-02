@@ -241,6 +241,10 @@ PersistentKeepalive = 25
     expect(readme).toContain("HTTPS 必须返回 200");
     expect(readme).toContain("308");
     expect(readme).toContain("Location");
+    expect(readme).toContain("/api/health");
+    expect(readme).toContain("s_client");
+    expect(readme).toContain("SHA256");
+    expect(readme).toContain("NAS WireGuard");
     expect(readme).toContain("不是 TLS");
     expect(readme).toContain("本地");
     expect(readme).toContain("外部");

@@ -162,7 +162,8 @@ docker compose --env-file .env -f compose.yaml ps
 1. 从 `.env` 读取 `NAS_WG_IP`、`NAS_WG_INTERFACE` 和 `NAS_LAN_BIND_IP`。
 2. 在有限时间内等待 `NAS_WG_IP` 真正分配到指定接口，并确认 `NAS_LAN_BIND_IP` 已分配到本机。
 3. 任一条件超时或缺失时以非零状态退出，不执行 Compose。
-4. 条件满足后执行 `docker compose ... up -d --wait`，由 Compose 健康检查决定成功或失败。
+4. 条件满足后先通过 init 镜像重新运行完整 `validate-nas-env.mjs`，包括 RFC1918、镜像 digest、密码和密钥校验。
+5. 完整校验通过后才执行 `docker compose ... up -d --wait`，由 Compose 健康检查决定成功或失败。
 
 `lawlink-stack@.service` 是 oneshot 模板服务，实例名必须与 `NAS_WG_INTERFACE` 一致，例如 `wg0` 对应：
 
@@ -171,18 +172,29 @@ docker compose --env-file .env -f compose.yaml ps
 
 服务使用 `PartOf=docker.service wg-quick@%i.service`，因此 Docker 或对应 WireGuard 服务停止、重启时会再次触发地址等待和 `compose up -d --wait`。Moby 因端口地址尚不存在而失败时不会永久停死。
 
-启动重试有限制：`StartLimitIntervalSec=10min`、`StartLimitBurst=5`、每次间隔 10 秒。达到上限后 `lawlink-stack-alert@%i.service` 通过 `logger` 写入需要人工处理的告警，避免无限刷 journal。
+启动重试有限制：`StartLimitIntervalSec=2h`、`StartLimitBurst=5`、`TimeoutStartSec=10min`、每次间隔 10 秒。2 小时窗口覆盖 5 次最长启动等待与重启间隔，达到上限后 `lawlink-stack-alert@%i.service` 通过 `logger` 写入需要人工处理的告警，避免无限刷 journal。
 
-启动器在调用 Compose 前会重新执行关键地址安全校验，拒绝非 RFC1918 的 `NAS_WG_IP`/`NAS_LAN_BIND_IP`，并拒绝模板实例与 `NAS_WG_INTERFACE` 不一致。因此开机流程不能绕过回环、通配和公网地址检查。
+启动器在调用 Compose 前先用轻量检查拒绝非 RFC1918 地址和模板实例不一致，再运行完整校验：
+
+```sh
+docker compose --env-file .env -f compose.yaml -f compose.init.yaml \
+  --profile init run --rm --no-deps -T init \
+  node /app/deploy/validate-nas-env.mjs
+```
+
+因此开机流程既不能绕过回环、通配、公网地址检查，也不能绕过弱管理员密码、浮动镜像标签、密钥格式或秘密复用校验。
 
 假设运行时部署目录是 `/volume1/docker/lawlink`，安装步骤如下：
 
 ```sh
 sudo install -d -m 0755 /volume1/docker/lawlink/scripts /etc/systemd/system
-sudo install -m 0644 compose.yaml Caddyfile /volume1/docker/lawlink/
+sudo install -m 0644 compose.yaml compose.init.yaml Caddyfile \
+  /volume1/docker/lawlink/
 sudo install -m 0600 .env /volume1/docker/lawlink/.env
 sudo install -m 0755 scripts/start-after-wg.sh \
   /volume1/docker/lawlink/scripts/start-after-wg.sh
+sudo install -m 0755 scripts/validate-nas-env.mjs \
+  /volume1/docker/lawlink/scripts/validate-nas-env.mjs
 sudo install -m 0644 systemd/lawlink-stack@.service \
   systemd/lawlink-stack-alert@.service /etc/systemd/system/
 sudo systemctl daemon-reload
