@@ -1077,11 +1077,15 @@ describe("爱企查固定模板解析", () => {
       unifiedSocialCreditCode: "91440300MA5T000001",
       primaryPhone: "13800000000",
       formerNames: ["旧测试科技有限公司"],
-      phones: ["13800000000", "0755-12345678", "13800000001"],
+      phones: ["13800000000", "075512345678", "13800000001"],
     });
   });
 });
 ```
+
+`phones` 只保存 `normalizeEnterprisePhone` 输出的可检索数字或 `+` 号码，不使用
+原始显示格式拼接。原始展示值继续由源工作簿、导入预览和审计上下文保留；如后续
+DTO 需要独立展示字段，应另设字段，不得混入 `phones`。
 
 **Step 2: Implement fixed schema**
 

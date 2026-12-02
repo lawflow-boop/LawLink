@@ -6,15 +6,16 @@
  */
 
 const EMPTY_PLACEHOLDERS = new Set(["-", "--", "---", "暂无", "无", "/"]);
-const DANGEROUS_FORMAT =
-  /[\u00AD\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFB]/g;
+const PURE_INVISIBLE = /^[\s\p{M}\u200C\u200D]+$/u;
 const WHITESPACE = /\s+/g;
 
 function normalizeUnicodeText(value: string): string {
   return value
     .normalize("NFKC")
     .replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n")
-    .replace(DANGEROUS_FORMAT, "")
+    .replace(/\p{Cf}/gu, (character) =>
+      character === "\u200C" || character === "\u200D" ? character : "",
+    )
     .replace(/\p{Cc}/gu, (character) => {
       if (character === "\n") return "\n";
       if (
@@ -32,7 +33,11 @@ export function cleanEnterpriseText(
   value: string | null | undefined,
 ): string | null {
   const cleaned = normalizeUnicodeText(value ?? "").trim();
-  return cleaned && !EMPTY_PLACEHOLDERS.has(cleaned) ? cleaned : null;
+  return cleaned &&
+    !PURE_INVISIBLE.test(cleaned) &&
+    !EMPTY_PLACEHOLDERS.has(cleaned)
+    ? cleaned
+    : null;
 }
 
 /**
@@ -49,15 +54,15 @@ export function normalizeEnterpriseName(
   return normalized || null;
 }
 
-function isValidChinaNationalNumber(
+function isValidChinaNumber(
   digits: string,
   allowAreaCodeWithoutZero: boolean,
+  allowBareLocal: boolean,
 ): boolean {
-  if (digits.length >= 12) return false;
   if (/^1\d{10}$/.test(digits)) return true;
   if (/^(?:400|800)\d{7}$/.test(digits)) return true;
-  if (/^0\d{9,10}$/.test(digits)) return true;
-  if (/^\d{7,8}$/.test(digits)) return true;
+  if (/^0\d{9,11}$/.test(digits)) return true;
+  if (allowBareLocal && /^\d{7,8}$/.test(digits)) return true;
   return (
     allowAreaCodeWithoutZero &&
     digits.length >= 9 &&
@@ -65,10 +70,90 @@ function isValidChinaNationalNumber(
   );
 }
 
+function isUnambiguousChinaNumber(
+  digits: string,
+  international: boolean,
+): boolean {
+  return (
+    /^1\d{10}$/.test(digits) ||
+    /^(?:400|800)\d{7}$/.test(digits) ||
+    (!international && /^0\d{11}$/.test(digits))
+  );
+}
+
+function normalizeChinaDigits(
+  digits: string,
+  international: boolean,
+): string {
+  return international ? digits.replace(/^0+/, "") : digits;
+}
+
+function splitPhoneSegments(value: string): string[] {
+  return value
+    .replace(/[()]/g, " ")
+    .split(/[\s\-－—–]+/)
+    .filter(Boolean);
+}
+
+function chinaNationalSegments(
+  value: string,
+  compact: string,
+): string[] | null {
+  const groups = splitPhoneSegments(value);
+  const prefix = compact.startsWith("+86") ? "+86" : "0086";
+  if (!compact.startsWith(prefix)) return null;
+
+  if (groups[0] === prefix) {
+    groups.shift();
+  } else if (groups[0]?.startsWith(prefix)) {
+    groups[0] = groups[0].slice(prefix.length);
+  }
+
+  const nationalGroups = groups.filter(Boolean);
+  return nationalGroups.every((group) => /^\d+$/.test(group))
+    ? nationalGroups
+    : null;
+}
+
+function normalizeChinaNumber(
+  value: string,
+  compact: string,
+  international: boolean,
+): string | null {
+  const groups = international
+    ? chinaNationalSegments(value, compact)
+    : splitPhoneSegments(value);
+  if (!groups || groups.length === 0) return null;
+  if (!groups.every((group) => /^\d+$/.test(group))) return null;
+
+  const fullDigits = normalizeChinaDigits(groups.join(""), international);
+  const withPrefix = (digits: string) =>
+    international ? `+86${digits}` : digits;
+
+  if (isUnambiguousChinaNumber(fullDigits, international)) {
+    return withPrefix(fullDigits);
+  }
+
+  if (groups.length > 1) {
+    const extension = groups[groups.length - 1];
+    if (/^\d{1,6}$/.test(extension)) {
+      const baseGroups = groups.slice(0, -1);
+      const base = normalizeChinaDigits(baseGroups.join(""), international);
+      if (isValidChinaNumber(base, international, baseGroups.length === 1)) {
+        return withPrefix(base);
+      }
+    }
+  }
+
+  return isValidChinaNumber(fullDigits, international, true)
+    ? withPrefix(fullDigits)
+    : null;
+}
+
 /**
  * 返回可检索的电话字符串：国内号码保留数字，国际号码保留前导 "+"。
- * 公共契约不携带分机；去掉国家码后的号码达到 12 位即返回 null，避免把分机
- * 拼入主号。由导入解析层保留原始值和警告。
+ * 公共契约不携带分机；只有前段能形成合法中国主号时才剥离 1-6 位尾部分机，
+ * 否则返回 null。原始显示值由导入解析层保留。
  */
 export function normalizeEnterprisePhone(
   value: string | null | undefined,
@@ -79,25 +164,18 @@ export function normalizeEnterprisePhone(
   const compact = cleaned.replace(/[\s()\-－—–]/g, "");
   if (!/^\+?\d+$/.test(compact)) return null;
 
-  let international = compact.startsWith("+");
-  let digits = international ? compact.slice(1) : compact;
-
-  if (digits.startsWith("0086")) {
-    international = true;
-    digits = digits.slice(2);
+  if (compact.startsWith("+86") || compact.startsWith("0086")) {
+    return normalizeChinaNumber(cleaned, compact, true);
   }
 
-  if (international) {
-    if (digits.startsWith("86")) {
-      const national = digits.slice(2).replace(/^0/, "");
-      return isValidChinaNationalNumber(national, true)
-        ? `+86${national}`
-        : null;
-    }
-    return digits.length >= 7 && digits.length <= 11 ? `+${digits}` : null;
+  if (compact.startsWith("+")) {
+    const internationalDigits = compact.slice(1);
+    return internationalDigits.length >= 7 && internationalDigits.length <= 15
+      ? `+${internationalDigits}`
+      : null;
   }
 
-  return isValidChinaNationalNumber(digits, false) ? digits : null;
+  return normalizeChinaNumber(cleaned, compact, false);
 }
 
 export function splitEnterpriseMultiValue(

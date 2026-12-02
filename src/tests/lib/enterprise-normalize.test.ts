@@ -25,7 +25,28 @@ const DANGEROUS_INVISIBLE_FORMAT_CHARACTERS = [
   ["U+2067", "\u2067"],
   ["U+2068", "\u2068"],
   ["U+2069", "\u2069"],
+  ["U+206A", "\u206A"],
+  ["U+206B", "\u206B"],
+  ["U+206C", "\u206C"],
+  ["U+206D", "\u206D"],
+  ["U+206E", "\u206E"],
+  ["U+206F", "\u206F"],
   ["U+FEFF", "\uFEFF"],
+  ["TAG_LATIN_A", "\u{E0061}"],
+] as const;
+
+const PURE_INVISIBLE_VALUES = [
+  ["U+200C", "\u200C"],
+  ["U+200D", "\u200D"],
+  ["U+206A", "\u206A"],
+  ["U+206B", "\u206B"],
+  ["U+206C", "\u206C"],
+  ["U+206D", "\u206D"],
+  ["U+206E", "\u206E"],
+  ["U+206F", "\u206F"],
+  ["TAG_LATIN_A", "\u{E0061}"],
+  ["TAG_CANCEL", "\u{E007F}"],
+  ["U+034F", "\u034F"],
 ] as const;
 
 describe("cleanEnterpriseText", () => {
@@ -56,6 +77,15 @@ describe("cleanEnterpriseText", () => {
   it("只有零宽字符时返回 null", () => {
     expect(cleanEnterpriseText("\u200B")).toBeNull();
   });
+
+  it.each(PURE_INVISIBLE_VALUES)(
+    "纯不可见值 %s 不生成可检索文本",
+    (_label, character) => {
+      expect(cleanEnterpriseText(character)).toBeNull();
+      expect(normalizeEnterpriseName(character)).toBeNull();
+      expect(splitEnterpriseMultiValue(character)).toEqual([]);
+    },
+  );
 
   it("保留零宽非连接符和零宽连接符", () => {
     const persian = "می\u200Cخواهم";
@@ -134,12 +164,27 @@ describe("normalizeEnterprisePhone", () => {
   );
 
   it.each([
-    "010-12345678-123",
-    "010 12345678 123",
-    "021-1234567-123",
-    "755-12345678-1234",
-  ])("三段区号号码存在分机歧义时返回 null：%s", (value) => {
-    expect(normalizeEnterprisePhone(value)).toBeNull();
+    ["0755-12345678", "075512345678"],
+    ["0755 1234 5678", "075512345678"],
+    ["(0755)12345678", "075512345678"],
+    ["075512345678", "075512345678"],
+  ])("保留合法四区号加八位固话：%s", (value, expected) => {
+    expect(normalizeEnterprisePhone(value)).toBe(expected);
+  });
+
+  it.each([
+    ["010-12345678-123", "01012345678"],
+    ["010 12345678 123", "01012345678"],
+    ["021-1234567-8", "0211234567"],
+    ["021-1234567-123", "0211234567"],
+    ["400-123-4567-12", "4001234567"],
+    ["1234567-8", "1234567"],
+  ])("安全剥离 1-6 位分机：%s", (value, expected) => {
+    expect(normalizeEnterprisePhone(value)).toBe(expected);
+  });
+
+  it("无法确认主号时不对分机做猜测", () => {
+    expect(normalizeEnterprisePhone("755-12345678-1234")).toBeNull();
   });
 
   it("保留区号加 8 位本地号的非分机三段显示", () => {
@@ -154,8 +199,12 @@ describe("normalizeEnterprisePhone", () => {
     expect(normalizeEnterprisePhone(value)).toBe(expected);
   });
 
-  it.each(["400-123-4567-12", "138000000000", "01012345678123"])(
-    "最终号码达到 12 位及以上时返回 null：%s",
+  it.each([
+    "123456789012",
+    "400123456712",
+    "138000000000",
+    "01012345678123",
+  ])("拒绝无明确结构的 12 位及以上号码：%s",
     (value) => {
       expect(normalizeEnterprisePhone(value)).toBeNull();
     },
@@ -181,8 +230,16 @@ describe("normalizeEnterprisePhone", () => {
     );
   });
 
-  it("保留其他国际区号", () => {
-    expect(normalizeEnterprisePhone("+1 (415) 555-2671")).toBe("+14155552671");
+  it.each([
+    ["+1 (415) 555-2671", "+14155552671"],
+    ["+44 20 7946 0958", "+442079460958"],
+    ["+49 30 12345678", "+493012345678"],
+  ])("按 E.164 保留非 +86 国际号码：%s", (value, expected) => {
+    expect(normalizeEnterprisePhone(value)).toBe(expected);
+  });
+
+  it("拒绝超过 E.164 上限的国际号码", () => {
+    expect(normalizeEnterprisePhone("+1 234 5678 9012 3456")).toBeNull();
   });
 
   it("对占位符、字母、过短和缺失国家码的输入返回 null", () => {
