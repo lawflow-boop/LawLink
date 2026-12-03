@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { formatDateTime } from "@/lib/utils";
-import type { EnterpriseImportSummary } from "@/server/enterprise/importer";
+import type { PublicEnterpriseImportSummary } from "@/server/enterprise/import-public";
 
 const ISSUE_LIMIT = 20;
 
@@ -37,7 +37,7 @@ export function ImportPreview({
   canApply,
   onApply,
 }: {
-  summary: EnterpriseImportSummary;
+  summary: PublicEnterpriseImportSummary;
   headingRef: React.RefObject<HTMLHeadingElement | null>;
   applying: boolean;
   canApply: boolean;
@@ -48,8 +48,26 @@ export function ImportPreview({
   const dialogTitleRef = useRef<HTMLHeadingElement>(null);
   const issues = summary.issues.slice(0, ISSUE_LIMIT);
   const omitted = Math.max(0, summary.issueCount - issues.length);
-  const duplicateBlocked =
-    summary.reused || summary.status === "COMPLETED";
+  const applicationBlocked =
+    summary.status === "RUNNING" || summary.status === "COMPLETED";
+  const statusAnnouncement =
+    summary.status === "RUNNING"
+      ? "批次正在导入"
+      : summary.status === "COMPLETED"
+        ? "批次已完成"
+        : summary.status === "FAILED"
+          ? "批次导入失败"
+          : "预检完成";
+  const reuseNotice =
+    summary.status === "PREVIEW" && summary.reused
+      ? "复用了已有待确认批次，请核对后确认导入"
+      : summary.status === "FAILED" && summary.reused
+        ? "复用了已有失败批次，可确认后重试"
+        : summary.status === "RUNNING"
+          ? "该批次正在导入，不能重复应用"
+          : summary.status === "COMPLETED"
+            ? "该批次已完成，不能再次应用"
+            : null;
 
   const setDialog = (open: boolean) => {
     if (!open) setReviewed(false);
@@ -63,7 +81,8 @@ export function ImportPreview({
       className="card min-w-0 p-4 sm:p-5"
     >
       <span className="sr-only" role="status" aria-live="polite">
-        预检完成，共 {summary.totalRows} 行，失败 {summary.failedRows} 行
+        {statusAnnouncement}，共 {summary.totalRows} 行，失败{" "}
+        {summary.failedRows} 行
       </span>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
@@ -121,12 +140,10 @@ export function ImportPreview({
         ) : null}
       </div>
 
-      {duplicateBlocked ? (
+      {reuseNotice ? (
         <div className="mt-4 flex items-start gap-2 rounded-[10px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-3 text-[12.5px] leading-5 text-[var(--amber)]">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <p>
-            该文件已有导入批次，不能重复应用。请在历史记录中核对原批次结果。
-          </p>
+          <p>{reuseNotice}</p>
         </div>
       ) : null}
 
@@ -204,7 +221,7 @@ export function ImportPreview({
         )}
       </section>
 
-      {!duplicateBlocked ? (
+      {!applicationBlocked ? (
         <div className="mt-5 border-t border-[var(--bd-hair)] pt-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-[12px] leading-5 text-[var(--t-muted)]">

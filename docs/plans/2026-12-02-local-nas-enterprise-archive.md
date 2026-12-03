@@ -1936,13 +1936,26 @@ git commit -m "feat: add enterprise import administration UI"
 - `/admin/enterprise-import` 先校验登录和 `enterprise.import`，再读取最近 20 个
   安全批次摘要。AdminShell 新增 `canImportEnterprise` prop，由 admin layout 使用
   `enterpriseScopeFor(user, "enterprise.import")` 计算；移动和桌面导航共用该权限。
-- 客户端仅接受官方 `.xlsx`，检查 64 MB 上限、MIME 和 ZIP magic；服务端仍为最终
-  校验。预检、确认 Dialog、不可关闭的进度区、2 秒安全状态轮询、失败批次重试说明
-  和历史安全摘要均已完成。
+- 客户端仅接受官方 `.xlsx`，检查 20 MB 上限、MIME 和 ZIP magic；服务端仍为最终
+  校验。当前存在三层不同限额：UI 文件上限 20 MB，全站 Server Action 请求体上限
+  25 MB，导入安全服务层压缩包/单条目解压上限 64 MB。当前预检会把文件整体读入
+  Server Action，不能因服务层支持 64 MB 就放宽 UI 或无限制提高全站 25 MB；
+  未来支持大文件时应迁移到流式 Route Handler，直接落临时文件后再预检，本次不提高
+  全站 Server Action 限制。
+- 预检、确认 Dialog、不可关闭的进度区、按 `batchId` 直查的 2 秒安全状态轮询、
+  终态接管挂起的 apply Promise、失败批次重试说明和历史安全摘要均已完成。公开
+  DTO 对 preview/apply/poll 使用同一严格白名单，只返回批次状态、计数和安全问题；
+  `issue` 仅显式投影 row/column/header/reason，不返回 raw cell、hash、storage
+  path、blind index 或 last4。
+- AdminShell 同时接收 `canUseAdminWorkspace` 与 `canImportEnterprise`：只有企业
+  导入权限的用户只看到企业档案导入入口，管理品牌链接和数据导入模式文案指向该页；
+  `/admin` 会重定向到 `/admin/enterprise-import`，不会渲染管理概览或调用管理统计。
 - 安全展示只使用 `SafeImportIssue` 的行号、列号/header 和固定 reason；不渲染
   enterprise name、phone、USCC、email、raw cell、storagePath、fileSha256 或 raw issue。
-- 本地验证：Task13 定向测试 18 通过；全量 Vitest 1374 通过 / 54 跳过；ESLint、
-  `git diff --check` 通过；本轮改动文件 TypeScript 错误为 0。
+- 本轮回归先得到 `23 failed / 10 passed` 及 4 个未处理错误，覆盖公开 DTO、按
+  `batchId` 直查、20 MB/MIME、终态播报、reused 矩阵、轮询终态与 Admin 边界；
+  修复后 Task13 定向 5 个文件 34 通过。全量 Vitest 1390 通过 / 54 跳过；
+  ESLint、`git diff --check` 通过；本轮改动路径 TypeScript 错误为 0。
 - `next build` 成功编译应用，随后仍被仓库既有 43 个测试类型错误（`ProcessEnv`
   mock 与 ES2017 regex 配置）阻断。
 - GEO/ego-browser 使用临时公开 harness 验证 390×844 与 1440×1000 预设：

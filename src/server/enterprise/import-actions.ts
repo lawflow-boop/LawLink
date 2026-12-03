@@ -3,9 +3,12 @@
 import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 import {
-  listEnterpriseImportBatches,
-  type EnterpriseImportBatchSummary,
+  getEnterpriseImportBatchStatus,
 } from "@/server/enterprise/actions";
+import {
+  toPublicEnterpriseImportSummary,
+  type PublicEnterpriseImportSummary,
+} from "@/server/enterprise/import-public";
 import {
   applyEnterpriseImport,
   previewEnterpriseImport,
@@ -22,7 +25,6 @@ const pollEnterpriseImportSchema = z
       .string()
       .transform((value) => value.normalize("NFKC").trim())
       .pipe(z.string().min(1).max(100)),
-    take: z.number().int().min(1).max(20).default(20),
   })
   .strict();
 
@@ -33,12 +35,13 @@ export async function previewEnterpriseImportAction(formData: FormData) {
     throw new ActionError("请选择爱企查企业导出文件");
   }
 
-  return previewEnterpriseImport({
+  const summary = await previewEnterpriseImport({
     bytes: Buffer.from(await file.arrayBuffer()),
     fileName: file.name,
     mimeType: file.type,
     importedById: session.user.id,
   });
+  return toPublicEnterpriseImportSummary(summary);
 }
 
 export async function applyEnterpriseImportAction(input: {
@@ -51,19 +54,19 @@ export async function applyEnterpriseImportAction(input: {
     })
     .strict()
     .parse(input);
-  return applyEnterpriseImport({ batchId: parsed.batchId });
+  const summary = await applyEnterpriseImport({ batchId: parsed.batchId });
+  return toPublicEnterpriseImportSummary(summary);
 }
 
 export async function pollEnterpriseImportBatchAction(input: {
   batchId: string;
-  take?: number;
-}): Promise<EnterpriseImportBatchSummary | null> {
+}): Promise<PublicEnterpriseImportSummary | null> {
   const parsed = pollEnterpriseImportSchema.safeParse(input);
   if (!parsed.success) {
     throw new ActionError("企业导入批次参数无效");
   }
-  const batches = await listEnterpriseImportBatches({
-    take: parsed.data.take,
+  const status = await getEnterpriseImportBatchStatus({
+    batchId: parsed.data.batchId,
   });
-  return batches.find((batch) => batch.id === parsed.data.batchId) ?? null;
+  return status ? toPublicEnterpriseImportSummary(status) : null;
 }

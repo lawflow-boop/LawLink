@@ -340,12 +340,67 @@ export type EnterpriseImportBatchDatabase = {
   };
 };
 
+type EnterpriseImportBatchStatusRow = EnterpriseImportBatchRow;
+
+export type EnterpriseImportBatchStatusDatabase = {
+  enterpriseImportBatch: {
+    findUnique: (args: {
+      where: { id: string };
+      select: {
+        id: true;
+        fileName: true;
+        status: true;
+        totalRows: true;
+        insertedRows: true;
+        updatedRows: true;
+        skippedRows: true;
+        failedRows: true;
+        errorSummary: true;
+        startedAt: true;
+        completedAt: true;
+        createdAt: true;
+        updatedAt: true;
+      };
+    }) => Promise<EnterpriseImportBatchStatusRow | null>;
+  };
+};
+
 export type ListEnterpriseImportBatchesDeps = {
   requireEnterpriseSession?: (
     permission: "enterprise.import",
   ) => Promise<EnterpriseSession>;
   db?: EnterpriseImportBatchDatabase;
   take?: number;
+};
+
+export type EnterpriseImportBatchStatusSummary = {
+  batchId: string;
+  status: string;
+  fileName: string;
+  totalRows: number;
+  insertedRows: number;
+  updatedRows: number;
+  skippedRows: number;
+  failedRows: number;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  issues: Array<{
+    row: number;
+    column: number | null;
+    header: string | null;
+    reason: string;
+  }>;
+  issueCount: number;
+  conflictCount: number;
+  infrastructureFailure: boolean;
+  reused: boolean;
+};
+
+export type EnterpriseImportBatchStatusDeps = {
+  requireEnterpriseSession?: (
+    permission: "enterprise.import",
+  ) => Promise<EnterpriseSession>;
+  db?: EnterpriseImportBatchStatusDatabase;
 };
 
 const enterpriseImportBatchSchema = z
@@ -398,6 +453,41 @@ function conflictCount(errorSummary: unknown): number {
       : 0;
   }
   return 0;
+}
+
+const safeImportIssueSchema = z
+  .object({
+    row: z.number().int().nonnegative(),
+    column: z.number().int().positive().nullable(),
+    header: z.string().nullable(),
+    reason: z.string(),
+  });
+
+function safeImportIssues(errorSummary: unknown) {
+  if (
+    !errorSummary ||
+    typeof errorSummary !== "object" ||
+    !("issues" in errorSummary)
+  ) {
+    return { issues: [], issueCount: 0 };
+  }
+  const source = errorSummary as {
+    issues?: unknown;
+    issueCount?: unknown;
+  };
+  const issues = Array.isArray(source.issues)
+    ? source.issues.flatMap((issue) => {
+        const parsed = safeImportIssueSchema.safeParse(issue);
+        return parsed.success ? [parsed.data] : [];
+      })
+    : [];
+  const issueCount =
+    typeof source.issueCount === "number" &&
+    Number.isInteger(source.issueCount) &&
+    source.issueCount >= 0
+      ? source.issueCount
+      : issues.length;
+  return { issues, issueCount };
 }
 
 export async function listEnterpriseImportBatches(
@@ -463,6 +553,80 @@ export async function listEnterpriseImportBatches(
         },
       })),
     );
+  } catch {
+    throw new ActionError(ENTERPRISE_IMPORT_BATCH_FAILED);
+  }
+}
+
+export async function getEnterpriseImportBatchStatus(
+  input: { batchId: string },
+  deps: EnterpriseImportBatchStatusDeps = {},
+): Promise<EnterpriseImportBatchStatusSummary | null> {
+  await (
+    deps.requireEnterpriseSession ?? requireEnterpriseSession
+  )("enterprise.import");
+  const parsed = z
+    .object({
+      batchId: z
+        .string()
+        .transform((value) => value.normalize("NFKC").trim())
+        .pipe(z.string().min(1).max(100)),
+    })
+    .strict()
+    .safeParse(input);
+  if (!parsed.success) {
+    throw new ActionError(ENTERPRISE_IMPORT_BATCH_INPUT_INVALID);
+  }
+
+  const db =
+    deps.db ??
+    (prisma as unknown as EnterpriseImportBatchStatusDatabase);
+  try {
+    const row = await db.enterpriseImportBatch.findUnique({
+      where: { id: parsed.data.batchId },
+      select: {
+        id: true,
+        fileName: true,
+        status: true,
+        totalRows: true,
+        insertedRows: true,
+        updatedRows: true,
+        skippedRows: true,
+        failedRows: true,
+        errorSummary: true,
+        startedAt: true,
+        completedAt: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+    if (!row) return null;
+    const issueSummary = safeImportIssues(row.errorSummary);
+    const infrastructureFailure =
+      row.errorSummary &&
+      typeof row.errorSummary === "object" &&
+      "infrastructureFailure" in row.errorSummary &&
+      typeof (row.errorSummary as { infrastructureFailure?: unknown })
+        .infrastructureFailure === "boolean"
+        ? (row.errorSummary as { infrastructureFailure: boolean })
+            .infrastructureFailure
+        : row.status === "FAILED";
+    return {
+      batchId: row.id,
+      status: row.status,
+      fileName: row.fileName,
+      totalRows: row.totalRows,
+      insertedRows: row.insertedRows,
+      updatedRows: row.updatedRows,
+      skippedRows: row.skippedRows,
+      failedRows: row.failedRows,
+      startedAt: row.startedAt,
+      completedAt: row.completedAt,
+      ...issueSummary,
+      conflictCount: conflictCount(row.errorSummary),
+      infrastructureFailure,
+      reused: false,
+    };
   } catch {
     throw new ActionError(ENTERPRISE_IMPORT_BATCH_FAILED);
   }

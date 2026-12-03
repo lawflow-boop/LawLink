@@ -12,6 +12,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!session?.user) redirect("/login");
 
   const systemAdmin = isSystemAdmin(session.user);
+  const canUseAdminWorkspace = canEnterAdminWorkspace(session.user);
   const canImportEnterprise = Boolean(
     enterpriseScopeFor(session.user, "enterprise.import"),
   );
@@ -33,6 +34,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         avatar: currentUser?.avatar ?? null
       }}
       isSystemAdmin={systemAdmin}
+      canUseAdminWorkspace={canUseAdminWorkspace}
       canImportEnterprise={canImportEnterprise}
     >
       {children}

@@ -1,6 +1,11 @@
-export const MAX_ENTERPRISE_IMPORT_BYTES = 64 * 1024 * 1024;
+export const MAX_ENTERPRISE_IMPORT_BYTES = 20 * 1024 * 1024;
 export const ENTERPRISE_XLSX_MIME =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const ACCEPTED_UPLOAD_MIME = new Set([
+  "",
+  "application/octet-stream",
+  ENTERPRISE_XLSX_MIME,
+]);
 
 const ZIP_SIGNATURES = [
   [0x50, 0x4b, 0x03, 0x04],
@@ -18,10 +23,12 @@ export async function validateEnterpriseImportFile(
     return "文件为空，请选择爱企查企业版官方 .xlsx 文件";
   }
   if (file.size > MAX_ENTERPRISE_IMPORT_BYTES) {
-    return "文件超过 64 MB 安全处理大小，请拆分后重新上传";
+    return "文件超过 20 MB 处理上限，请拆分后重新上传";
   }
-  const normalizedType = file.type.split(";", 1)[0]?.trim().toLowerCase();
-  if (normalizedType && normalizedType !== ENTERPRISE_XLSX_MIME) {
+  const normalizedType = (
+    file.type.split(";", 1)[0] ?? ""
+  ).trim().toLowerCase();
+  if (!ACCEPTED_UPLOAD_MIME.has(normalizedType)) {
     return "文件类型不是标准 XLSX 工作簿";
   }
 
@@ -38,6 +45,22 @@ export async function validateEnterpriseImportFile(
   } catch {
     return "无法读取文件内容，请重新选择文件";
   }
+}
+
+export function normalizeEnterpriseImportFile(file: File): File {
+  const normalizedType = (
+    file.type.split(";", 1)[0] ?? ""
+  ).trim().toLowerCase();
+  if (
+    normalizedType === ENTERPRISE_XLSX_MIME ||
+    !ACCEPTED_UPLOAD_MIME.has(normalizedType)
+  ) {
+    return file;
+  }
+  return new File([file], file.name, {
+    type: ENTERPRISE_XLSX_MIME,
+    lastModified: file.lastModified,
+  });
 }
 
 export function formatFileSize(bytes: number): string {

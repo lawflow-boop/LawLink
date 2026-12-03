@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -11,13 +11,19 @@ import { Badge } from "@/components/ui/badge";
 import { actionErrorMessage } from "@/lib/action-error";
 import { formatDateTime } from "@/lib/utils";
 import type { EnterpriseImportBatchSummary } from "@/server/enterprise/actions";
-import type { EnterpriseImportSummary } from "@/server/enterprise/importer";
+import {
+  isTerminalEnterpriseImportStatus,
+  type PublicEnterpriseImportSummary,
+} from "@/server/enterprise/import-public";
 import {
   applyEnterpriseImportAction,
   pollEnterpriseImportBatchAction,
   previewEnterpriseImportAction,
 } from "@/server/enterprise/import-actions";
-import { validateEnterpriseImportFile } from "./import-file-validation";
+import {
+  normalizeEnterpriseImportFile,
+  validateEnterpriseImportFile,
+} from "./import-file-validation";
 import { ImportHistory } from "./import-history";
 import { ImportPreview } from "./import-preview";
 import { ImportUploader } from "./import-uploader";
@@ -26,10 +32,10 @@ const STATUS_LABEL: Record<string, string> = {
   PREVIEW: "待确认",
   RUNNING: "导入中",
   COMPLETED: "已完成",
-  FAILED: "失败",
+  FAILED: "导入失败",
 };
 
-function countsOf(summary: EnterpriseImportSummary) {
+function countsOf(summary: PublicEnterpriseImportSummary) {
   return [
     ["新增", summary.insertedRows],
     ["更新", summary.updatedRows],
@@ -52,19 +58,24 @@ export function EnterpriseImportView({
   const [fileInputVersion, setFileInputVersion] = useState(0);
   const [validating, setValidating] = useState(false);
   const [previewing, setPreviewing] = useState(false);
-  const [preview, setPreview] = useState<EnterpriseImportSummary | null>(null);
+  const [preview, setPreview] =
+    useState<PublicEnterpriseImportSummary | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [progress, setProgress] =
-    useState<EnterpriseImportBatchSummary | null>(null);
+    useState<PublicEnterpriseImportSummary | null>(null);
   const [progressError, setProgressError] = useState<string | null>(null);
-  const [final, setFinal] = useState<EnterpriseImportSummary | null>(null);
+  const [final, setFinal] =
+    useState<PublicEnterpriseImportSummary | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [failedBatchId, setFailedBatchId] = useState<string | null>(null);
 
   const fileRequest = useRef(0);
   const applyLock = useRef(false);
+  const attemptSeq = useRef(0);
+  const activeAttempt = useRef<number | null>(null);
+  const settledRef = useRef<number | null>(null);
   const focusPreviewNext = useRef(false);
   const focusFinalNext = useRef(false);
   const fileErrorRef = useRef<HTMLDivElement>(null);
@@ -72,6 +83,33 @@ export function EnterpriseImportView({
   const previewHeadingRef = useRef<HTMLHeadingElement>(null);
   const finalHeadingRef = useRef<HTMLHeadingElement>(null);
   const applyErrorRef = useRef<HTMLHeadingElement>(null);
+
+  const settleTerminal = useCallback(
+    (
+      summary: PublicEnterpriseImportSummary,
+      attempt: number,
+    ) => {
+      if (
+        activeAttempt.current !== attempt ||
+        settledRef.current === attempt
+      ) {
+        return;
+      }
+      settledRef.current = attempt;
+      applyLock.current = false;
+      setProgress(null);
+      setProgressError(null);
+      setFinal(summary);
+      setPreview(summary);
+      setApplyError(null);
+      setFailedBatchId(null);
+      setApplying(false);
+      setActiveBatchId(null);
+      focusFinalNext.current = true;
+      router.refresh();
+    },
+    [router],
+  );
 
   useEffect(() => {
     if (fileError) fileErrorRef.current?.focus();
@@ -101,8 +139,11 @@ export function EnterpriseImportView({
 
   useEffect(() => {
     if (!applying || !activeBatchId) return;
+    const attempt = activeAttempt.current;
+    if (attempt === null) return;
     let alive = true;
     let polling = false;
+    let timer: number | null = null;
 
     const poll = async () => {
       if (polling || !alive) return;
@@ -110,11 +151,15 @@ export function EnterpriseImportView({
       try {
         const batch = await pollEnterpriseImportBatchAction({
           batchId: activeBatchId,
-          take: 20,
         });
         if (alive && batch) {
           setProgress(batch);
           setProgressError(null);
+          if (isTerminalEnterpriseImportStatus(batch.status)) {
+            alive = false;
+            if (timer !== null) window.clearInterval(timer);
+            settleTerminal(batch, attempt);
+          }
         }
       } catch {
         if (alive) {
@@ -126,30 +171,33 @@ export function EnterpriseImportView({
     };
 
     void poll();
-    const timer = window.setInterval(() => void poll(), 2_000);
+    timer = window.setInterval(() => void poll(), 2_000);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
     };
-  }, [activeBatchId, applying]);
+  }, [activeBatchId, applying, settleTerminal]);
 
   const onFileChange = async (file: File | undefined) => {
     const seq = ++fileRequest.current;
+    const normalizedFile = file
+      ? normalizeEnterpriseImportFile(file)
+      : null;
     setFileError(null);
     setFileValid(false);
-    setSelectedFile(file ?? null);
+    setSelectedFile(normalizedFile);
     setPreview(null);
     setPreviewError(null);
     setApplyError(null);
     setFinal(null);
     setFailedBatchId(null);
-    if (!file) {
+    if (!normalizedFile) {
       setValidating(false);
       return;
     }
 
     setValidating(true);
-    const error = await validateEnterpriseImportFile(file);
+    const error = await validateEnterpriseImportFile(normalizedFile);
     if (seq !== fileRequest.current) return;
     setValidating(false);
     setFileError(error);
@@ -171,6 +219,7 @@ export function EnterpriseImportView({
       const response = await previewEnterpriseImportAction(formData);
       focusPreviewNext.current = true;
       setPreview(response);
+      router.refresh();
     } catch (error) {
       setPreviewError(
         actionErrorMessage(error) || "企业档案预检失败，请检查文件后重试",
@@ -182,15 +231,15 @@ export function EnterpriseImportView({
 
   const runApply = async () => {
     if (!preview || applyLock.current) return;
-    if (
-      preview.reused ||
-      preview.status === "COMPLETED" ||
-      preview.status === "RUNNING"
-    ) {
+    if (preview.status === "COMPLETED" || preview.status === "RUNNING") {
       return;
     }
 
     const batchId = preview.batchId;
+    const attempt = ++attemptSeq.current;
+    activeAttempt.current = attempt;
+    settledRef.current = null;
+    let keepPolling = false;
     applyLock.current = true;
     setApplying(true);
     setActiveBatchId(batchId);
@@ -201,28 +250,61 @@ export function EnterpriseImportView({
     setFailedBatchId(null);
     try {
       const result = await applyEnterpriseImportAction({ batchId });
-      setFinal(result);
-      setPreview(result);
-      setProgress(null);
-      focusFinalNext.current = true;
-      router.refresh();
+      if (
+        activeAttempt.current !== attempt ||
+        settledRef.current === attempt
+      ) {
+        return;
+      }
+      if (isTerminalEnterpriseImportStatus(result.status)) {
+        settleTerminal(result, attempt);
+      } else {
+        setProgress(result);
+        keepPolling = true;
+      }
     } catch (error) {
+      if (
+        activeAttempt.current !== attempt ||
+        settledRef.current === attempt
+      ) {
+        return;
+      }
+      let terminal: PublicEnterpriseImportSummary | null = null;
+      try {
+        terminal = await pollEnterpriseImportBatchAction({ batchId });
+      } catch {
+        terminal = null;
+      }
+      if (
+        activeAttempt.current === attempt &&
+        settledRef.current !== attempt &&
+        terminal &&
+        isTerminalEnterpriseImportStatus(terminal.status)
+      ) {
+        settleTerminal(terminal, attempt);
+        return;
+      }
       setProgress(null);
+      setActiveBatchId(null);
       setFailedBatchId(batchId);
       setApplyError(
         actionErrorMessage(error) ||
           "企业档案导入未完成，请稍后重试",
       );
+      router.refresh();
     } finally {
-      applyLock.current = false;
-      setApplying(false);
-      setActiveBatchId(null);
+      if (activeAttempt.current === attempt) {
+        if (!keepPolling) applyLock.current = false;
+        if (!keepPolling && settledRef.current !== attempt) {
+          setApplying(false);
+          setActiveBatchId(null);
+        }
+      }
     }
   };
 
   const canApply = Boolean(
     preview &&
-      !preview.reused &&
       preview.status !== "COMPLETED" &&
       preview.status !== "RUNNING",
   );
@@ -253,7 +335,7 @@ export function EnterpriseImportView({
         </div>
       ) : null}
 
-      {preview ? (
+      {preview && final?.status !== "COMPLETED" ? (
         <ImportPreview
           summary={preview}
           headingRef={previewHeadingRef}
@@ -286,9 +368,9 @@ export function EnterpriseImportView({
               </p>
               {progress ? (
                 <p className="mt-2 font-mono text-[11.5px] text-[var(--t-secondary)]">
-                  已新增 {progress.counts.inserted} · 已更新{" "}
-                  {progress.counts.updated} · 跳过 {progress.counts.skipped} ·
-                  失败 {progress.counts.failed}
+                  已新增 {progress.insertedRows} · 已更新{" "}
+                  {progress.updatedRows} · 跳过 {progress.skippedRows} ·
+                  失败 {progress.failedRows}
                 </p>
               ) : null}
               {progressError ? (

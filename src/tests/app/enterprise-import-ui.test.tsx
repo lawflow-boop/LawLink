@@ -10,7 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
 import type { EnterpriseImportBatchSummary } from "@/server/enterprise/actions";
-import type { EnterpriseImportSummary } from "@/server/enterprise/importer";
+import type { PublicEnterpriseImportSummary } from "@/server/enterprise/import-public";
 
 const mocks = vi.hoisted(() => ({
   apply: vi.fn(),
@@ -49,15 +49,19 @@ vi.mock("@/server/enterprise/actions", async (importOriginal) => {
 });
 
 import EnterpriseImportPage from "@/app/(admin)/admin/enterprise-import/page";
+import AdminHomePage from "@/app/(admin)/admin/page";
 import {
   EnterpriseImportView,
 } from "@/app/(admin)/admin/enterprise-import/_components/enterprise-import-view";
 import {
   MAX_ENTERPRISE_IMPORT_BYTES,
+  normalizeEnterpriseImportFile,
   validateEnterpriseImportFile,
 } from "@/app/(admin)/admin/enterprise-import/_components/import-file-validation";
 import {
   adminNavigation,
+  adminWorkspaceHomeHref,
+  adminWorkspaceModeLabel,
   canSeeAdminNavItem,
 } from "@/components/layout/admin-shell";
 
@@ -100,8 +104,8 @@ function file(
 }
 
 function previewSummary(
-  overrides: Partial<EnterpriseImportSummary> = {},
-): EnterpriseImportSummary {
+  overrides: Partial<PublicEnterpriseImportSummary> = {},
+): PublicEnterpriseImportSummary {
   const issues = Array.from({ length: 25 }, (_, index) => ({
     row: index + 2,
     column: 5,
@@ -140,12 +144,12 @@ function previewSummary(
     infrastructureFailure: false,
     reused: false,
     ...overrides,
-  } as EnterpriseImportSummary;
+  } as unknown as PublicEnterpriseImportSummary;
 }
 
 function completedSummary(
-  overrides: Partial<EnterpriseImportSummary> = {},
-): EnterpriseImportSummary {
+  overrides: Partial<PublicEnterpriseImportSummary> = {},
+): PublicEnterpriseImportSummary {
   return {
     ...previewSummary(),
     status: "COMPLETED",
@@ -249,14 +253,27 @@ describe("企业档案导入文件校验", () => {
       "不是有效的 XLSX 工作簿",
     );
 
+    await chooseFile(file("错误类型.xlsx", ZIP_MAGIC, {
+      type: "application/pdf",
+    }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("文件类型");
+
     await expect(validateEnterpriseImportFile({
-      name: "过大.xlsx",
+      name: "刚好20MB.xlsx",
+      size: MAX_ENTERPRISE_IMPORT_BYTES,
+      type: XLSX_MIME,
+      slice: () => ({
+        arrayBuffer: async () => Uint8Array.from(ZIP_MAGIC).buffer,
+      }),
+    } as File)).resolves.toBeNull();
+    await expect(validateEnterpriseImportFile({
+      name: "超过20MB.xlsx",
       size: MAX_ENTERPRISE_IMPORT_BYTES + 1,
       type: XLSX_MIME,
       slice: () => ({
         arrayBuffer: async () => Uint8Array.from(ZIP_MAGIC).buffer,
       }),
-    } as File)).resolves.toContain("64 MB");
+    } as File)).resolves.toContain("20 MB");
     expect(mocks.preview).not.toHaveBeenCalled();
 
     await chooseFile(file("官方导出.XLSX"));
@@ -265,13 +282,43 @@ describe("企业档案导入文件校验", () => {
       within(uploader).getAllByText("官方导出.XLSX").length,
     ).toBeGreaterThan(0);
     expect(screen.getByText("4 B")).toBeVisible();
+    expect(screen.getByText(/文件上限 20 MB/)).toBeVisible();
     expect(screen.getByRole("button", { name: "预检" })).toBeEnabled();
+  });
+
+  it("空或 octet-stream MIME 通过 magic 校验后重建为标准 XLSX MIME", async () => {
+    const summary = previewSummary();
+    mocks.preview.mockResolvedValueOnce(summary);
+    render(<EnterpriseImportView initialHistory={[]} />);
+    const octetStream = normalizeEnterpriseImportFile(
+      file("无类型.xlsx", ZIP_MAGIC, { type: "application/octet-stream" }),
+    );
+    const emptyType = normalizeEnterpriseImportFile(
+      file("空类型.xlsx", ZIP_MAGIC, { type: "" }),
+    );
+    expect(octetStream.type).toBe(XLSX_MIME);
+    expect(emptyType.type).toBe(XLSX_MIME);
+    await expect(
+      validateEnterpriseImportFile(octetStream),
+    ).resolves.toBeNull();
+
+    await chooseFile(octetStream);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "预检" })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "预检" }));
+    await screen.findByRole("heading", { name: "预检结果" });
+
+    const formData = mocks.preview.mock.calls[0]?.[0] as FormData;
+    const submitted = formData.get("file") as File;
+    expect(submitted.type).toBe(XLSX_MIME);
+    expect(submitted.name).toBe("无类型.xlsx");
   });
 });
 
 describe("企业档案导入预检与确认", () => {
   it("预检显示 loading，失败后聚焦可读错误并恢复按钮", async () => {
-    const pending = deferred<EnterpriseImportSummary>();
+    const pending = deferred<PublicEnterpriseImportSummary>();
     mocks.preview.mockReturnValueOnce(pending.promise);
     render(<EnterpriseImportView initialHistory={[]} />);
     await chooseFile(file());
@@ -323,6 +370,7 @@ describe("企业档案导入预检与确认", () => {
     expect(document.activeElement).toBe(
       within(preview).getByRole("heading", { name: "预检结果" }),
     );
+    expect(mocks.refresh).toHaveBeenCalledOnce();
   });
 
   it("确认导入位于预览区之后，必须勾选核对项，取消和 Escape 可关闭", async () => {
@@ -369,30 +417,16 @@ describe("企业档案导入预检与确认", () => {
   });
 
   it("应用后显示不可关闭进度与轮询状态，阻止重复提交并显示最终结果", async () => {
-    const pending = deferred<EnterpriseImportSummary>();
+    const pending = deferred<PublicEnterpriseImportSummary>();
     const final = completedSummary();
     mocks.apply.mockReturnValueOnce(pending.promise);
     mocks.poll.mockResolvedValue({
-      id: "batch-preview-1",
-      fileName: final.fileName,
+      ...previewSummary(),
       status: "RUNNING",
-      counts: {
-        total: 120,
-        inserted: 10,
-        updated: 2,
-        skipped: 0,
-        failed: 0,
-      },
-      times: {
-        startedAt: NOW,
-        completedAt: null,
-        createdAt: NOW,
-        updatedAt: NOW,
-      },
-      errorSummary: {
-        present: false,
-        conflictCount: 0,
-      },
+      insertedRows: 10,
+      updatedRows: 2,
+      skippedRows: 0,
+      failedRows: 0,
     });
     await showPreview();
     fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
@@ -423,11 +457,114 @@ describe("企业档案导入预检与确认", () => {
     expect(result).toHaveTextContent("6");
     expect(result).toHaveTextContent("25");
     expect(result).toHaveTextContent("3");
-    expect(mocks.refresh).toHaveBeenCalledOnce();
+    expect(mocks.refresh).toHaveBeenCalledTimes(2);
     expect(document.activeElement).toBe(
       within(result).getByRole("heading", { name: "导入结果" }),
     );
   });
+
+  it("轮询终态可接管仍挂起的 apply Promise，并阻止旧结果覆盖", async () => {
+    const pending = deferred<PublicEnterpriseImportSummary>();
+    const final = completedSummary();
+    mocks.apply.mockReturnValueOnce(pending.promise);
+    mocks.poll.mockResolvedValueOnce(final);
+    await showPreview();
+    fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
+    await screen.findByRole("heading", { name: "确认导入企业档案" });
+    fireEvent.click(screen.getByLabelText("我已核对预检结果"));
+    fireEvent.click(screen.getByRole("button", { name: "确认导入批次" }));
+
+    const result = await screen.findByRole("region", { name: "导入结果" });
+    expect(result).toHaveTextContent("已完成");
+    expect(screen.queryByRole("region", { name: "导入进度" }))
+      .not.toBeInTheDocument();
+    expect(mocks.refresh).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      pending.reject(new Error("late apply failure"));
+    });
+    expect(screen.getByRole("region", { name: "导入结果" }))
+      .toHaveTextContent("已完成");
+    expect(
+      screen.queryByRole("heading", { name: "导入未完成" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("轮询到 FAILED 立即停止进度并允许再次确认重试", async () => {
+    const pending = deferred<PublicEnterpriseImportSummary>();
+    const failed = {
+      ...previewSummary(),
+      status: "FAILED" as const,
+      completedAt: new Date("2026-12-03T08:03:00.000Z"),
+    };
+    mocks.apply.mockReturnValueOnce(pending.promise);
+    mocks.poll.mockResolvedValueOnce(failed);
+    await showPreview();
+    fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
+    await screen.findByRole("heading", { name: "确认导入企业档案" });
+    fireEvent.click(screen.getByLabelText("我已核对预检结果"));
+    fireEvent.click(screen.getByRole("button", { name: "确认导入批次" }));
+
+    const result = await screen.findByRole("region", { name: "导入结果" });
+    expect(result).toHaveTextContent("导入失败");
+    expect(screen.queryByRole("region", { name: "导入进度" }))
+      .not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认导入" })).toBeEnabled();
+    await act(async () => pending.reject(new Error("late failure")));
+  });
+
+  it("apply reject 时先按 batchId 回查终态，不再显示错误", async () => {
+    const final = completedSummary();
+    const applyFailure = deferred<PublicEnterpriseImportSummary>();
+    mocks.apply.mockReturnValueOnce(applyFailure.promise);
+    mocks.poll
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(final);
+    await showPreview();
+    fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
+    await screen.findByRole("heading", { name: "确认导入企业档案" });
+    fireEvent.click(screen.getByLabelText("我已核对预检结果"));
+    fireEvent.click(screen.getByRole("button", { name: "确认导入批次" }));
+    await waitFor(() => expect(mocks.poll).toHaveBeenCalledOnce());
+    await act(async () => {
+      applyFailure.reject(new Error("apply transport failed"));
+    });
+
+    const result = await screen.findByRole("region", { name: "导入结果" });
+    expect(result).toHaveTextContent("已完成");
+    expect(
+      screen.queryByRole("heading", { name: "导入未完成" }),
+    ).not.toBeInTheDocument();
+    expect(mocks.poll).toHaveBeenLastCalledWith({
+      batchId: "batch-preview-1",
+    });
+  });
+
+  it.each(["null", "error"] as const)(
+    "apply reject 且按 batchId 回查为 %s 时显示错误",
+    async (mode) => {
+      mocks.apply.mockRejectedValueOnce(new ActionError("导入服务暂不可用"));
+      if (mode === "null") {
+        mocks.poll.mockResolvedValue(null);
+      } else {
+        mocks.poll.mockRejectedValue(new Error("poll unavailable"));
+      }
+      await showPreview();
+      fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
+      await screen.findByRole("heading", { name: "确认导入企业档案" });
+      fireEvent.click(screen.getByLabelText("我已核对预检结果"));
+      fireEvent.click(screen.getByRole("button", { name: "确认导入批次" }));
+
+      expect(
+        await screen.findByRole("heading", { name: "导入未完成" }),
+      ).toBeVisible();
+      expect(
+        within(screen.getByRole("region", { name: "导入失败" })).getByText(
+          /batch-preview-1/,
+        ),
+      ).toBeVisible();
+    },
+  );
 
   it("失败保留批次 ID 和重试说明，可重新打开确认", async () => {
     mocks.apply.mockRejectedValueOnce(new ActionError("导入服务暂不可用"));
@@ -447,15 +584,55 @@ describe("企业档案导入预检与确认", () => {
   });
 
   it.each([
-    { status: "COMPLETED" as const, reused: false },
-    { status: "PREVIEW" as const, reused: true },
-  ])("重复或已完成批次不能再次应用：$status/$reused", async (state) => {
+    {
+      status: "PREVIEW" as const,
+      reused: true,
+      enabled: true,
+      message: /复用了已有待确认批次/,
+    },
+    {
+      status: "FAILED" as const,
+      reused: true,
+      enabled: true,
+      message: /复用了已有失败批次/,
+    },
+    {
+      status: "RUNNING" as const,
+      reused: false,
+      enabled: false,
+      message: /正在导入，不能重复应用/,
+    },
+    {
+      status: "COMPLETED" as const,
+      reused: false,
+      enabled: false,
+      message: /已完成，不能再次应用/,
+    },
+  ])("reused/状态应用矩阵：$status/$reused", async (state) => {
     await showPreview(previewSummary(state));
     const preview = screen.getByRole("region", { name: "预检结果" });
-    expect(within(preview).getByText(/不能重复应用/)).toBeVisible();
-    expect(
-      within(preview).queryByRole("button", { name: "确认导入" }),
-    ).not.toBeInTheDocument();
+    expect(within(preview).getByText(state.message)).toBeVisible();
+    const confirm = within(preview).queryByRole("button", {
+      name: "确认导入",
+    });
+    if (state.enabled) {
+      expect(confirm).toBeEnabled();
+    } else {
+      expect(confirm).not.toBeInTheDocument();
+    }
+  });
+
+  it.each([
+    ["RUNNING", "批次正在导入"],
+    ["COMPLETED", "批次已完成"],
+    ["FAILED", "批次导入失败"],
+  ] as const)("%s 状态的 aria-live 不复用预检完成文案", async (status, message) => {
+    await showPreview(previewSummary({ status }));
+    const preview = screen.getByRole("region", { name: "预检结果" });
+    expect(within(preview).getByRole("status")).toHaveTextContent(message);
+    expect(within(preview).getByRole("status")).not.toHaveTextContent(
+      "预检完成",
+    );
   });
 });
 
@@ -499,21 +676,48 @@ describe("企业档案导入权限", () => {
     expect(
       canSeeAdminNavItem(item!, {
         canImportEnterprise: true,
+        canUseAdminWorkspace: false,
         isSystemAdmin: false,
       }),
     ).toBe(true);
     expect(
       canSeeAdminNavItem(item!, {
         canImportEnterprise: false,
+        canUseAdminWorkspace: true,
         isSystemAdmin: true,
       }),
     ).toBe(false);
     expect(
       canSeeAdminNavItem(item!, {
         canImportEnterprise: false,
+        canUseAdminWorkspace: true,
         isSystemAdmin: false,
       }),
     ).toBe(false);
+
+    const overview = adminNavigation
+      .flatMap((entry) => entry.items)
+      .find((entry) => entry.href === "/admin");
+    expect(
+      canSeeAdminNavItem(overview!, {
+        canImportEnterprise: true,
+        canUseAdminWorkspace: false,
+        isSystemAdmin: false,
+      }),
+    ).toBe(false);
+    expect(
+      canSeeAdminNavItem(overview!, {
+        canImportEnterprise: false,
+        canUseAdminWorkspace: true,
+        isSystemAdmin: false,
+      }),
+    ).toBe(true);
+    expect(adminWorkspaceHomeHref(false)).toBe(
+      "/admin/enterprise-import",
+    );
+    expect(adminWorkspaceHomeHref(true)).toBe("/admin");
+    expect(adminWorkspaceModeLabel(false)).toBe("数据导入模式");
+    expect(adminWorkspaceModeLabel(true)).toBe("系统管理模式");
   });
 
   it("页面未登录 redirect 登录，lawyer/manager-only 无权限 redirect /admin", async () => {
@@ -546,5 +750,20 @@ describe("企业档案导入权限", () => {
       expect(page).toBeTruthy();
       expect(mocks.list).toHaveBeenLastCalledWith({ take: 20 });
     }
+  });
+
+  it("仅企业导入权限用户访问 /admin 时转到企业导入页", async () => {
+    mocks.getSession.mockResolvedValueOnce({
+      user: {
+        id: "u-import",
+        role: "CUSTOM",
+        rolePermissions: [
+          { permissionKey: "enterprise.import", scope: "ALL" },
+        ],
+      },
+    });
+    await expect(AdminHomePage()).rejects.toThrow(
+      "REDIRECT:/admin/enterprise-import",
+    );
   });
 });

@@ -7,6 +7,24 @@ const mocks = vi.hoisted(() => ({
   applyEnterpriseImport: vi.fn(),
 }));
 
+const completedSummary = {
+  batchId: "batch-1",
+  status: "COMPLETED",
+  fileName: "企业.xlsx",
+  totalRows: 10,
+  insertedRows: 8,
+  updatedRows: 1,
+  skippedRows: 1,
+  failedRows: 0,
+  startedAt: null,
+  completedAt: new Date("2026-12-03T08:00:00.000Z"),
+  issues: [],
+  issueCount: 0,
+  conflictCount: 0,
+  infrastructureFailure: false,
+  reused: false,
+};
+
 vi.mock("@/lib/auth/session", () => ({
   requireSession: mocks.requireSession,
 }));
@@ -64,11 +82,7 @@ describe("企业导入 Action 权限", () => {
         ],
       },
     });
-    mocks.applyEnterpriseImport.mockResolvedValue({
-      batchId: "batch-1",
-      status: "COMPLETED",
-      infrastructureFailure: false,
-    });
+    mocks.applyEnterpriseImport.mockResolvedValue(completedSummary);
 
     await expect(
       applyEnterpriseImportAction({ batchId: "batch-1" }),
@@ -88,11 +102,7 @@ describe("企业导入 Action 权限", () => {
         role: "PRINCIPAL_LAWYER",
       },
     });
-    mocks.applyEnterpriseImport.mockResolvedValue({
-      batchId: "batch-1",
-      status: "COMPLETED",
-      infrastructureFailure: false,
-    });
+    mocks.applyEnterpriseImport.mockResolvedValue(completedSummary);
 
     await expect(
       applyEnterpriseImportAction({ batchId: "batch-1" }),

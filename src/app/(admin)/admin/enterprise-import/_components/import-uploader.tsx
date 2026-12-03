@@ -94,7 +94,8 @@ export function ImportUploader({
           id="enterprise-import-file-help"
           className="text-[11.5px] leading-5 text-[var(--t-muted)]"
         >
-          仅官方 XLSX；文件上限 64 MB；会校验扩展名、MIME 与 ZIP 文件头。
+          仅官方 XLSX；文件上限 20 MB；会校验扩展名、MIME 与 ZIP
+          文件头，空或 octet-stream MIME 会在通过 magic 后规范化。
         </p>
       </div>
 

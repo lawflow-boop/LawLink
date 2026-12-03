@@ -3,7 +3,8 @@ import { redirect } from "next/navigation";
 import { ArrowRight, BellRing, BookOpenCheck, Bot, Building2, FileUp, KeyRound, Layers, ListChecks, Package, ScrollText, ShieldCheck, Users } from "lucide-react";
 
 import { getSession } from "@/lib/auth/session";
-import { isSystemAdmin } from "@/lib/auth/system-role";
+import { canEnterAdminWorkspace, isSystemAdmin } from "@/lib/auth/system-role";
+import { enterpriseScopeFor } from "@/lib/roles/catalog";
 import { PageHeader } from "@/components/patterns/moan";
 
 const adminGroups = [
@@ -47,6 +48,13 @@ const adminGroups = [
 export default async function AdminHomePage() {
   const session = await getSession();
   if (!session?.user) redirect("/login");
+  const canUseAdminWorkspace = canEnterAdminWorkspace(session.user);
+  const canImportEnterprise = Boolean(
+    enterpriseScopeFor(session.user, "enterprise.import"),
+  );
+  if (!canUseAdminWorkspace && canImportEnterprise) {
+    redirect("/admin/enterprise-import");
+  }
   const systemAdmin = isSystemAdmin(session.user);
   const { TextBackfillCard } = await import("./_components/text-backfill-card");
   const { ClientIdCryptoCard } = await import("./_components/client-id-crypto-card");
