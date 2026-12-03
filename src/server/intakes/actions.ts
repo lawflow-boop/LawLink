@@ -20,10 +20,14 @@ import { Prisma, type ClientIdType, type ClientType, type LitigationStanding, ty
 import { prisma } from "@/lib/prisma";
 import { defaultStageNamesForProcedure } from "@/lib/procedure-stage-defaults";
 import { requireSession } from "@/lib/auth/session";
-import { audit } from "@/server/audit";
+import { audit, auditTx } from "@/server/audit";
 import { intakeVisibilityFilter, intakeReadVisibilityFilter, teamIntakeFilter } from "@/lib/permissions";
 import { assertAgencyAllowedForProcedure, normalizeJurisdictionForAgency } from "@/lib/china-regions";
 import { serializeDecimals } from "@/lib/decimal";
+import {
+  assertCanCreateIntakeFromSalesLead,
+  assertSalesLeadReadyForIntake,
+} from "@/server/crm/conversion";
 import {
   intakeCreateSchema,
   intakeListQuerySchema,
@@ -294,6 +298,36 @@ export async function getIntakeById(id: string) {
 export async function createIntake(input: IntakeCreateInput) {
   const session = await requireSession("intakes.create");
   const data = intakeCreateSchema.parse(input);
+  if (data.salesLeadId) {
+    assertCanCreateIntakeFromSalesLead(session.user);
+  }
+  const linkedSalesLead = data.salesLeadId
+    ? await prisma.salesLead.findUnique({
+        where: { id: data.salesLeadId },
+        select: {
+          id: true,
+          clientId: true,
+          stage: true,
+          closedAt: true,
+          revision: true,
+          intake: { select: { id: true } },
+          client: { select: { name: true } },
+        },
+      })
+    : null;
+  if (data.salesLeadId && !linkedSalesLead) {
+    throw new ActionError("销售机会不存在");
+  }
+  if (linkedSalesLead) {
+    assertSalesLeadReadyForIntake({
+      stage: linkedSalesLead.stage,
+      closedAt: linkedSalesLead.closedAt,
+      intakeId: linkedSalesLead.intake?.id ?? null,
+    });
+    if (data.clientId && data.clientId !== linkedSalesLead.clientId) {
+      throw new ActionError("销售机会与所选客户不一致");
+    }
+  }
   await requireApprovalRoute({ action: "INTAKE_APPROVE", category: data.category, requesterId: session.user.id });
   assertAgencyAllowedForProcedure(data.firstAgency, data.firstProcedureType);
   await assertCauseAllowedForSelection({
@@ -305,8 +339,9 @@ export async function createIntake(input: IntakeCreateInput) {
   await assertAssignableColleagues([data.ownerUserId || session.user.id, ...data.coUserIds]);
 
   // ----- 解析客户：已选 / 自由输入新建 -----
-  let resolvedClientId: string | null = data.clientId || null;
-  let resolvedClientName: string | null = null;
+  let resolvedClientId: string | null =
+    linkedSalesLead?.clientId ?? data.clientId ?? null;
+  let resolvedClientName: string | null = linkedSalesLead?.client.name ?? null;
 
   if (!resolvedClientId && data.clientName && data.clientName.trim()) {
     const name = data.clientName.trim();
@@ -415,7 +450,46 @@ export async function createIntake(input: IntakeCreateInput) {
   const workflowEnabled=await intakeWorkflowReady(prisma);
   const created = await approvalTransaction(async roleDb => {
     if(workflowEnabled){await currentActor(roleDb,session.user.id,"intakes.create");await assertLiveAssignees(roleDb,[data.ownerUserId||session.user.id,...data.coUserIds]);}
-    return roleDb.intake.create({
+    let handoffLead: { id: string; revision: number } | null = null;
+    if (data.salesLeadId) {
+      const lead = await roleDb.salesLead.findUnique({
+        where: { id: data.salesLeadId },
+        select: {
+          id: true,
+          clientId: true,
+          stage: true,
+          closedAt: true,
+          revision: true,
+          intake: { select: { id: true } },
+        },
+      });
+      if (!lead) throw new ActionError("销售机会不存在");
+      assertSalesLeadReadyForIntake({
+        stage: lead.stage,
+        closedAt: lead.closedAt,
+        intakeId: lead.intake?.id ?? null,
+      });
+      if (lead.clientId !== resolvedClientId) {
+        throw new ActionError("销售机会与所选客户不一致");
+      }
+      const changed = await roleDb.salesLead.updateMany({
+        where: {
+          id: lead.id,
+          revision: lead.revision,
+          stage: "HANDED_TO_LAWYER",
+          closedAt: null,
+        },
+        data: {
+          stage: "HANDED_TO_LAWYER",
+          revision: { increment: 1 },
+        },
+      });
+      if (changed.count !== 1) {
+        throw new ActionError("销售机会已被其他人更新，请刷新后重试");
+      }
+      handoffLead = { id: lead.id, revision: lead.revision };
+    }
+    const intake = await roleDb.intake.create({
     data: {
       title: finalTitle,
       category: data.category,
@@ -426,6 +500,7 @@ export async function createIntake(input: IntakeCreateInput) {
       receivedAt: data.receivedAt ?? new Date(),
 
       clientId: resolvedClientId,
+      salesLeadId: data.salesLeadId ?? null,
       clientType: data.clientType ?? null,
       contactName: data.contactName?.trim() || null,
       contactPhone: data.contactPhone?.trim() || null,
@@ -479,6 +554,20 @@ export async function createIntake(input: IntakeCreateInput) {
       }
     }
   });
+    if (handoffLead && data.salesLeadId) {
+      await auditTx(roleDb, {
+        userId: session.user.id,
+        action: "CRM_LEAD_HANDOFF_INTAKE",
+        targetType: "SalesLead",
+        targetId: data.salesLeadId,
+        detail: {
+          intakeId: intake.id,
+          clientId: resolvedClientId,
+          previousRevision: handoffLead.revision,
+        },
+      });
+    }
+    return intake;
   });
 
   await audit({
@@ -735,6 +824,26 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
           : undefined,
       }
     });
+
+    if (intake.salesLeadId) {
+      await tx.salesLead.update({
+        where: { id: intake.salesLeadId },
+        data: {
+          stage: "CONVERTED",
+          poolStatus: "CLOSED",
+          closedAt: new Date(),
+          ownerAssignedAt: null,
+          firstFollowUpDueAt: null,
+          revision: { increment: 1 },
+        },
+      });
+      if (intake.clientId) {
+        await tx.client.update({
+          where: { id: intake.clientId },
+          data: { cooperationStatus: "SIGNED" },
+        });
+      }
+    }
 
     const procedurePartyRows: { partyId: string; standing: LitigationStanding; ordinal: number }[] = [];
     let nextProcedurePartyOrdinal = 1;

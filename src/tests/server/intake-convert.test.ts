@@ -16,6 +16,8 @@ const {
     billing: { create: vi.fn() },
     document: { updateMany: vi.fn() },
     intake: { update: vi.fn(), findUniqueOrThrow: vi.fn() },
+    salesLead: { update: vi.fn() },
+    client: { update: vi.fn() },
     user: { findUnique: vi.fn() },
     systemSetting: { findUnique: vi.fn() },
     approvalPermissionRule: { findMany: vi.fn() },
@@ -110,6 +112,69 @@ beforeEach(() => {
 });
 
 describe("convertIntakeToMatter", () => {
+  it("转案时关闭来源销售机会并更新客户合作状态", async () => {
+    prismaMock.intake.findUnique.mockResolvedValue({
+      id: "intake-crm",
+      status: "PENDING_CONFIRMATION",
+      title: "CRM 转化测试",
+      category: "CIVIL_COMMERCIAL",
+      causeId: null,
+      causeFreeText: null,
+      clientId: "client-1",
+      client: {
+        id: "client-1",
+        name: "甲公司",
+        type: "COMPANY",
+        idNumber: "91330000123456789X",
+        phone: null,
+        address: null,
+        legalRep: null
+      },
+      receivedAt: new Date("2026-06-01T00:00:00Z"),
+      ownerUserId: "lawyer-1",
+      createdById: "registrar-1",
+      coUserIds: [],
+      firstProcedureType: "FIRST_INSTANCE",
+      firstAgency: null,
+      jurisdiction: null,
+      ourStanding: null,
+      claimAmount: null,
+      counterclaim: false,
+      barFiling: null,
+      businessType: null,
+      serviceScope: null,
+      deliverables: null,
+      counselType: null,
+      serviceStart: null,
+      serviceEnd: null,
+      feeAmount: null,
+      feeType: null,
+      feeSchedule: null,
+      contactName: null,
+      parties: [],
+      conflictChecks: validConflictChecks(),
+      documents: [],
+      salesLeadId: "lead-1"
+    });
+
+    await convertIntakeToMatter("intake-crm");
+
+    expect(txMock.salesLead.update).toHaveBeenCalledWith({
+      where: { id: "lead-1" },
+      data: expect.objectContaining({
+        stage: "CONVERTED",
+        poolStatus: "CLOSED",
+        ownerAssignedAt: null,
+        firstFollowUpDueAt: null,
+        revision: { increment: 1 }
+      })
+    });
+    expect(txMock.client.update).toHaveBeenCalledWith({
+      where: { id: "client-1" },
+      data: { cooperationStatus: "SIGNED" }
+    });
+  });
+
   it("共同诉讼人也必须完成带身份的检索，不能漏查后转案", async () => {
     prismaMock.intake.findUnique.mockResolvedValue({ id: "intake-1", category: "CIVIL_COMMERCIAL", createdById: "applicant", status: "PENDING_CONFIRMATION", client: null,
       parties: [{ role: "CO_LITIGANT", name: "测试共同诉讼人", idNumber: null }], conflictChecks: validConflictChecks(), documents: [] });

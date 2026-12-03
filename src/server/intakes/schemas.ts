@@ -91,6 +91,7 @@ const intakeCreateBaseSchema = z.object({
 
   // 委托方 + 联系人
   clientId: z.string().cuid().optional().or(z.literal("")),
+  salesLeadId: z.string().cuid().optional(),
   clientName: z.string().max(120).optional().or(z.literal("")),
   clientType: clientTypeSchema.optional(),
   contactName: z.string().max(40).optional().or(z.literal("")),
