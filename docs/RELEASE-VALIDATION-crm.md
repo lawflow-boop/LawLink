@@ -5,12 +5,12 @@
 
 ## 已通过
 
-- 全量 Vitest：179 个测试文件，171 通过、8 跳过；1686 项测试，1622 通过、64 跳过。
+- 全量 Vitest：181 个测试文件，173 通过、8 跳过；1694 项测试，1630 通过、64 跳过。Windows 满载下既有企业 Excel 解析用例偶发超过默认 5 秒，最终以 10 秒上限复跑全部通过。
 - `npm run lint`：0 error、0 warning。
 - `npx tsc --noEmit`：通过。执行前使用 `NEXT_DIST_DIR=.next-build npx next typegen` 生成路由类型。
 - `prisma validate`：Schema 通过。由于本机没有 `DATABASE_URL`，校验时使用了仅用于解析的占位 PostgreSQL URL。
 - `npx tsx scripts/verify-crm-mobile-flow.ts`：公海 7 天预警、10 天入池、领取状态和 PWA 公共入口全部通过。
-- 生产构建：`NEXT_DIST_DIR=.next-build npx next build --webpack` 通过，57/57 静态页生成完成，Serwist 生成 `/sw.js`。
+- 生产构建：`NEXT_DIST_DIR=.next-build NEXT_TELEMETRY_DISABLED=1 npx next build --webpack` 通过，57/57 静态页生成完成，Serwist 生成 `/sw.js`。
 - GEO 浏览器：
   - `/manifest.webmanifest` 返回 `application/manifest+json`，包含 `start_url=/crm` 与 `display=standalone`。
   - `/offline` 无需登录即可打开，明确提示不缓存客户资料，并提供重试入口。
@@ -21,6 +21,7 @@
 - 销售机会创建、来源归一、有效沟通、跟进任务和操作幂等。
 - 公海规则、预警、自动回收、安全领取、分配、保护和主动退回。
 - 移动底栏、通话结果校验、离线队列和补交 API。
+- 公海页不向客户端下发完整手机号，主管可批量分配，断网补交保留关联跟进任务编号。
 - 收案关联、转正式案件后关闭销售机会并更新客户合作状态。
 - 经营分析指标、历史客户回填计划与默认公海规则 seed。
 
