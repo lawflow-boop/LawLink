@@ -3,11 +3,13 @@
 import { revalidatePath } from "next/cache";
 import { ActionError } from "@/lib/action-error";
 import {
+  assertAssignableOwner,
   canWriteSalesLead,
   salesLeadVisibilityFilter,
 } from "@/lib/crm/access";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
+import { resolveRoleUser } from "@/lib/roles/service";
 import { auditTx } from "@/server/audit";
 import {
   completeFollowUpSchema,
@@ -55,6 +57,17 @@ export async function createSalesFollowUp(input: CreateFollowUpInput) {
       )
     ) {
       throw new ActionError("无权操作该销售机会");
+    }
+
+    if (assigneeId !== session.user.id) {
+      const target = await tx.user.findUnique({
+        where: { id: assigneeId },
+        select: { active: true, role: true },
+      });
+      if (!target) throw new ActionError("跟进接收人不存在");
+      const targetRole = await resolveRoleUser(assigneeId, target.role, tx);
+      if (!targetRole.enabled) throw new ActionError("销售账号已停用");
+      assertAssignableOwner({ active: target.active, ...targetRole });
     }
 
     const created = await tx.clientFollowUp.create({

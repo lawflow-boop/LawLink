@@ -7,6 +7,9 @@ import {
 
 const mocks = vi.hoisted(() => {
   const tx = {
+    user: {
+      findUnique: vi.fn(),
+    },
     salesLead: {
       findFirst: vi.fn(),
       update: vi.fn(),
@@ -32,6 +35,7 @@ const mocks = vi.hoisted(() => {
     prisma,
     requireCrmSession: vi.fn(),
     revalidatePath: vi.fn(),
+    resolveRoleUser: vi.fn(),
   };
 });
 
@@ -42,6 +46,9 @@ vi.mock("@/lib/crm/session", () => ({
 }));
 vi.mock("next/cache", () => ({
   revalidatePath: mocks.revalidatePath,
+}));
+vi.mock("@/lib/roles/service", () => ({
+  resolveRoleUser: mocks.resolveRoleUser,
 }));
 
 import {
@@ -139,6 +146,15 @@ describe("销售跟进任务服务端行为", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.requireCrmSession.mockResolvedValue(session());
+    mocks.resolveRoleUser.mockResolvedValue({
+      role: "CLIENT_ADVISOR",
+      enabled: true,
+      rolePermissions: [],
+    });
+    mocks.tx.user.findUnique.mockResolvedValue({
+      active: true,
+      role: "CLIENT_ADVISOR",
+    });
     mocks.prisma.$transaction.mockImplementation(async (callback) =>
       callback(mocks.tx),
     );
@@ -222,6 +238,23 @@ describe("销售跟进任务服务端行为", () => {
     await createSalesFollowUp(createInput({ assigneeId: USER_ID }));
 
     expect(mocks.tx.notification.create).not.toHaveBeenCalled();
+  });
+
+  it("不能把跟进任务指派给没有 CRM 写权限的账号", async () => {
+    mocks.resolveRoleUser.mockResolvedValue({
+      role: "ASSISTANT",
+      enabled: true,
+      rolePermissions: [],
+    });
+    mocks.tx.user.findUnique.mockResolvedValue({
+      active: true,
+      role: "ASSISTANT",
+    });
+
+    await expect(
+      createSalesFollowUp(createInput({ assigneeId: OTHER_USER_ID })),
+    ).rejects.toThrow("目标账号无客户经营权限");
+    expect(mocks.tx.clientFollowUp.create).not.toHaveBeenCalled();
   });
 
   it("完成任务后重算最早待办并写审计", async () => {
