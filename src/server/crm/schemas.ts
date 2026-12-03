@@ -72,3 +72,27 @@ export const recordActivitySchema = z
   });
 
 export type RecordActivityInput = z.infer<typeof recordActivitySchema>;
+
+export const createFollowUpSchema = z.object({
+  salesLeadId: z.string().cuid(),
+  type: z.enum([
+    "CALL",
+    "WECHAT",
+    "MEETING",
+    "OFFICE_VISIT",
+    "MATERIAL",
+    "OTHER",
+  ]),
+  title: z.string().trim().min(1, "请填写跟进事项").max(200),
+  dueAt: z.coerce.date(),
+  assigneeId: z.string().cuid().optional(),
+  priority: z.coerce.number().int().min(0).max(2).default(0),
+});
+
+export const completeFollowUpSchema = z.object({
+  followUpId: z.string().cuid(),
+  result: z.string().trim().min(1, "请填写跟进结果").max(3000),
+});
+
+export type CreateFollowUpInput = z.infer<typeof createFollowUpSchema>;
+export type CompleteFollowUpInput = z.infer<typeof completeFollowUpSchema>;
