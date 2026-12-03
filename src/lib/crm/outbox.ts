@@ -16,6 +16,7 @@ export type QueuedCrmActivity = {
     visitAt?: string | null;
     nextAction?: string;
     nextFollowUpAt?: string | null;
+    followUpId?: string | null;
   };
   createdAt: Date;
 };
@@ -91,6 +92,9 @@ function minimalPayload(
       : {}),
     ...(payload.nextFollowUpAt !== undefined
       ? { nextFollowUpAt: payload.nextFollowUpAt }
+      : {}),
+    ...(payload.followUpId !== undefined
+      ? { followUpId: payload.followUpId }
       : {}),
   };
 }

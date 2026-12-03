@@ -177,6 +177,7 @@ export function CallOutcomeSheet({
             occurredAt: now.toISOString(),
             visitAt: visitDate?.toISOString() ?? null,
             nextFollowUpAt: nextDate?.toISOString() ?? null,
+            followUpId: followUpId ?? null,
           },
           createdAt: now,
         });

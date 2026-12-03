@@ -84,6 +84,25 @@ describe("CRM 断网队列", () => {
     expect(rows[0].payload.summary).toBe("再次未接");
   });
 
+  it("补交时保留关联的跟进任务编号", async () => {
+    await queueCrmActivity({
+      operationId: "55555555-5555-4555-8555-555555555555",
+      salesLeadId: "lead1",
+      payload: {
+        channel: "PHONE",
+        direction: "OUTBOUND",
+        outcome: "CONNECTED",
+        summary: "客户确认到所",
+        occurredAt: "2026-12-20T10:00:00+08:00",
+        followUpId: "cmcrmfollowup000000000001",
+      },
+      createdAt: now,
+    });
+
+    const rows = await listCrmOutbox(now);
+    expect(rows[0].payload.followUpId).toBe("cmcrmfollowup000000000001");
+  });
+
   it("超过 7 天的记录移出待同步并明确报告失败", async () => {
     await queueCrmActivity({
       operationId: "44444444-4444-4444-8444-444444444444",

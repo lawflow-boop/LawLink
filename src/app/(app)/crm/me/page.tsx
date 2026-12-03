@@ -6,8 +6,9 @@ import { CrmMeActions } from "../_components/crm-me-actions";
 import { SyncStatus } from "../_components/sync-status";
 
 export default async function CrmMePage() {
-  const { session } = await requireCrmSession("crm.read");
+  const { session, scope } = await requireCrmSession("crm.read");
   const canViewFirmAnalytics =
+    scope === "ALL" ||
     crmScopeFor(session.user, "crm.analytics") === "ALL";
   return (
     <div className="mx-auto max-w-2xl space-y-4">

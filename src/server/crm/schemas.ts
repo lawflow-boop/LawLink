@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+const EFFECTIVE_SUMMARY_OUTCOMES = new Set([
+  "CONNECTED",
+  "VISIT_BOOKED",
+  "DEFERRED",
+  "NO_INTENT",
+]);
+
 export const salesLeadStageSchema = z.enum([
   "NEW",
   "CONTACTED",
@@ -62,11 +69,18 @@ export const recordActivitySchema = z
     operationId: z.string().uuid(),
   })
   .superRefine((value, context) => {
-    if (value.outcome === "CONNECTED" && !value.summary) {
+    if (EFFECTIVE_SUMMARY_OUTCOMES.has(value.outcome) && !value.summary) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["summary"],
-        message: "接通电话必须填写沟通摘要",
+        message: "有效沟通必须填写摘要",
+      });
+    }
+    if (value.outcome === "VISIT_BOOKED" && !value.visitAt) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["visitAt"],
+        message: "预约到所必须填写到所时间",
       });
     }
   });

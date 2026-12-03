@@ -6,7 +6,6 @@ import { LoaderCircle, LockKeyhole, Waves } from "lucide-react";
 import { ActionError, actionErrorMessage } from "@/lib/action-error";
 import {
   formatCrmDateTime,
-  maskPhone,
   SOURCE_CATEGORY_LABELS,
 } from "@/lib/crm/display";
 import { claimSalesLead } from "@/server/crm/claims";
@@ -20,7 +19,6 @@ export function PoolLeadCard({
     id: string;
     clientName: string;
     title: string;
-    phone?: string | null;
     intentLevel?: "A" | "B" | "C" | null;
     sourceName?: string | null;
     sourceCategory?: string | null;
@@ -81,7 +79,7 @@ export function PoolLeadCard({
           <dt className="text-[var(--t-faint)]">联系电话</dt>
           <dd className="mt-0.5 flex items-center gap-1 text-[var(--t-secondary)]">
             <LockKeyhole aria-hidden="true" size={12} />
-            {maskPhone(lead.phone)}
+            领取后查看
           </dd>
         </div>
         <div>

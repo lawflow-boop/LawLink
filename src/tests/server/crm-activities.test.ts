@@ -115,6 +115,33 @@ describe("CRM 沟通记录", () => {
       }).success,
     ).toBe(false);
   });
+
+  it.each(["VISIT_BOOKED", "DEFERRED", "NO_INTENT"])(
+    "%s 等有效结果也必须填写摘要",
+    (outcome) => {
+      expect(
+        recordActivitySchema.safeParse({
+          salesLeadId: "cmcrmlead0000000000000001",
+          channel: "PHONE",
+          outcome,
+          summary: "",
+          operationId: "11111111-1111-4111-8111-111111111111",
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  it("预约到所必须有到所时间", () => {
+    expect(
+      recordActivitySchema.safeParse({
+        salesLeadId: "cmcrmlead0000000000000001",
+        channel: "PHONE",
+        outcome: "VISIT_BOOKED",
+        summary: "客户确认下周二到所",
+        operationId: "11111111-1111-4111-8111-111111111111",
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe("SalesLead 有效跟进", () => {
