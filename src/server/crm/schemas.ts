@@ -96,3 +96,14 @@ export const completeFollowUpSchema = z.object({
 
 export type CreateFollowUpInput = z.infer<typeof createFollowUpSchema>;
 export type CompleteFollowUpInput = z.infer<typeof completeFollowUpSchema>;
+
+export const leadPoolRuleSchema = z.object({
+  version: z.number().int().min(1),
+  enabled: z.boolean(),
+  warningDays: z.number().int().min(1).max(365),
+  graceDays: z.number().int().min(1).max(90),
+  firstFollowUpHours: z.number().int().min(1).max(720),
+  maxActiveLeads: z.number().int().min(1).max(1000).nullable().optional(),
+});
+
+export type LeadPoolRuleInput = z.infer<typeof leadPoolRuleSchema>;
