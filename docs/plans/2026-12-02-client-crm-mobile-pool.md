@@ -394,8 +394,8 @@ git commit -m "feat: define CRM and lead pool schema"
 
 **Files:**
 
-- Create: `prisma/migrations/20261202090000_client_crm_mobile_pool/migration.sql`
-- Modify: `prisma/migrations/20261202090000_client_crm_mobile_pool/migration.sql`
+- Create: `prisma/migrations/20261203140000_client_crm_mobile_pool/migration.sql`
+- Modify: `prisma/migrations/20261203140000_client_crm_mobile_pool/migration.sql`
 
 **Step 1: Create migration from the schema**
 
@@ -432,6 +432,27 @@ Expected: both commands exit 0.
 git add prisma/migrations
 git commit -m "feat: migrate CRM lead pool tables"
 ```
+
+**Task 2 verification（2026-12-03）**
+
+- 实际迁移目录为 `20261203140000_client_crm_mobile_pool`，由已应用 7 个旧迁移的
+  PostgreSQL 18.1 测试库通过 `prisma migrate diff` 生成，再人工移除 Prisma
+  schema 无法表达的既有企业 trigram 索引删除语句。
+- 同一迁移补充：
+  - `SalesLead_one_open_per_client` 部分唯一索引；
+  - `closedAt` 与 `poolStatus=CLOSED` 等价约束；
+  - `POOL` 无负责人且有公海进入时间，`OWNED/WARNING` 必须有负责人且不保留
+    公海进入时间；
+  - `revision >= 0`；
+  - `LeadPoolRule` 仅允许 `id='default'`、版本/天数/首跟小时/容量/时区范围；
+  - 幂等种入默认规则：7 天预警、3 天宽限、24 小时首跟、Asia/Shanghai。
+- 已分别验证：
+  1. 有旧迁移的测试库增量应用成功；
+  2. 全新空库一次应用全部 8 个迁移成功；
+  3. `crm-schema.postgres.test.ts` 6 项真实数据库约束测试通过；
+  4. 部分唯一索引允许关闭旧机会后创建新机会，并拒绝第二条未关闭机会；
+  5. 状态矛盾、规则越界、历史级联删除均被 PostgreSQL 拒绝。
+- 本机临时测试库为 PostgreSQL 18.1；CI PostgreSQL 16 仍需流水线实际执行。
 
 ## Task 3: Add CRM permissions and the client-advisor role
 
