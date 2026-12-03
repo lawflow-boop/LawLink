@@ -456,7 +456,7 @@ describe("NAS 部署契约", () => {
   it("运行镜像包含 seed 所需的源码、tsconfig、Prisma 与启动依赖", async () => {
     const dockerfile = await fs.readFile(dockerfilePath, "utf8");
     const runner = dockerfile.slice(
-      dockerfile.indexOf("FROM node:22-alpine AS runner"),
+      dockerfile.indexOf("FROM ${NODE_IMAGE} AS runner"),
     );
     const packageJson = JSON.parse(
       await fs.readFile(packageJsonPath, "utf8"),
@@ -465,6 +465,7 @@ describe("NAS 部署契约", () => {
       devDependencies?: Record<string, string>;
     };
 
+    expect(dockerfile).toContain("ARG NODE_IMAGE=node:22-alpine");
     expect(runner).toContain(
       "COPY --from=builder --chown=nextjs:nodejs /app/src ./src",
     );

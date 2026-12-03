@@ -1,7 +1,8 @@
 # LawLink 应用容器
 # 多阶段构建：deps → builder → runner
+ARG NODE_IMAGE=node:22-alpine
 
-FROM node:22-alpine AS deps
+FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
 # openssl 必须显式安装（2026-09-21 Docker 部署验证暴露）：node:22-alpine 只带
 # libssl3，不带 openssl 命令行；Prisma 在安装/生成时用它探测 OpenSSL 版本，探测
@@ -12,7 +13,7 @@ COPY package*.json ./
 COPY prisma ./prisma
 RUN npm ci
 
-FROM node:22-alpine AS builder
+FROM ${NODE_IMAGE} AS builder
 WORKDIR /app
 # 同 deps：prisma generate 同样按探测到的 OpenSSL 版本选引擎
 RUN apk add --no-cache openssl
@@ -21,7 +22,7 @@ COPY . .
 RUN npx prisma generate
 RUN npm run build
 
-FROM node:22-alpine AS runner
+FROM ${NODE_IMAGE} AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
