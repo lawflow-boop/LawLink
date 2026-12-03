@@ -69,6 +69,8 @@ const REQUIRED_FIELDS: Record<string, readonly string[]> = {
     "id",
     "salesLeadId",
     "salesLead",
+    "clientId",
+    "client",
     "channel",
     "direction",
     "outcome",
@@ -156,6 +158,7 @@ const RELATION_DELETE_POLICIES = [
   ["SalesLead", "lastOwner", ["lastOwnerId"], "SetNull"],
   ["SalesLead", "protectedBy", ["protectedById"], "SetNull"],
   ["ClientActivity", "salesLead", ["salesLeadId"], "Restrict"],
+  ["ClientActivity", "client", ["clientId"], "Restrict"],
   ["ClientActivity", "createdBy", ["createdById"], "Restrict"],
   ["ClientFollowUp", "salesLead", ["salesLeadId"], "Restrict"],
   ["ClientFollowUp", "assignee", ["assigneeId"], "Restrict"],
@@ -316,6 +319,8 @@ describe("CRM Prisma 契约", () => {
   it("Client 与 SalesLead 双向关系完整", () => {
     const clientLeads = field("Client", "salesLeads");
     const leadClient = field("SalesLead", "client");
+    const clientActivities = field("Client", "activities");
+    const activityClient = field("ClientActivity", "client");
 
     expect(clientLeads).toMatchObject({
       kind: "object",
@@ -331,6 +336,17 @@ describe("CRM Prisma 契约", () => {
       relationOnDelete: "Restrict",
     });
     expect(clientLeads?.relationName).toBe(leadClient?.relationName);
+    expect(clientActivities).toMatchObject({
+      type: "ClientActivity",
+      isList: true,
+    });
+    expect(activityClient).toMatchObject({
+      type: "Client",
+      isRequired: true,
+      relationFromFields: ["clientId"],
+      relationToFields: ["id"],
+      relationOnDelete: "Restrict",
+    });
     // 未关闭线索的客户级部分唯一索引由 Task2 migration 验证。
     expect(model("SalesLead")?.uniqueFields).not.toContainEqual(["clientId"]);
   });

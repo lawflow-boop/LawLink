@@ -748,6 +748,7 @@ model Client {
   contacts          Contact[]
   intakes           Intake[]
   salesLeads        SalesLead[]
+  activities        ClientActivity[]
   matterLinks       MatterClient[]
   matters           Matter[]
   deletedAt         DateTime?
@@ -840,6 +841,8 @@ model ClientActivity {
   id             String                     @id @default(cuid())
   salesLeadId    String
   salesLead      SalesLead                  @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
+  clientId       String
+  client         Client                     @relation(fields: [clientId], references: [id], onDelete: Restrict)
   channel        NoteChannel                @default(PHONE)
   direction      SalesLeadActivityDirection @default(OUTBOUND)
   outcome        SalesLeadActivityOutcome
@@ -855,6 +858,7 @@ model ClientActivity {
   createdAt      DateTime                   @default(now())
 
   @@index([salesLeadId, occurredAt])
+  @@index([clientId, occurredAt])
   @@index([createdById, occurredAt])
   @@unique([salesLeadId, operationId])
 }

@@ -237,13 +237,42 @@ describe.skipIf(postgresConfig.mode !== "run")(
           () =>
             tx.leadPoolRule.update({
               where: { id: "default" },
-              data: { warningDays: -1 },
+              data: { warningDays: 0 },
             }),
           {
             code: "23514",
             messageParts: ["LeadPoolRule_warning_days_range"],
           },
         );
+        for (const [field, value, constraint] of [
+          ["warningDays", 366, "LeadPoolRule_warning_days_range"],
+          ["graceDays", 0, "LeadPoolRule_grace_days_range"],
+          ["graceDays", 91, "LeadPoolRule_grace_days_range"],
+          [
+            "firstFollowUpHours",
+            721,
+            "LeadPoolRule_first_follow_up_hours_range",
+          ],
+          [
+            "maxActiveLeads",
+            1001,
+            "LeadPoolRule_max_active_leads_range",
+          ],
+          ["timezone", "   ", "LeadPoolRule_timezone_nonempty"],
+        ] as const) {
+          await expectSqlError(
+            tx,
+            () =>
+              tx.leadPoolRule.update({
+                where: { id: "default" },
+                data: { [field]: value },
+              }),
+            {
+              code: "23514",
+              messageParts: [constraint],
+            },
+          );
+        }
       });
     });
 
@@ -262,6 +291,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
         await tx.clientActivity.create({
           data: {
             salesLeadId: lead.id,
+            clientId: client.id,
             outcome: "CONNECTED",
             summary: "已沟通",
             createdById: user.id,
@@ -280,10 +310,50 @@ describe.skipIf(postgresConfig.mode !== "run")(
             messageParts: ["ClientActivity_salesLeadId_fkey"],
           },
         );
+
+        const event = await tx.salesLeadOwnershipEvent.create({
+          data: {
+            salesLeadId: lead.id,
+            action: "ASSIGN",
+            actorId: user.id,
+            toOwnerId: user.id,
+          },
+        });
+        await expectSqlError(
+          tx,
+          () =>
+            tx.salesLeadOwnershipEvent.update({
+              where: { id: event.id },
+              data: { reason: "试图修改审计历史" },
+            }),
+          {
+            code: "55000",
+            messageParts: ["append-only"],
+          },
+        );
       });
     });
 
-    it("迁移和预警查询索引真实存在", async () => {
+    it("三条 CRM 历史外键均为 Restrict", async () => {
+      const constraints = await prisma.$queryRaw<
+        Array<{ conname: string; confdeltype: string }>
+      >`
+        SELECT "conname", "confdeltype"::text AS "confdeltype"
+        FROM "pg_constraint"
+        WHERE "contype" = 'f'
+          AND "conname" IN (
+            'ClientActivity_salesLeadId_fkey',
+            'ClientFollowUp_salesLeadId_fkey',
+            'SalesLeadOwnershipEvent_salesLeadId_fkey'
+          )
+      `;
+      expect(constraints).toHaveLength(3);
+      expect(
+        constraints.every((item) => item.confdeltype === "r"),
+      ).toBe(true);
+    });
+
+    it("迁移、预警和企业搜索索引真实存在", async () => {
       const indexes = await prisma.$queryRaw<
         Array<{ indexname: string; indexdef: string }>
       >`
@@ -293,11 +363,19 @@ describe.skipIf(postgresConfig.mode !== "run")(
           AND "indexname" IN (
             'SalesLead_one_open_per_client',
             'SalesLead_poolStatus_nextFollowUpAt_idx',
-            'ClientActivity_salesLeadId_occurredAt_idx'
+            'ClientActivity_salesLeadId_occurredAt_idx',
+            'ClientActivity_clientId_occurredAt_idx',
+            'EnterpriseArchive_normalizedName_trgm',
+            'EnterpriseArchive_legalRepresentative_trgm',
+            'EnterpriseFormerName_normalizedName_trgm'
           )
       `;
       expect(indexes.map((item) => item.indexname).sort()).toEqual([
+        "ClientActivity_clientId_occurredAt_idx",
         "ClientActivity_salesLeadId_occurredAt_idx",
+        "EnterpriseArchive_legalRepresentative_trgm",
+        "EnterpriseArchive_normalizedName_trgm",
+        "EnterpriseFormerName_normalizedName_trgm",
         "SalesLead_one_open_per_client",
         "SalesLead_poolStatus_nextFollowUpAt_idx",
       ]);

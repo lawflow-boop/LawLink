@@ -81,14 +81,7 @@ jobs:
       #
       # 本检查由 @liuzl 在 PR #3 中提出并给出具体方案，见该 PR 的 Suggested follow-up。
       - name: Check for schema drift
-        run: |
-          npx prisma migrate diff \
-            --from-migrations prisma/migrations \
-            --to-schema-datamodel prisma/schema.prisma \
-            --shadow-database-url "$SHADOW_DATABASE_URL" \
-            --exit-code \
-          && echo "无漂移：迁移历史与 schema.prisma 一致" \
-          || (echo "::error::schema.prisma 与迁移历史不一致。请用 prisma migrate dev 生成迁移，不要用 db push 改库。" && exit 1)
+        run: python3 scripts/check_prisma_schema_drift.py
 
       # 以下三步模拟「全新安装」：迁移 → seed → 用 README 所载账号验证可登录。
       # v0.44 曾因空迁移导致全新安装无法初始化，且两个多月无人发现，

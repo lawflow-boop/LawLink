@@ -178,6 +178,7 @@ Add relations to `Client`:
 model Client {
   // ...existing fields
   salesLeads SalesLead[]
+  activities ClientActivity[]
 }
 ```
 
@@ -237,6 +238,7 @@ model SalesLead {
   updatedAt                DateTime                @updatedAt
 
   @@index([ownerId, poolStatus, nextFollowUpAt])
+  @@index([poolStatus, nextFollowUpAt])
   @@index([poolStatus, poolEnteredAt])
   @@index([sourceId, createdAt])
   @@index([clientId, closedAt])
@@ -245,7 +247,9 @@ model SalesLead {
 model ClientActivity {
   id             String                      @id @default(cuid())
   salesLeadId    String
-  salesLead      SalesLead                   @relation(fields: [salesLeadId], references: [id], onDelete: Cascade)
+  salesLead      SalesLead                   @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
+  clientId       String
+  client         Client                      @relation(fields: [clientId], references: [id], onDelete: Restrict)
   channel        NoteChannel                 @default(PHONE)
   direction      SalesLeadActivityDirection  @default(OUTBOUND)
   outcome        SalesLeadActivityOutcome
@@ -261,6 +265,7 @@ model ClientActivity {
   createdAt      DateTime                    @default(now())
 
   @@index([salesLeadId, occurredAt])
+  @@index([clientId, occurredAt])
   @@index([createdById, occurredAt])
   @@unique([salesLeadId, operationId])
 }
@@ -268,7 +273,7 @@ model ClientActivity {
 model ClientFollowUp {
   id           String                   @id @default(cuid())
   salesLeadId  String
-  salesLead    SalesLead                @relation(fields: [salesLeadId], references: [id], onDelete: Cascade)
+  salesLead    SalesLead                @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
   assigneeId   String
   assignee     User                     @relation("ClientFollowUpAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
   type         SalesLeadFollowUpType    @default(CALL)
@@ -290,7 +295,7 @@ model ClientFollowUp {
 model SalesLeadOwnershipEvent {
   id              String                    @id @default(cuid())
   salesLeadId     String
-  salesLead       SalesLead                 @relation(fields: [salesLeadId], references: [id], onDelete: Cascade)
+  salesLead       SalesLead                 @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
   action          SalesLeadOwnershipAction
   fromOwnerId     String?
   fromOwner       User?                     @relation("SalesLeadOwnershipFrom", fields: [fromOwnerId], references: [id], onDelete: SetNull)
@@ -446,6 +451,14 @@ git commit -m "feat: migrate CRM lead pool tables"
   - `revision >= 0`；
   - `LeadPoolRule` 仅允许 `id='default'`、版本/天数/首跟小时/容量/时区范围；
   - 幂等种入默认规则：7 天预警、3 天宽限、24 小时首跟、Asia/Shanghai。
+- `warningDays/graceDays/maxActiveLeads` 的数据库范围与产品输入契约一致，分别为
+  `1..365`、`1..90`、`1..1000`。
+- `ClientActivity` 同时保存 `salesLeadId` 与 `clientId`，两者外键均为 Restrict；
+  客户级活动可按 `(clientId, occurredAt)` 查询。
+- `SalesLeadOwnershipEvent` 增加数据库 trigger，禁止 UPDATE/DELETE，落实“只追加”
+  约束；销售机会、跟进和活动历史均不能随线索硬删除。
+- CI schema drift 改为运行 `scripts/check_prisma_schema_drift.py`：只允许 Prisma
+  schema 无法表达的三条企业 `pg_trgm` GIN 索引差异，其他 drift 仍失败。
 - 已分别验证：
   1. 有旧迁移的测试库增量应用成功；
   2. 全新空库一次应用全部 8 个迁移成功；
