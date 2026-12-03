@@ -54,10 +54,12 @@ import {
   EnterpriseImportView,
 } from "@/app/(admin)/admin/enterprise-import/_components/enterprise-import-view";
 import {
-  MAX_ENTERPRISE_IMPORT_BYTES,
   normalizeEnterpriseImportFile,
   validateEnterpriseImportFile,
 } from "@/app/(admin)/admin/enterprise-import/_components/import-file-validation";
+import {
+  MAX_ENTERPRISE_IMPORT_BYTES,
+} from "@/lib/enterprise/import-policy";
 import {
   adminNavigation,
   adminWorkspaceHomeHref,
@@ -540,11 +542,83 @@ describe("企业档案导入预检与确认", () => {
     });
   });
 
-  it.each(["null", "error"] as const)(
+  it.each(["COMPLETED", "FAILED"] as const)(
+    "apply reject 后回查 RUNNING，保持进度并轮询到 %s",
+    async (terminalStatus) => {
+      const running = previewSummary({ status: "RUNNING" });
+      const terminal =
+        terminalStatus === "COMPLETED"
+          ? completedSummary()
+          : {
+              ...previewSummary(),
+              status: "FAILED" as const,
+              completedAt: new Date("2026-12-03T08:03:00.000Z"),
+            };
+      mocks.apply.mockRejectedValueOnce(
+        new ActionError("导入连接中断"),
+      );
+      mocks.poll.mockResolvedValue(running);
+      await showPreview();
+      fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
+      await screen.findByRole("heading", { name: "确认导入企业档案" });
+      fireEvent.click(screen.getByLabelText("我已核对预检结果"));
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认导入批次" }),
+      );
+
+      expect(
+        await screen.findByText(/连接中断，服务端仍在导入/),
+      ).toBeVisible();
+      const progress = screen.getByRole("region", {
+        name: "导入进度",
+      });
+      expect(progress).toHaveAttribute("aria-busy", "true");
+      expect(progress).toHaveTextContent("batch-preview-1");
+      expect(screen.getByLabelText("企业档案文件")).toBeDisabled();
+      const confirmAgain = screen.getByRole("button", {
+        name: "确认导入",
+      });
+      expect(confirmAgain).toBeDisabled();
+      fireEvent.click(confirmAgain);
+      expect(mocks.apply).toHaveBeenCalledOnce();
+      expect(
+        screen.queryByRole("heading", { name: "导入未完成" }),
+      ).not.toBeInTheDocument();
+
+      mocks.poll.mockResolvedValue(terminal);
+      const result = await screen.findByRole(
+        "region",
+        { name: "导入结果" },
+        { timeout: 4_000 },
+      );
+      expect(result).toHaveTextContent(
+        terminalStatus === "COMPLETED" ? "已完成" : "导入失败",
+      );
+      expect(
+        screen.queryByRole("region", { name: "导入进度" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/连接中断，服务端仍在导入/))
+        .not.toBeInTheDocument();
+      if (terminalStatus === "FAILED") {
+        expect(
+          screen.getByRole("button", { name: "确认导入" }),
+        ).toBeEnabled();
+      } else {
+        expect(
+          screen.queryByRole("button", { name: "确认导入" }),
+        ).not.toBeInTheDocument();
+      }
+    },
+    10_000,
+  );
+
+  it.each(["preview", "null", "error"] as const)(
     "apply reject 且按 batchId 回查为 %s 时显示错误",
     async (mode) => {
       mocks.apply.mockRejectedValueOnce(new ActionError("导入服务暂不可用"));
-      if (mode === "null") {
+      if (mode === "preview") {
+        mocks.poll.mockResolvedValue(previewSummary({ status: "PREVIEW" }));
+      } else if (mode === "null") {
         mocks.poll.mockResolvedValue(null);
       } else {
         mocks.poll.mockRejectedValue(new Error("poll unavailable"));
@@ -563,6 +637,12 @@ describe("企业档案导入预检与确认", () => {
           /batch-preview-1/,
         ),
       ).toBeVisible();
+      expect(
+        screen.queryByRole("region", { name: "导入进度" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "确认导入" }),
+      ).toBeEnabled();
     },
   );
 

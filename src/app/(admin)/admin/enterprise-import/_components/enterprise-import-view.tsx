@@ -66,6 +66,8 @@ export function EnterpriseImportView({
   const [progress, setProgress] =
     useState<PublicEnterpriseImportSummary | null>(null);
   const [progressError, setProgressError] = useState<string | null>(null);
+  const [connectionInterrupted, setConnectionInterrupted] =
+    useState(false);
   const [final, setFinal] =
     useState<PublicEnterpriseImportSummary | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
@@ -99,6 +101,7 @@ export function EnterpriseImportView({
       applyLock.current = false;
       setProgress(null);
       setProgressError(null);
+      setConnectionInterrupted(false);
       setFinal(summary);
       setPreview(summary);
       setApplyError(null);
@@ -189,6 +192,7 @@ export function EnterpriseImportView({
     setPreview(null);
     setPreviewError(null);
     setApplyError(null);
+    setConnectionInterrupted(false);
     setFinal(null);
     setFailedBatchId(null);
     if (!normalizedFile) {
@@ -211,6 +215,7 @@ export function EnterpriseImportView({
     setPreview(null);
     setPreviewError(null);
     setApplyError(null);
+    setConnectionInterrupted(false);
     setFinal(null);
     setFailedBatchId(null);
     try {
@@ -245,6 +250,7 @@ export function EnterpriseImportView({
     setActiveBatchId(batchId);
     setProgress(null);
     setProgressError(null);
+    setConnectionInterrupted(false);
     setFinal(null);
     setApplyError(null);
     setFailedBatchId(null);
@@ -269,23 +275,35 @@ export function EnterpriseImportView({
       ) {
         return;
       }
-      let terminal: PublicEnterpriseImportSummary | null = null;
+      let recovered: PublicEnterpriseImportSummary | null = null;
       try {
-        terminal = await pollEnterpriseImportBatchAction({ batchId });
+        recovered = await pollEnterpriseImportBatchAction({ batchId });
       } catch {
-        terminal = null;
+        recovered = null;
       }
       if (
-        activeAttempt.current === attempt &&
-        settledRef.current !== attempt &&
-        terminal &&
-        isTerminalEnterpriseImportStatus(terminal.status)
+        activeAttempt.current !== attempt ||
+        settledRef.current === attempt
       ) {
-        settleTerminal(terminal, attempt);
+        return;
+      }
+      if (
+        recovered &&
+        isTerminalEnterpriseImportStatus(recovered.status)
+      ) {
+        settleTerminal(recovered, attempt);
+        return;
+      }
+      if (recovered?.status === "RUNNING") {
+        setProgress(recovered);
+        setProgressError(null);
+        setConnectionInterrupted(true);
+        keepPolling = true;
         return;
       }
       setProgress(null);
       setActiveBatchId(null);
+      setConnectionInterrupted(false);
       setFailedBatchId(batchId);
       setApplyError(
         actionErrorMessage(error) ||
@@ -371,6 +389,11 @@ export function EnterpriseImportView({
                   已新增 {progress.insertedRows} · 已更新{" "}
                   {progress.updatedRows} · 跳过 {progress.skippedRows} ·
                   失败 {progress.failedRows}
+                </p>
+              ) : null}
+              {connectionInterrupted ? (
+                <p className="mt-2 text-[11.5px] text-[var(--amber)]">
+                  连接中断，服务端仍在导入；每 2 秒继续查询批次状态。
                 </p>
               ) : null}
               {progressError ? (

@@ -3,6 +3,10 @@
 import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 import {
+  ENTERPRISE_IMPORT_FILE_TOO_LARGE_MESSAGE,
+  MAX_ENTERPRISE_IMPORT_BYTES,
+} from "@/lib/enterprise/import-policy";
+import {
   getEnterpriseImportBatchStatus,
 } from "@/server/enterprise/actions";
 import {
@@ -33,6 +37,9 @@ export async function previewEnterpriseImportAction(formData: FormData) {
   const file = formData.get("file");
   if (!(file instanceof File)) {
     throw new ActionError("请选择爱企查企业导出文件");
+  }
+  if (file.size > MAX_ENTERPRISE_IMPORT_BYTES) {
+    throw new ActionError(ENTERPRISE_IMPORT_FILE_TOO_LARGE_MESSAGE);
   }
 
   const summary = await previewEnterpriseImport({

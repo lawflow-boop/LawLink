@@ -19,6 +19,9 @@ import {
   requireEnterpriseSession,
   type EnterpriseSession,
 } from "@/server/enterprise/access";
+import {
+  projectPublicEnterpriseImportIssue,
+} from "@/server/enterprise/import-public";
 
 export const ENTERPRISE_SEARCH_PAGE_SIZE = 30;
 export const ENTERPRISE_SEARCH_SNAPSHOT_TIMEOUT_MS = 5_000;
@@ -455,14 +458,6 @@ function conflictCount(errorSummary: unknown): number {
   return 0;
 }
 
-const safeImportIssueSchema = z
-  .object({
-    row: z.number().int().nonnegative(),
-    column: z.number().int().positive().nullable(),
-    header: z.string().nullable(),
-    reason: z.string(),
-  });
-
 function safeImportIssues(errorSummary: unknown) {
   if (
     !errorSummary ||
@@ -477,8 +472,8 @@ function safeImportIssues(errorSummary: unknown) {
   };
   const issues = Array.isArray(source.issues)
     ? source.issues.flatMap((issue) => {
-        const parsed = safeImportIssueSchema.safeParse(issue);
-        return parsed.success ? [parsed.data] : [];
+        const projected = projectPublicEnterpriseImportIssue(issue);
+        return projected ? [projected] : [];
       })
     : [];
   const issueCount =

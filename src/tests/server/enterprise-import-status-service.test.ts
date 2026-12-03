@@ -27,8 +27,8 @@ describe("企业导入批次状态服务", () => {
           {
             row: 2,
             column: 3,
-            header: "企业名称",
-            reason: "PHONE_INVALID",
+            header: "张三 13800000000",
+            reason: "联系人 张三 13800000000",
             rawCell: "SECRET_RAW",
           },
         ],
@@ -77,8 +77,8 @@ describe("企业导入批次状态服务", () => {
         {
           row: 2,
           column: 3,
-          header: "企业名称",
-          reason: "PHONE_INVALID",
+          header: null,
+          reason: "IMPORT_ERROR",
         },
       ],
       issueCount: 2,
@@ -88,6 +88,8 @@ describe("企业导入批次状态服务", () => {
     });
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain("SECRET_RAW");
+    expect(serialized).not.toContain("13800000000");
+    expect(serialized).not.toContain("张三");
     expect(serialized).not.toContain("SECRET_BLIND");
     expect(serialized).not.toContain("SECRET_STORAGE_PATH");
     expect(serialized).not.toContain("SECRET_SHA");

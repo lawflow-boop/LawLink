@@ -1,4 +1,10 @@
-export const MAX_ENTERPRISE_IMPORT_BYTES = 20 * 1024 * 1024;
+import {
+  ENTERPRISE_IMPORT_FILE_TOO_LARGE_MESSAGE,
+  MAX_ENTERPRISE_IMPORT_BYTES,
+} from "@/lib/enterprise/import-policy";
+
+export { MAX_ENTERPRISE_IMPORT_BYTES } from "@/lib/enterprise/import-policy";
+
 export const ENTERPRISE_XLSX_MIME =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const ACCEPTED_UPLOAD_MIME = new Set([
@@ -23,7 +29,7 @@ export async function validateEnterpriseImportFile(
     return "文件为空，请选择爱企查企业版官方 .xlsx 文件";
   }
   if (file.size > MAX_ENTERPRISE_IMPORT_BYTES) {
-    return "文件超过 20 MB 处理上限，请拆分后重新上传";
+    return ENTERPRISE_IMPORT_FILE_TOO_LARGE_MESSAGE;
   }
   const normalizedType = (
     file.type.split(";", 1)[0] ?? ""

@@ -35,6 +35,10 @@ import {
 import {
   normalizeEnterpriseName,
 } from "@/lib/enterprise/normalize";
+import {
+  IMPORT_ERROR_REASON,
+  SAFE_IMPORT_REASON_PATTERN,
+} from "@/lib/enterprise/import-policy";
 import { prisma } from "@/lib/prisma";
 import { shDayKey } from "@/lib/ui/sh-time";
 import {
@@ -60,7 +64,6 @@ const IMPORT_SCOPE = "enterprise-aiqicha";
 const XLSX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const STORED_FILE_NAME = /^[0-9a-f]{64}\.xlsx$/;
-const SAFE_REASON = /^[A-Z][A-Z0-9_]{0,63}$/;
 const MAX_PERSISTED_ISSUES = 500;
 const MAX_RETURNED_ISSUES = 100;
 const PROCESS_BATCH_SIZE = 500;
@@ -214,9 +217,10 @@ export function redactImportIssue(
       ? rawHeader
       : null;
   const reason =
-    typeof input.reason === "string" && SAFE_REASON.test(input.reason)
+    typeof input.reason === "string" &&
+    SAFE_IMPORT_REASON_PATTERN.test(input.reason)
       ? input.reason
-      : "IMPORT_ERROR";
+      : IMPORT_ERROR_REASON;
   return { row, column, header, reason };
 }
 

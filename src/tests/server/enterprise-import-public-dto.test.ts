@@ -31,6 +31,10 @@ import {
   previewEnterpriseImportAction,
 } from "@/server/enterprise/import-actions";
 import { toPublicEnterpriseImportSummary } from "@/server/enterprise/import-public";
+import {
+  ENTERPRISE_IMPORT_FILE_TOO_LARGE_MESSAGE,
+  MAX_ENTERPRISE_IMPORT_BYTES,
+} from "@/lib/enterprise/import-policy";
 
 const PUBLIC_KEYS = [
   "batchId",
@@ -157,5 +161,96 @@ describe("企业导入公开 DTO", () => {
       },
     ]);
     expect(JSON.stringify(output)).not.toContain("SECRET_RAW_CELL");
+  });
+
+  it("legacy issue 的 header/reason 只保留固定值域", () => {
+    const source = {
+      ...internalSummary(),
+      status: "FAILED",
+      issues: [
+        {
+          row: 2,
+          column: 4,
+          header: "张三 13800000000",
+          reason: "联系人 张三 13800000000",
+        },
+        {
+          row: 3,
+          column: 5,
+          header: "企业名称",
+          reason: "A".repeat(65),
+        },
+        {
+          row: 4,
+          column: null,
+          header: "",
+          reason: "PHONE_INVALID",
+        },
+        {
+          row: 5,
+          column: 0,
+          header: "企业名称",
+          reason: "PHONE_INVALID",
+        },
+      ],
+      issueCount: 4,
+      infrastructureFailure: false,
+    } as unknown as EnterpriseImportSummary;
+
+    const output = toPublicEnterpriseImportSummary(source);
+
+    expect(output.issues).toEqual([
+      {
+        row: 2,
+        column: 4,
+        header: null,
+        reason: "IMPORT_ERROR",
+      },
+      {
+        row: 3,
+        column: 5,
+        header: "企业名称",
+        reason: "IMPORT_ERROR",
+      },
+      {
+        row: 4,
+        column: null,
+        header: "",
+        reason: "PHONE_INVALID",
+      },
+    ]);
+    expect(output.issueCount).toBe(4);
+    const serialized = JSON.stringify(output);
+    expect(serialized).not.toContain("13800000000");
+    expect(serialized).not.toContain("张三");
+    expect(serialized).not.toContain("A".repeat(65));
+  });
+
+  it("preview action 在 arrayBuffer 前拒绝超过 20 MB 的文件", async () => {
+    const file = new File(
+      [new Uint8Array([0x50, 0x4b, 0x03, 0x04])],
+      "超大企业.xlsx",
+      {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      },
+    );
+    Object.defineProperty(file, "size", {
+      configurable: true,
+      value: MAX_ENTERPRISE_IMPORT_BYTES + 1,
+    });
+    const arrayBuffer = vi.fn(async () => new ArrayBuffer(0));
+    Object.defineProperty(file, "arrayBuffer", {
+      configurable: true,
+      value: arrayBuffer,
+    });
+    const formData = {
+      get: () => file,
+    } as unknown as FormData;
+
+    await expect(
+      previewEnterpriseImportAction(formData),
+    ).rejects.toThrow(ENTERPRISE_IMPORT_FILE_TOO_LARGE_MESSAGE);
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(mocks.preview).not.toHaveBeenCalled();
   });
 });
