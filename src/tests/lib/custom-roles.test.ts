@@ -84,6 +84,9 @@ describe("自定义角色的默认拒绝与权限范围", () => {
     expect(customOrLegacy(advisor, "reports.read", true)).toBe(false);
     expect(isManager(advisor)).toBe(false);
     expect(canEnterAdminWorkspace(advisor)).toBe(false);
+    expect(
+      canEnterAdminWorkspace({ role: "CUSTOM", managerAuthorized: true }),
+    ).toBe(false);
     expect(matterVisibilityFilter("advisor", advisor.role, advisor.rolePermissions))
       .toEqual({ id: { in: [] } });
     expect(matterReadVisibilityFilter("advisor", advisor.role, advisor.rolePermissions))

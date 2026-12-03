@@ -16,6 +16,7 @@ import { storeIdentityDocumentFiles } from "@/server/identity-documents/storage"
 import { adminProfileSchema } from "./profile-schema";
 import { saveBasicProfile } from "./profile-service";
 import { ActionError } from "@/lib/action-error";
+import { roleChangeClearsManagerAuthorization } from "@/lib/roles/catalog";
 
 const USER_ROLES = [
   "CUSTOM",
@@ -216,11 +217,11 @@ export async function updateUserRole(input: UserUpdateRoleInput) {
     const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, active: true, roleDefinitionId: true, managerAuthorized: true } });
     if ((data.expectedRole && current.role !== data.expectedRole) || (data.expectedRoleDefinitionId !== undefined && current.roleDefinitionId !== data.expectedRoleDefinitionId)) throw new ActionError("账号角色已变化，请刷新后再修改");
     const assignment = await validateRoleAssignment(db, data);
-    const clearManagerAuthorization =
-      assignment.role === "CLIENT_ADVISOR" ||
-      assignment.role === "CUSTOM" ||
-      ((current.role === "CLIENT_ADVISOR" || current.role === "CUSTOM") &&
-        current.managerAuthorized);
+    const clearManagerAuthorization = roleChangeClearsManagerAuthorization(
+      current.role,
+      assignment.role,
+      current.managerAuthorized,
+    );
     await db.user.update({ where: { id: data.id }, data: {
       ...assignment,
       ...(clearManagerAuthorization ? { managerAuthorized: false } : {}),
@@ -289,7 +290,7 @@ const userUpdateManagerSchema = z.object({
 });
 
 /**
- * 业务管理权（2026-09-19 与岗位解耦）：按人授予，等同合伙人的业务可见性与管理资格；
+ * 业务管理权（2026-09-19 与岗位解耦）：按人授予，提供合伙人业务可见范围及约定 CRM 管理能力；
  * 会话每次请求实时解析，调整即时生效，不撤销在线会话。写入与审计同事务。
  */
 export async function setUserManagerAuthorized(input: z.infer<typeof userUpdateManagerSchema>) {

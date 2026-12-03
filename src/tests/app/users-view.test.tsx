@@ -22,12 +22,55 @@ vi.mock("@/server/users/actions", () => ({
 vi.mock("@/components/patterns/confirm-dialog", () => ({
   confirmDialog: vi.fn(async () => false),
 }));
+vi.mock("@/components/ui/select", async () => {
+  const React = await import("react");
+  return {
+    Select: ({
+      value,
+      onValueChange,
+      disabled,
+      children,
+    }: {
+      value: string;
+      onValueChange?: (value: string) => void;
+      disabled?: boolean;
+      children: React.ReactNode;
+    }) =>
+      React.createElement(
+        "select",
+        {
+          value,
+          disabled,
+          onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
+            onValueChange?.(event.target.value),
+        },
+        children,
+      ),
+    SelectTrigger: () => null,
+    SelectValue: () => null,
+    SelectContent: ({ children }: { children: React.ReactNode }) =>
+      React.createElement(React.Fragment, null, children),
+    SelectItem: ({
+      value,
+      disabled,
+      children,
+    }: {
+      value: string;
+      disabled?: boolean;
+      children: React.ReactNode;
+    }) =>
+      React.createElement("option", { value, disabled }, children),
+  };
+});
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 
 import { confirmDialog } from "@/components/patterns/confirm-dialog";
-import { setUserManagerAuthorized } from "@/server/users/actions";
+import {
+  setUserManagerAuthorized,
+  updateUserRole,
+} from "@/server/users/actions";
 import { UsersView } from "@/app/(admin)/admin/users/_components/users-view";
 
 type Users = React.ComponentProps<typeof UsersView>["users"];
@@ -113,6 +156,7 @@ beforeEach(() => {
     ok: true,
     managerAuthorized: false,
   });
+  vi.mocked(updateUserRole).mockResolvedValue({ ok: true });
 });
 
 describe("用户管理岗位分配", () => {
@@ -162,5 +206,41 @@ describe("用户管理岗位分配", () => {
         expectedManagerAuthorized: true,
       }),
     );
+  });
+
+  it("角色切换将清理管理权时在确认框明确提示", async () => {
+    const staleAdvisor = users.find((user) => user.id === "stale-advisor");
+    expect(staleAdvisor).toBeDefined();
+    render(<UsersView users={[staleAdvisor!]} currentUserId="admin" />);
+    const staleAdvisorRow = screen.getByText("历史客户顾问戊").closest("tr");
+    expect(staleAdvisorRow).not.toBeNull();
+    const roleSelect = within(staleAdvisorRow!).getByRole("combobox");
+
+    fireEvent.change(roleSelect!, { target: { value: "LAWYER" } });
+
+    await waitFor(() =>
+      expect(confirmDialog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: expect.stringContaining("将同时清除业务管理权"),
+        }),
+      ),
+    );
+  });
+
+  it("新增用户表单提供客户顾问岗位", async () => {
+    render(<UsersView users={users} currentUserId="admin" />);
+    fireEvent.click(screen.getByRole("button", { name: "新增用户" }));
+    const sheet = await screen.findByRole("dialog");
+    const roleSelect = within(sheet)
+      .getAllByRole("combobox")
+      .find((select) =>
+        Array.from((select as HTMLSelectElement).options).some(
+          (option) => option.value === "CLIENT_ADVISOR",
+        ),
+      ) as HTMLSelectElement | undefined;
+    expect(roleSelect).not.toBeUndefined();
+    expect(
+      Array.from(roleSelect!.options).map((option) => option.textContent),
+    ).toContain("客户顾问");
   });
 });

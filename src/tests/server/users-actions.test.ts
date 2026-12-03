@@ -1,11 +1,13 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { db, session, approvalAudit } = vi.hoisted(() => {
+const { db, session, approvalAudit, hash } = vi.hoisted(() => {
   const database = {
     user: {
       findUnique: vi.fn(),
+      findFirst: vi.fn(),
       findUniqueOrThrow: vi.fn(),
+      create: vi.fn(),
       update: vi.fn(),
     },
     roleDefinition: { findUnique: vi.fn() },
@@ -24,6 +26,7 @@ const { db, session, approvalAudit } = vi.hoisted(() => {
       },
     },
     approvalAudit: vi.fn(),
+    hash: vi.fn(),
   };
 });
 
@@ -33,6 +36,7 @@ vi.mock("@/lib/auth/session", () => ({
   requireSystemAdmin: vi.fn(async () => session),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("bcryptjs", () => ({ default: { hash } }));
 vi.mock("@/lib/approvals/service", () => ({
   approvalTransaction: async (work: (tx: typeof db) => Promise<unknown>) =>
     work(db),
@@ -44,6 +48,7 @@ vi.mock("@/server/reminders/offboarding", () => ({
 }));
 
 import {
+  createUser,
   setUserManagerAuthorized,
   updateUserRole,
 } from "@/server/users/actions";
@@ -54,11 +59,48 @@ beforeEach(() => {
   vi.resetAllMocks();
   db.$transaction.mockImplementation(async (work) => work(db));
   db.user.update.mockResolvedValue({ id: targetId });
+  db.user.create.mockResolvedValue({ id: targetId });
+  hash.mockResolvedValue("test-password-hash");
   db.roleDefinition.findUnique.mockResolvedValue({ active: true });
   db.rolePermission.count.mockResolvedValue(1);
 });
 
 describe("用户岗位与管理授权", () => {
+  it("createUser 接受客户顾问岗位", async () => {
+    db.user.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ active: true, systemRole: "SUPER_ADMIN" });
+    db.user.findFirst.mockResolvedValue(null);
+    const form = new FormData();
+    form.set("name", "新客户顾问");
+    form.set("email", "new-advisor@example.invalid");
+    form.set("password", "test-only-password");
+    form.set("role", "CLIENT_ADVISOR");
+    form.set("phone", "");
+    form.set("identityDocumentType", "PASSPORT");
+    form.set("identityDocumentName", "");
+    form.set("identityDocumentNumber", "E12345678");
+
+    await expect(createUser(form)).resolves.toEqual({
+      ok: true,
+      id: targetId,
+    });
+    expect(db.user.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        role: "CLIENT_ADVISOR",
+        roleDefinitionId: null,
+      }),
+      select: { id: true },
+    });
+    expect(approvalAudit).toHaveBeenCalledWith(
+      db,
+      session.user.id,
+      "USER_CREATE",
+      targetId,
+      expect.objectContaining({ role: "CLIENT_ADVISOR" }),
+    );
+  });
+
   it("切换为客户顾问时原子清理业务管理权并记录审计前后值", async () => {
     db.user.findUnique.mockResolvedValue({
       active: true,

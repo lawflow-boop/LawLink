@@ -1,4 +1,9 @@
-import { scopeFor, type RoleGrant, type PermissionKey } from "@/lib/roles/catalog";
+import {
+  scopeFor,
+  supportsManagerAuthorization,
+  type RoleGrant,
+  type PermissionKey,
+} from "@/lib/roles/catalog";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ActionError } from "@/lib/action-error";
@@ -10,7 +15,7 @@ import { ActionError } from "@/lib/action-error";
  */
 export function isManager(roleOrUser: string | { role: string; managerAuthorized?: boolean | null }): boolean {
   if (typeof roleOrUser === "string") return roleOrUser === "PRINCIPAL_LAWYER";
-  if (roleOrUser.role === "CLIENT_ADVISOR") return false;
+  if (!supportsManagerAuthorization(roleOrUser.role)) return false;
   return roleOrUser.role === "PRINCIPAL_LAWYER" || roleOrUser.managerAuthorized === true;
 }
 

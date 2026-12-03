@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   CLIENT_ADVISOR_GRANTS,
+  MANAGER_AUTHORIZABLE_EXCLUDED_ROLES,
   MANAGER_GRANTS,
   PERMISSIONS,
   crmScopeFor,
   hasCrmPermission,
+  roleChangeClearsManagerAuthorization,
+  supportsManagerAuthorization,
 } from "@/lib/roles/catalog";
 
 const crmKeys = [
@@ -90,6 +93,35 @@ describe("CRM 权限", () => {
     expect(crmScopeFor(user, "crm.analytics")).toBe("ALL");
     expect(crmScopeFor(user, "crm.write")).toBeUndefined();
     expect(crmScopeFor(user, "crm.rules.manage")).toBeUndefined();
+  });
+
+  it("业务管理权资格与角色切换清理使用同一矩阵", () => {
+    expect(MANAGER_AUTHORIZABLE_EXCLUDED_ROLES).toEqual([
+      "CUSTOM",
+      "CLIENT_ADVISOR",
+    ]);
+    expect(supportsManagerAuthorization("CUSTOM")).toBe(false);
+    expect(supportsManagerAuthorization("CLIENT_ADVISOR")).toBe(false);
+    expect(supportsManagerAuthorization("LAWYER")).toBe(true);
+    expect(
+      roleChangeClearsManagerAuthorization(
+        "CLIENT_ADVISOR",
+        "LAWYER",
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      roleChangeClearsManagerAuthorization("CUSTOM", "FINANCE", true),
+    ).toBe(true);
+    expect(
+      roleChangeClearsManagerAuthorization("LAWYER", "ASSISTANT", true),
+    ).toBe(false);
+    expect(
+      roleChangeClearsManagerAuthorization("LAWYER", "CUSTOM", false),
+    ).toBe(true);
+    expect(
+      roleChangeClearsManagerAuthorization("CUSTOM", "LAWYER", false),
+    ).toBe(false);
   });
 
   it("五个 CRM 权限登记在客户经营分组且范围受约束", () => {

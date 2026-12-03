@@ -1,3 +1,5 @@
+import { supportsManagerAuthorization } from "@/lib/roles/catalog";
+
 export type SystemRoleUser = {
   systemRole?: string | null;
 };
@@ -11,6 +13,7 @@ export function canEnterAdminWorkspace(
 ): boolean {
   // 合伙人与获业务管理权者保留提醒维护、批量导入等后台资格（2026-09-06 保留项）
   if (isSystemAdmin(user)) return true;
-  if (user?.role === "CLIENT_ADVISOR") return false;
-  return user?.role === "PRINCIPAL_LAWYER" || user?.managerAuthorized === true;
+  const role = user?.role;
+  if (!role || !supportsManagerAuthorization(role)) return false;
+  return role === "PRINCIPAL_LAWYER" || user?.managerAuthorized === true;
 }

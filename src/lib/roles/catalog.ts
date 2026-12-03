@@ -47,6 +47,25 @@ export type CrmPermissionKey = Extract<PermissionKey, `crm.${string}`>;
 export type RoleScope = "OWN" | "TEAM" | "ALL";
 export type RoleGrant = { permissionKey: PermissionKey; scope: RoleScope };
 export type RoleUser = { role: string; rolePermissions?: RoleGrant[]; roleName?: string; managerAuthorized?: boolean };
+export const MANAGER_AUTHORIZABLE_EXCLUDED_ROLES = [
+  "CUSTOM",
+  "CLIENT_ADVISOR",
+] as const;
+export function supportsManagerAuthorization(role: string): boolean {
+  return !(MANAGER_AUTHORIZABLE_EXCLUDED_ROLES as readonly string[]).includes(
+    role,
+  );
+}
+export function roleChangeClearsManagerAuthorization(
+  currentRole: string,
+  targetRole: string,
+  currentAuthorized: boolean,
+): boolean {
+  return (
+    !supportsManagerAuthorization(targetRole) ||
+    (!supportsManagerAuthorization(currentRole) && currentAuthorized)
+  );
+}
 export const SCOPE_LABELS: Record<RoleScope, string> = { OWN: "本人经办 / 本人记录", TEAM: "本人及已有团队查看授权", ALL: "全所" };
 export const CLIENT_ADVISOR_GRANTS: RoleGrant[] = [
   { permissionKey: "crm.read", scope: "OWN" },
@@ -109,7 +128,7 @@ export function crmGrantsForRole(role: string): RoleGrant[] {
 export function crmScopeFor(user: RoleUser, key: CrmPermissionKey): RoleScope | undefined {
   if (user.role === "CUSTOM") return scopeFor(user, key);
   const managerGrants =
-    user.role !== "CLIENT_ADVISOR" && user.managerAuthorized
+    supportsManagerAuthorization(user.role) && user.managerAuthorized
       ? MANAGER_GRANTS
       : [];
   return [...crmGrantsForRole(user.role), ...managerGrants]

@@ -49,6 +49,10 @@ import { IdentityForm } from "@/components/users/identity-form";
 import { IdentityDocumentFields, type IdentityDocumentDraft } from "@/components/users/identity-document-fields";
 import { identityDocumentInputSchema } from "@/lib/identity-documents";
 import { userRoleLabel } from "@/lib/enums";
+import {
+  roleChangeClearsManagerAuthorization,
+  supportsManagerAuthorization,
+} from "@/lib/roles/catalog";
 import { AdminPageHeader } from "@/components/layout/admin-page-header";
 import { confirmDialog } from "@/components/patterns/confirm-dialog";
 import { formatDate, formatDateTime } from "@/lib/utils";
@@ -185,19 +189,24 @@ function UserRow({
   const [isPending, startTransition] = useTransition();
   const staleManagerAuthorization =
     user.managerAuthorized === true &&
-    (user.role === "CLIENT_ADVISOR" || user.role === "CUSTOM");
+    !supportsManagerAuthorization(user.role);
   const canToggleManagerAuthorization =
     user.role !== "PRINCIPAL_LAWYER" &&
-    user.role !== "CLIENT_ADVISOR" &&
-    user.role !== "CUSTOM";
+    supportsManagerAuthorization(user.role);
 
   async function handleRoleChange(value: string) {
     if (value === (user.roleDefinitionId ?? user.role)) return;
+    const roleAssignment = assignment(value);
+    const clearsManagerAuthorization = roleChangeClearsManagerAuthorization(
+      user.role,
+      roleAssignment.role,
+      user.managerAuthorized === true,
+    );
     const target = customRoles.find(r => r.id === value)?.name ?? builtinNames[value] ?? userRoleLabel[value as UserRole];
-    if (!(await confirmDialog({ title: `调整 ${user.name} 的岗位？`, description: `将从「${user.roleName ?? userRoleLabel[user.role]}」改为「${target}」，该账号需重新登录。`, confirmText: "调整" }))) return;
+    if (!(await confirmDialog({ title: `调整 ${user.name} 的岗位？`, description: `将从「${user.roleName ?? userRoleLabel[user.role]}」改为「${target}」。${clearsManagerAuthorization ? "本次调整将同时清除业务管理权。" : ""}该账号需重新登录。`, confirmText: "调整" }))) return;
     startTransition(async () => {
       try {
-        await updateUserRole({ id: user.id, ...assignment(value), expectedRole: user.role, expectedRoleDefinitionId: user.roleDefinitionId ?? null });
+        await updateUserRole({ id: user.id, ...roleAssignment, expectedRole: user.role, expectedRoleDefinitionId: user.roleDefinitionId ?? null });
         toast.success("角色已更新");
       } catch (err) {
         toast.error("更新失败", { description: actionErrorMessage(err) });
