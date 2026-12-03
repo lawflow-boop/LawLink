@@ -21,7 +21,8 @@ import {
   ShieldCheck,
   Users,
   UsersRound,
-  FileText
+  FileText,
+  Waves
 } from "lucide-react";
 
 import { BrandMark } from "@/components/layout/sidebar";
@@ -54,6 +55,7 @@ export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = 
     label: "业务规则",
     items: [
       { href: "/admin/reminders", label: "期限规则库", icon: Clock3 },
+      { href: "/admin/crm-rules", label: "客户公海规则", icon: Waves },
       { href: "/admin/archive-policy", label: "归档制度", icon: Archive, adminOnly: true },
       { href: "/admin/document-templates", label: "文书模板", icon: FileText, adminOnly: true },
       { href: "/admin/templates", label: "阶段模板", icon: Layers, adminOnly: true },
