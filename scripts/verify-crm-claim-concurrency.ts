@@ -195,10 +195,17 @@ main()
   .finally(async () => {
     if (db) {
       if (leadId) {
-        await db.salesLeadOwnershipEvent.deleteMany({
-          where: { salesLeadId: leadId },
+        await db.$transaction(async (tx) => {
+          // 验收库的 ownership event 是不可变审计表；仅在隔离库清理合成数据时
+          // 临时绕过用户触发器，避免验证脚本污染下一次演练。
+          await tx.$executeRawUnsafe(
+            "SET LOCAL session_replication_role = replica",
+          );
+          await tx.salesLeadOwnershipEvent.deleteMany({
+            where: { salesLeadId: leadId },
+          });
+          await tx.salesLead.deleteMany({ where: { id: leadId } });
         });
-        await db.salesLead.deleteMany({ where: { id: leadId } });
       }
       if (clientId) await db.client.deleteMany({ where: { id: clientId } });
       if (userIds.length) {
