@@ -1,4 +1,6 @@
 // @vitest-environment node
+import fs from "node:fs/promises";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { Prisma } from "@prisma/client";
 
@@ -153,12 +155,12 @@ const RELATION_DELETE_POLICIES = [
   ["SalesLead", "source", ["sourceId"], "SetNull"],
   ["SalesLead", "lastOwner", ["lastOwnerId"], "SetNull"],
   ["SalesLead", "protectedBy", ["protectedById"], "SetNull"],
-  ["ClientActivity", "salesLead", ["salesLeadId"], "Cascade"],
+  ["ClientActivity", "salesLead", ["salesLeadId"], "Restrict"],
   ["ClientActivity", "createdBy", ["createdById"], "Restrict"],
-  ["ClientFollowUp", "salesLead", ["salesLeadId"], "Cascade"],
+  ["ClientFollowUp", "salesLead", ["salesLeadId"], "Restrict"],
   ["ClientFollowUp", "assignee", ["assigneeId"], "Restrict"],
   ["ClientFollowUp", "createdBy", ["createdById"], "Restrict"],
-  ["SalesLeadOwnershipEvent", "salesLead", ["salesLeadId"], "Cascade"],
+  ["SalesLeadOwnershipEvent", "salesLead", ["salesLeadId"], "Restrict"],
   ["SalesLeadOwnershipEvent", "fromOwner", ["fromOwnerId"], "SetNull"],
   ["SalesLeadOwnershipEvent", "toOwner", ["toOwnerId"], "SetNull"],
   ["SalesLeadOwnershipEvent", "actor", ["actorId"], "SetNull"],
@@ -417,6 +419,18 @@ describe("CRM Prisma 契约", () => {
         relationOnDelete: onDelete,
       });
     }
+  });
+
+  it("SalesLead 提供跨负责人预警扫描索引", async () => {
+    const source = await fs.readFile(
+      path.join(process.cwd(), "prisma/schema.prisma"),
+      "utf8",
+    );
+    const start = source.indexOf("model SalesLead {");
+    const end = source.indexOf("\nmodel ClientActivity {", start);
+    const block = source.slice(start, end);
+
+    expect(block).toContain("@@index([poolStatus, nextFollowUpAt])");
   });
 
   it("SalesLead 子关系、来源和规则关系均可反向遍历", () => {

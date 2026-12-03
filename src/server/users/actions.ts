@@ -23,6 +23,14 @@ const userRoleSchema = z.enum([
   "INDEPENDENT_LAWYER",
   "LAWYER",
   "ASSISTANT",
+  "FINANCE"
+]);
+const existingUserRoleSchema = z.enum([
+  "CUSTOM",
+  "PRINCIPAL_LAWYER",
+  "INDEPENDENT_LAWYER",
+  "LAWYER",
+  "ASSISTANT",
   "FINANCE",
   "CLIENT_ADVISOR"
 ]);
@@ -40,7 +48,7 @@ const userUpdateRoleSchema = z.object({
   id: z.string().cuid(),
   role: userRoleSchema,
   roleDefinitionId: z.string().cuid().nullable().optional(),
-  expectedRole: userRoleSchema.optional(),
+  expectedRole: existingUserRoleSchema.optional(),
   expectedRoleDefinitionId: z.string().nullable().optional()
 });
 

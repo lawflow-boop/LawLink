@@ -118,15 +118,20 @@ export function enterpriseScopeFor(
   }
   return undefined;
 }
-/** 内置角色仍由既有业务规则进一步限制；此函数的放行不能替代旧业务断言。 */
+/**
+ * 内置角色仍由既有业务规则进一步限制；此函数的放行不能替代旧业务断言。
+ * CLIENT_ADVISOR 在 Task3 建立独立 CRM 权限前必须 fail-closed，不能沿用内置岗位权限。
+ */
 export function hasCustomPermission(user: RoleUser, key: PermissionKey): boolean {
+  if (user.role === "CLIENT_ADVISOR") return false;
   return user.role !== "CUSTOM" || Boolean(scopeFor(user, key));
 }
 export function customOrLegacy(user: RoleUser, key: PermissionKey, legacy: boolean): boolean {
+  if (user.role === "CLIENT_ADVISOR") return false;
   return user.role === "CUSTOM" ? Boolean(scopeFor(user, key)) : legacy;
 }
 export function roleDisplayName(user: RoleUser): string {
-  return user.roleName || (user.role === "CUSTOM" ? "自定义角色" : BUILTIN_ROLES.find(r => r.id === user.role)?.name || "未知角色");
+  return user.roleName || (user.role === "CUSTOM" ? "自定义角色" : user.role === "CLIENT_ADVISOR" ? "客户顾问" : BUILTIN_ROLES.find(r => r.id === user.role)?.name || "未知角色");
 }
 /**
  * M-2b（2026-09-20 C 批）：独立执业组合模板——可审阅、由管理员显式授予。

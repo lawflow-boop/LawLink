@@ -38,6 +38,10 @@ export async function requireSession(permission?: PermissionKey | "personal" | "
   if (!session?.user) {
     redirect("/login");
   }
+  // Task3 前 CLIENT_ADVISOR 只建立登录态；除 personal 外不得借用任何 legacy 权限。
+  if (session.user.role === "CLIENT_ADVISOR" && permission !== "personal") {
+    throw new ActionError("当前角色无权访问此功能，请联系管理员调整角色权限");
+  }
   if (session.user.role === "CUSTOM" && (permission === undefined || (permission !== "personal" && permission !== "approval" && !hasCustomPermission(session.user, permission)))) {
     throw new ActionError("当前角色无权访问此功能，请联系管理员调整角色权限");
   }

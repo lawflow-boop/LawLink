@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ADMINISTRATIVE_GRANTS, BUILTIN_ROLES, copyBuiltinGrants, hasCustomPermission, roleDisplayName, scopeFor, validGrants } from "@/lib/roles/catalog";
-import { clientVisibilityFilter, customMatterFilter, intakeReadVisibilityFilter, matterFinanceVisibilityFilter, matterReadVisibilityFilter, matterVisibilityFilter } from "@/lib/permissions";
+import { ADMINISTRATIVE_GRANTS, BUILTIN_ROLES, MANAGER_GRANTS, copyBuiltinGrants, customOrLegacy, hasCustomPermission, roleDisplayName, scopeFor, validGrants } from "@/lib/roles/catalog";
+import { clientVisibilityFilter, customMatterFilter, intakeReadVisibilityFilter, isManager, matterFinanceVisibilityFilter, matterReadVisibilityFilter, matterVisibilityFilter } from "@/lib/permissions";
 import { roleDefinitionSchema, normalizeRoleName } from "@/server/roles/schema";
 import { reportAccess } from "@/lib/roles/report-scope";
+import { canEnterAdminWorkspace } from "@/lib/auth/system-role";
 const admin = { role: "CUSTOM", roleName: "行政", rolePermissions: ADMINISTRATIVE_GRANTS };
 const input = { name: "档案专员", description: "", active: true, permissions: ADMINISTRATIVE_GRANTS };
 describe("自定义角色的默认拒绝与权限范围", () => {
@@ -20,6 +21,40 @@ describe("自定义角色的默认拒绝与权限范围", () => {
     expect(hasCustomPermission(admin, "invoices.process")).toBe(false);
   });
   it("自定义角色没有有效权限快照时拒绝功能访问", () => expect(hasCustomPermission({ role: "CUSTOM" }, "matters.read")).toBe(false));
+  it("客户顾问不继承 legacy 或业务管理权限", () => {
+    const advisor = {
+      role: "CLIENT_ADVISOR",
+      managerAuthorized: true,
+      rolePermissions: MANAGER_GRANTS,
+    };
+
+    for (const key of [
+      "clients.read",
+      "matters.read",
+      "documents.read",
+      "documents.download",
+      "finance.read",
+    ] as const) {
+      expect(hasCustomPermission(advisor, key)).toBe(false);
+    }
+    expect(customOrLegacy(advisor, "reports.read", true)).toBe(false);
+    expect(isManager(advisor)).toBe(false);
+    expect(canEnterAdminWorkspace(advisor)).toBe(false);
+    expect(matterVisibilityFilter("advisor", advisor.role, advisor.rolePermissions))
+      .toEqual({ id: { in: [] } });
+    expect(matterReadVisibilityFilter("advisor", advisor.role, advisor.rolePermissions))
+      .toEqual({ id: { in: [] } });
+    expect(intakeReadVisibilityFilter("advisor", advisor.role, advisor.rolePermissions))
+      .toEqual({ id: { in: [] } });
+    expect(clientVisibilityFilter("advisor", advisor.role, advisor.rolePermissions))
+      .toEqual({ id: { in: [] } });
+    expect(matterFinanceVisibilityFilter("advisor", advisor.role, advisor.rolePermissions))
+      .toEqual({ id: { in: [] } });
+    expect(reportAccess({ id: "advisor", ...advisor })).toEqual({
+      matters: { id: { in: [] } },
+      finance: { id: { in: [] } },
+    });
+  });
   it("全所财务授权不会变为全所案件正文授权", () => {
     const grants = [{ permissionKey: "finance.read" as const, scope: "ALL" as const }];
     expect(matterFinanceVisibilityFilter("u", "CUSTOM", grants)).toEqual({});
@@ -55,6 +90,14 @@ describe("自定义角色的默认拒绝与权限范围", () => {
   });
 });
 describe("角色配置输入与显示", () => {
+  it("客户顾问保留显示标签但不进入可分配内置岗位", () => {
+    expect(roleDisplayName({ role: "CLIENT_ADVISOR" })).toBe("客户顾问");
+    expect(
+      (BUILTIN_ROLES as ReadonlyArray<{ id: string }>)
+        .some((role) => role.id === "CLIENT_ADVISOR"),
+    )
+      .toBe(false);
+  });
   it("行政保留为内置角色名，其他岗位可自定义", () => { expect(roleDefinitionSchema.safeParse({ ...input, name: "行政" }).success).toBe(false); expect(roleDefinitionSchema.safeParse(input).success).toBe(true); });
   it.each(BUILTIN_ROLES.map(r => r.name))("拒绝冒用内置角色 %s", name => expect(roleDefinitionSchema.safeParse({ ...input, name }).success).toBe(false));
   it("统一全角及首尾空白，供名称唯一性校验", () => expect(normalizeRoleName("  ＡＢＣ  ")).toBe("abc"));

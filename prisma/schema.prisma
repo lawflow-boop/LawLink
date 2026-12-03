@@ -830,6 +830,7 @@ model SalesLead {
   updatedAt               DateTime                @updatedAt
 
   @@index([ownerId, poolStatus, nextFollowUpAt])
+  @@index([poolStatus, nextFollowUpAt])
   @@index([poolStatus, poolEnteredAt])
   @@index([sourceId, createdAt])
   @@index([clientId, closedAt])
@@ -838,7 +839,7 @@ model SalesLead {
 model ClientActivity {
   id             String                     @id @default(cuid())
   salesLeadId    String
-  salesLead      SalesLead                  @relation(fields: [salesLeadId], references: [id], onDelete: Cascade)
+  salesLead      SalesLead                  @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
   channel        NoteChannel                @default(PHONE)
   direction      SalesLeadActivityDirection @default(OUTBOUND)
   outcome        SalesLeadActivityOutcome
@@ -861,7 +862,7 @@ model ClientActivity {
 model ClientFollowUp {
   id          String                  @id @default(cuid())
   salesLeadId String
-  salesLead   SalesLead               @relation(fields: [salesLeadId], references: [id], onDelete: Cascade)
+  salesLead   SalesLead               @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
   assigneeId  String
   assignee    User                    @relation("ClientFollowUpAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
   type        SalesLeadFollowUpType   @default(CALL)
@@ -883,7 +884,7 @@ model ClientFollowUp {
 model SalesLeadOwnershipEvent {
   id             String                   @id @default(cuid())
   salesLeadId    String
-  salesLead      SalesLead                @relation(fields: [salesLeadId], references: [id], onDelete: Cascade)
+  salesLead      SalesLead                @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
   action         SalesLeadOwnershipAction
   fromOwnerId    String?
   fromOwner      User?                    @relation("SalesLeadOwnershipFrom", fields: [fromOwnerId], references: [id], onDelete: SetNull)

@@ -10,6 +10,7 @@ export async function canReadDocument(userId: string, doc: { id: string; uploade
   if (!user?.active || doc.deletedAt) return false;
   const access = await resolveRoleUser(userId, user.role);
   if (!access.enabled) return false;
+  if (access.role === "CLIENT_ADVISOR") return false;
   if(scopeFor(access,'finance.correct')==='ALL'&&await financeLedgerReady(prisma)){
     const [basis]=await prisma.$queryRaw<{n:bigint}[]>`SELECT COUNT(*) AS n FROM "BillingAttachment" a JOIN "Billing" b ON b.id=a."billingId" WHERE a."documentId"=${doc.id} AND b.status IN ('DRAFT','ACTIVE')`;
     if(Number(basis.n))return true;
