@@ -8,6 +8,11 @@ export const PERMISSIONS = [
   { key: "matters.write", label: "办理案件与收案", group: "案件", scopes: ["OWN"] },
   { key: "clients.read", label: "查看客户", group: "客户", scopes: ["OWN", "ALL"] },
   { key: "clients.write", label: "维护客户", group: "客户", scopes: ["OWN", "ALL"] },
+  { key: "crm.read", label: "查看客户经营", group: "客户经营", scopes: ["OWN", "ALL"] },
+  { key: "crm.write", label: "维护客户经营", group: "客户经营", scopes: ["OWN", "ALL"] },
+  { key: "crm.pool.assign", label: "分配公海客户", group: "客户经营", scopes: ["ALL"] },
+  { key: "crm.rules.manage", label: "管理公海规则", group: "客户经营", scopes: ["ALL"] },
+  { key: "crm.analytics", label: "查看客户经营分析", group: "客户经营", scopes: ["OWN", "ALL"] },
   { key: "enterprise.read", label: "查看企业档案", group: "企业档案", scopes: ["ALL"] },
   { key: "enterprise.write", label: "维护企业档案", group: "企业档案", scopes: ["ALL"] },
   { key: "enterprise.import", label: "导入企业档案", group: "企业档案", scopes: ["ALL"] },
@@ -38,10 +43,22 @@ export const PERMISSIONS = [
 ] as const;
 export type PermissionKey = typeof PERMISSIONS[number]["key"];
 export type EnterprisePermissionKey = Extract<PermissionKey, `enterprise.${string}`>;
+export type CrmPermissionKey = Extract<PermissionKey, `crm.${string}`>;
 export type RoleScope = "OWN" | "TEAM" | "ALL";
 export type RoleGrant = { permissionKey: PermissionKey; scope: RoleScope };
 export type RoleUser = { role: string; rolePermissions?: RoleGrant[]; roleName?: string; managerAuthorized?: boolean };
 export const SCOPE_LABELS: Record<RoleScope, string> = { OWN: "本人经办 / 本人记录", TEAM: "本人及已有团队查看授权", ALL: "全所" };
+export const CLIENT_ADVISOR_GRANTS: RoleGrant[] = [
+  { permissionKey: "crm.read", scope: "OWN" },
+  { permissionKey: "crm.write", scope: "OWN" },
+];
+export const PRINCIPAL_CRM_GRANTS: RoleGrant[] = [
+  { permissionKey: "crm.read", scope: "ALL" },
+  { permissionKey: "crm.write", scope: "OWN" },
+  { permissionKey: "crm.pool.assign", scope: "ALL" },
+  { permissionKey: "crm.rules.manage", scope: "ALL" },
+  { permissionKey: "crm.analytics", scope: "ALL" },
+];
 export const CLIENT_ADVISOR_ENTERPRISE_GRANTS: RoleGrant[] = [
   { permissionKey: "enterprise.read", scope: "ALL" },
   { permissionKey: "enterprise.sensitive.reveal", scope: "OWN" },
@@ -60,6 +77,7 @@ export const BUILTIN_ROLES = [
   { id: "LAWYER", name: "授薪律师", description: "本人经办案件及已有团队查看授权；审批另按事项授权。" },
   { id: "ASSISTANT", name: "律师助理", description: "参与案件及已有团队查看授权；审批另按事项授权。" },
   { id: "FINANCE", name: "财务", description: "全所财务，含实收到账确认；案件正文及材料仍按个人经办关系授权。" },
+  { id: "CLIENT_ADVISOR", name: "客户顾问", description: "维护本人销售机会、通话与跟进，不可访问案件、材料、财务及审批。" },
   { id: ADMINISTRATIVE_ROLE_ID, name: "行政", description: "公告、律所公共资料、快递及外部联系人维护；审批另按事项授权。" },
 ] as const;
 export type BuiltinRolePresentation = { id: string; name: string; description: string; version: number };
@@ -78,8 +96,29 @@ export const MANAGER_GRANTS: RoleGrant[] = [
   { permissionKey: "matters.read", scope: "ALL" },
   { permissionKey: "clients.read", scope: "ALL" },
   { permissionKey: "finance.read", scope: "ALL" },
-  { permissionKey: "archive.read", scope: "ALL" }
+  { permissionKey: "archive.read", scope: "ALL" },
+  { permissionKey: "crm.read", scope: "ALL" },
+  { permissionKey: "crm.pool.assign", scope: "ALL" },
+  { permissionKey: "crm.analytics", scope: "ALL" }
 ];
+export function crmGrantsForRole(role: string): RoleGrant[] {
+  if (role === "CLIENT_ADVISOR") return CLIENT_ADVISOR_GRANTS;
+  if (role === "PRINCIPAL_LAWYER") return PRINCIPAL_CRM_GRANTS;
+  return [];
+}
+export function crmScopeFor(user: RoleUser, key: CrmPermissionKey): RoleScope | undefined {
+  const custom = user.role === "CUSTOM" ? scopeFor(user, key) : undefined;
+  if (custom) return custom;
+  const managerGrants =
+    user.role !== "CLIENT_ADVISOR" && user.managerAuthorized
+      ? MANAGER_GRANTS
+      : [];
+  return [...crmGrantsForRole(user.role), ...managerGrants]
+    .find((grant) => grant.permissionKey === key)?.scope;
+}
+export function hasCrmPermission(user: RoleUser, key: CrmPermissionKey): boolean {
+  return Boolean(crmScopeFor(user, key));
+}
 export function validGrants(rows: { permissionKey: string; scope: string }[]): RoleGrant[] {
   return rows.filter(row => PERMISSIONS.some(p => p.key === row.permissionKey && (p.scopes as readonly string[]).includes(row.scope))) as RoleGrant[];
 }
@@ -162,7 +201,7 @@ export const SOLE_PRACTICE_GRANTS: RoleGrant[] = [
 /** 复制提供明确列出的普通业务权限，不复制任何隐式系统管理权。 */
 export function copyBuiltinGrants(role: string): RoleGrant[] {
   if (role === "CLIENT_ADVISOR") {
-    return CLIENT_ADVISOR_ENTERPRISE_GRANTS.map((grant) => ({ ...grant }));
+    return CLIENT_ADVISOR_GRANTS.map((grant) => ({ ...grant }));
   }
   if (role === ADMINISTRATIVE_ROLE_ID) return ADMINISTRATIVE_GRANTS.map(grant => ({ ...grant }));
   const keys: PermissionKey[] = role === "FINANCE"

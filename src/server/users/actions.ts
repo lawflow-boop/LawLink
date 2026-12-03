@@ -23,7 +23,8 @@ const userRoleSchema = z.enum([
   "INDEPENDENT_LAWYER",
   "LAWYER",
   "ASSISTANT",
-  "FINANCE"
+  "FINANCE",
+  "CLIENT_ADVISOR"
 ]);
 const existingUserRoleSchema = z.enum([
   "CUSTOM",
@@ -285,7 +286,8 @@ export async function setUserManagerAuthorized(input: z.infer<typeof userUpdateM
   const data = userUpdateManagerSchema.parse(input);
   await approvalTransaction(async db => {
     await assertCurrentAdmin(db, session.user.id);
-    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { managerAuthorized: true } });
+    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, managerAuthorized: true } });
+    if (current.role === "CLIENT_ADVISOR") throw new ActionError("客户顾问不可授予业务管理权");
     if (current.managerAuthorized !== data.expectedManagerAuthorized) throw new ActionError("业务管理权已变化，请刷新后再修改");
     if (current.managerAuthorized === data.managerAuthorized) return;
     await db.user.update({ where: { id: data.id }, data: { managerAuthorized: data.managerAuthorized } });

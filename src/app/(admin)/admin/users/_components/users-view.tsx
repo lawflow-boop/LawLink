@@ -55,9 +55,9 @@ import { formatDate, formatDateTime } from "@/lib/utils";
 import { actionErrorMessage } from "@/lib/action-error";
 
 type CustomRoleOption = { id: string; name: string; active: boolean };
-type AssignableUserRole = Exclude<UserRole, "CLIENT_ADVISOR">;
+type AssignableUserRole = Exclude<UserRole, "CUSTOM">;
 const assignment = (value: string) => ROLES.includes(value as AssignableUserRole) ? { role: value as AssignableUserRole, roleDefinitionId: null } : { role: "CUSTOM" as const, roleDefinitionId: value };
-const ROLES: AssignableUserRole[] = ["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER", "ASSISTANT", "FINANCE"];
+const ROLES: AssignableUserRole[] = ["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER", "ASSISTANT", "FINANCE", "CLIENT_ADVISOR"];
 
 const createSchema = z.object({
   name: z.string().min(1).max(40),
@@ -389,7 +389,7 @@ function UserRow({
             <Smartphone className="h-3.5 w-3.5" />
             {user.totpEnforced ? "解除强制" : "强制双步"}
           </Button>
-          {user.role !== "PRINCIPAL_LAWYER" && (
+          {user.role !== "PRINCIPAL_LAWYER" && user.role !== "CLIENT_ADVISOR" && (
             <Button variant="ghost" size="sm" onClick={handleManagerAuthorizationChange} disabled={isPending} className="h-7 gap-1 text-xs">
               {user.managerAuthorized ? "撤管理权" : "授管理权"}
             </Button>

@@ -29,12 +29,13 @@ describe("角色管理界面", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存角色" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: role.id, version: 2, active: false })));
   });
-  it("六个内置业务角色可编辑资料但不能删除", () => {
+  it("七个内置业务角色可编辑资料但不能删除", () => {
     render(<RolesView roles={[]} />);
     expect(screen.queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "复制新建" })).toHaveLength(6);
-    expect(screen.getAllByRole("button", { name: /^编辑.*的名称和介绍$/ })).toHaveLength(6);
+    expect(screen.getByRole("button", { name: "编辑客户顾问的名称和介绍" })).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "复制新建" })).toHaveLength(7);
+    expect(screen.getAllByRole("button", { name: /^编辑.*的名称和介绍$/ })).toHaveLength(7);
   });
 });
 

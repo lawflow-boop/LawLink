@@ -90,13 +90,13 @@ describe("自定义角色的默认拒绝与权限范围", () => {
   });
 });
 describe("角色配置输入与显示", () => {
-  it("客户顾问保留显示标签但不进入可分配内置岗位", () => {
+  it("客户顾问进入可分配内置岗位并保留显示标签", () => {
     expect(roleDisplayName({ role: "CLIENT_ADVISOR" })).toBe("客户顾问");
     expect(
       (BUILTIN_ROLES as ReadonlyArray<{ id: string }>)
         .some((role) => role.id === "CLIENT_ADVISOR"),
     )
-      .toBe(false);
+      .toBe(true);
   });
   it("行政保留为内置角色名，其他岗位可自定义", () => { expect(roleDefinitionSchema.safeParse({ ...input, name: "行政" }).success).toBe(false); expect(roleDefinitionSchema.safeParse(input).success).toBe(true); });
   it.each(BUILTIN_ROLES.map(r => r.name))("拒绝冒用内置角色 %s", name => expect(roleDefinitionSchema.safeParse({ ...input, name }).success).toBe(false));

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ADMINISTRATIVE_ROLE_ID,
+  CLIENT_ADVISOR_GRANTS,
   CLIENT_ADVISOR_ENTERPRISE_GRANTS,
   PERMISSIONS,
   PRINCIPAL_ENTERPRISE_GRANTS,
@@ -112,9 +113,9 @@ describe("企业档案权限", () => {
     }
   });
 
-  it("未来客户顾问复制模板仅返回其企业权限", () => {
+  it("客户顾问复制模板仅返回 CRM 权限，不复制独立企业矩阵", () => {
     expect(copyBuiltinGrants("CLIENT_ADVISOR")).toEqual(
-      CLIENT_ADVISOR_ENTERPRISE_GRANTS,
+      CLIENT_ADVISOR_GRANTS,
     );
   });
 });
