@@ -51,7 +51,7 @@ const words: Record<string, string> = {
   ENGAGEMENT: "委托", EVIDENCE: "证据", TERMINATE: "终止", ACTIVATE: "启用", SERVICE: "服务",
   ENFORCE: "强制", SKIP: "跳过", ESCALATION: "升级", ASSIGN: "分配", SALES: "销售",
   LEAD: "销售机会", ACTIVITY: "沟通记录", FOLLOW: "跟进", UP: "待办", POOL: "公海",
-  RECLAIM: "回收",
+  RECLAIM: "回收", CLAIM: "领取",
   // 第七轮体检：auditActionLabel 要求 action 的每个词都已登记，缺一个整条即降级为
   // 「其他操作（详见技术详情）」。全仓 199 个 action 中 48 个命中该降级，其中含
   // 证件号/电话明文查看、财务更正、二次验证变更等敏感操作。以下为一次补齐的清单。
