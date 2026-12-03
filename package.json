@@ -15,6 +15,7 @@
     "prisma:validate": "prisma validate",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
+    "backfill:crm": "tsx scripts/backfill-crm.ts",
     "test": "vitest",
     "test:run": "vitest run"
   },
