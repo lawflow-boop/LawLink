@@ -22,6 +22,7 @@ enum UserRole {
   LAWYER
   ASSISTANT
   FINANCE
+  CLIENT_ADVISOR
 }
 
 enum SystemRole {
@@ -299,6 +300,81 @@ enum ClientGender {
   FEMALE
 }
 
+enum SalesLeadStage {
+  NEW
+  CONTACTED
+  NEED_CONFIRMED
+  VISIT_BOOKED
+  VISITED
+  HANDED_TO_LAWYER
+  CONVERTED
+  NURTURING
+  LOST
+}
+
+enum LeadIntentLevel {
+  A
+  B
+  C
+}
+
+enum LeadPoolStatus {
+  OWNED
+  WARNING
+  POOL
+  CLOSED
+}
+
+enum LeadSourceCategory {
+  REFERRAL
+  EXISTING_CLIENT
+  ONLINE
+  SOCIAL
+  EVENT
+  PARTNER
+  OTHER
+}
+
+enum SalesLeadActivityOutcome {
+  NO_ANSWER
+  CONNECTED
+  VISIT_BOOKED
+  DEFERRED
+  NO_INTENT
+  OTHER
+}
+
+enum SalesLeadActivityDirection {
+  OUTBOUND
+  INBOUND
+  INTERNAL
+}
+
+enum SalesLeadFollowUpType {
+  CALL
+  WECHAT
+  MEETING
+  OFFICE_VISIT
+  MATERIAL
+  OTHER
+}
+
+enum SalesLeadFollowUpStatus {
+  PENDING
+  DONE
+  CANCELED
+}
+
+enum SalesLeadOwnershipAction {
+  ASSIGN
+  CLAIM
+  TRANSFER
+  RECLAIM
+  MANUAL_RETURN
+  PROTECT
+  UNPROTECT
+}
+
 enum ConflictSeverity {
   LOW
   MEDIUM
@@ -571,6 +647,19 @@ model User {
   identityDocuments         UserIdentityDocument[]        @relation("IdentityOwner")
   uploadedIdentityDocuments UserIdentityDocument[]        @relation("IdentityUploader")
   enterpriseImportBatches   EnterpriseImportBatch[]       @relation("EnterpriseImporter")
+  createdClientSources      ClientSource[]                @relation("ClientSourceCreator")
+  ownedSalesLeads           SalesLead[]                   @relation("SalesLeadOwner")
+  createdSalesLeads         SalesLead[]                   @relation("SalesLeadCreator")
+  lastOwnedSalesLeads       SalesLead[]                   @relation("SalesLeadLastOwner")
+  protectedSalesLeads       SalesLead[]                   @relation("SalesLeadProtector")
+  createdClientActivities   ClientActivity[]              @relation("ClientActivityCreator")
+  assignedClientFollowUps   ClientFollowUp[]              @relation("ClientFollowUpAssignee")
+  createdClientFollowUps    ClientFollowUp[]              @relation("ClientFollowUpCreator")
+  outgoingSalesLeadOwnerships SalesLeadOwnershipEvent[]   @relation("SalesLeadOwnershipFrom")
+  incomingSalesLeadOwnerships SalesLeadOwnershipEvent[]   @relation("SalesLeadOwnershipTo")
+  actedSalesLeadOwnerships  SalesLeadOwnershipEvent[]     @relation("SalesLeadOwnershipActor")
+  updatedLeadPoolRules      LeadPoolRule[]                @relation("LeadPoolRuleUpdater")
+  crmOperations             CrmOperationReceipt[]         @relation("CrmOperationActor")
   createdAt                 DateTime                      @default(now())
   updatedAt                 DateTime                      @updatedAt
 
@@ -658,6 +747,7 @@ model Client {
   enterpriseArchive   EnterpriseArchive? @relation(fields: [enterpriseArchiveId], references: [id], onDelete: SetNull)
   contacts          Contact[]
   intakes           Intake[]
+  salesLeads        SalesLead[]
   matterLinks       MatterClient[]
   matters           Matter[]
   deletedAt         DateTime?
@@ -685,6 +775,161 @@ model Contact {
   updatedAt DateTime @updatedAt
 
   @@index([clientId])
+}
+
+model ClientSource {
+  id             String             @id @default(cuid())
+  name           String             @unique
+  normalizedName String             @unique
+  category       LeadSourceCategory @default(OTHER)
+  active         Boolean            @default(true)
+  createdById    String?
+  createdBy      User?              @relation("ClientSourceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  salesLeads     SalesLead[]
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  @@index([active, category])
+}
+
+model SalesLead {
+  id                      String                  @id @default(cuid())
+  clientId                String
+  client                  Client                  @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  title                   String
+  summary                 String?
+  ownerId                 String?
+  owner                   User?                   @relation("SalesLeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  createdById             String
+  createdBy               User                    @relation("SalesLeadCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  sourceId                String?
+  source                  ClientSource?           @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  stage                   SalesLeadStage          @default(NEW)
+  intentLevel             LeadIntentLevel?
+  lastEffectiveFollowUpAt DateTime?
+  nextFollowUpAt          DateTime?
+  ownerAssignedAt         DateTime?
+  firstFollowUpDueAt      DateTime?
+  poolStatus              LeadPoolStatus          @default(OWNED)
+  poolEnteredAt           DateTime?
+  lastOwnerId             String?
+  lastOwner               User?                   @relation("SalesLeadLastOwner", fields: [lastOwnerId], references: [id], onDelete: SetNull)
+  returnReason            String?
+  protectionUntil         DateTime?
+  protectionReason        String?
+  protectedById           String?
+  protectedBy             User?                   @relation("SalesLeadProtector", fields: [protectedById], references: [id], onDelete: SetNull)
+  closedAt                DateTime?
+  lostReason              String?
+  revision                Int                     @default(0)
+  activities              ClientActivity[]
+  followUps               ClientFollowUp[]
+  ownershipEvents         SalesLeadOwnershipEvent[]
+  intake                  Intake?
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
+
+  @@index([ownerId, poolStatus, nextFollowUpAt])
+  @@index([poolStatus, poolEnteredAt])
+  @@index([sourceId, createdAt])
+  @@index([clientId, closedAt])
+}
+
+model ClientActivity {
+  id             String                     @id @default(cuid())
+  salesLeadId    String
+  salesLead      SalesLead                  @relation(fields: [salesLeadId], references: [id], onDelete: Cascade)
+  channel        NoteChannel                @default(PHONE)
+  direction      SalesLeadActivityDirection @default(OUTBOUND)
+  outcome        SalesLeadActivityOutcome
+  summary        String
+  intentLevel    LeadIntentLevel?
+  occurredAt     DateTime                   @default(now())
+  visitAt        DateTime?
+  nextAction     String?
+  nextFollowUpAt DateTime?
+  operationId    String?
+  createdById    String
+  createdBy      User                       @relation("ClientActivityCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt      DateTime                   @default(now())
+
+  @@index([salesLeadId, occurredAt])
+  @@index([createdById, occurredAt])
+  @@unique([salesLeadId, operationId])
+}
+
+model ClientFollowUp {
+  id          String                  @id @default(cuid())
+  salesLeadId String
+  salesLead   SalesLead               @relation(fields: [salesLeadId], references: [id], onDelete: Cascade)
+  assigneeId  String
+  assignee    User                    @relation("ClientFollowUpAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
+  type        SalesLeadFollowUpType   @default(CALL)
+  title       String
+  dueAt       DateTime
+  status      SalesLeadFollowUpStatus @default(PENDING)
+  priority    Int                     @default(0)
+  completedAt DateTime?
+  result      String?
+  createdById String
+  createdBy   User                    @relation("ClientFollowUpCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+
+  @@index([salesLeadId, status, dueAt])
+  @@index([assigneeId, status, dueAt])
+}
+
+model SalesLeadOwnershipEvent {
+  id             String                   @id @default(cuid())
+  salesLeadId    String
+  salesLead      SalesLead                @relation(fields: [salesLeadId], references: [id], onDelete: Cascade)
+  action         SalesLeadOwnershipAction
+  fromOwnerId    String?
+  fromOwner      User?                    @relation("SalesLeadOwnershipFrom", fields: [fromOwnerId], references: [id], onDelete: SetNull)
+  toOwnerId      String?
+  toOwner        User?                    @relation("SalesLeadOwnershipTo", fields: [toOwnerId], references: [id], onDelete: SetNull)
+  actorId        String?
+  actor          User?                    @relation("SalesLeadOwnershipActor", fields: [actorId], references: [id], onDelete: SetNull)
+  ruleVersion    Int?
+  reason         String?
+  protectedUntil DateTime?
+  createdAt      DateTime                 @default(now())
+
+  @@index([salesLeadId, createdAt])
+}
+
+model LeadPoolRule {
+  id                 String   @id @default("default")
+  version            Int      @default(1)
+  enabled            Boolean  @default(true)
+  warningDays        Int      @default(7)
+  graceDays          Int      @default(3)
+  firstFollowUpHours Int      @default(24)
+  maxActiveLeads     Int?
+  timezone           String   @default("Asia/Shanghai")
+  lastScannedAt      DateTime?
+  updatedById        String?
+  updatedBy          User?    @relation("LeadPoolRuleUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+model CrmOperationReceipt {
+  id          String   @id @default(cuid())
+  operationId String
+  actorId     String
+  actor       User     @relation("CrmOperationActor", fields: [actorId], references: [id], onDelete: Cascade)
+  action      String
+  targetId    String
+  payloadHash String
+  status      String
+  resultJson  Json?
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+
+  @@unique([actorId, operationId])
+  @@index([expiresAt])
 }
 
 // ============================================================
@@ -963,6 +1208,8 @@ model Intake {
   conflictChecks ConflictCheck[]
   matter         Matter?
   documents      Document[]
+  salesLeadId    String?     @unique
+  salesLead      SalesLead?  @relation(fields: [salesLeadId], references: [id], onDelete: SetNull)
 
   createdById String
   createdBy   User     @relation("IntakeCreator", fields: [createdById], references: [id], onDelete: Restrict)

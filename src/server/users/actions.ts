@@ -23,7 +23,8 @@ const userRoleSchema = z.enum([
   "INDEPENDENT_LAWYER",
   "LAWYER",
   "ASSISTANT",
-  "FINANCE"
+  "FINANCE",
+  "CLIENT_ADVISOR"
 ]);
 
 const userCreateSchema = z.object({
