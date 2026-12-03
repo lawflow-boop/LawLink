@@ -16,6 +16,10 @@ const ALL_READ: RoleGrant = {
   permissionKey: "crm.read",
   scope: "ALL",
 };
+const OWN_WRITE: RoleGrant = {
+  permissionKey: "crm.write",
+  scope: "OWN",
+};
 const ALL_WRITE: RoleGrant = {
   permissionKey: "crm.write",
   scope: "ALL",
@@ -92,7 +96,7 @@ describe("SalesLead 可见性", () => {
 });
 
 describe("SalesLead 写入判定", () => {
-  it("客户顾问可写本人负责或本人创建的销售机会", () => {
+  it("客户顾问可写本人负责的销售机会", () => {
     const advisor = {
       id: "u1",
       role: "CLIENT_ADVISOR",
@@ -101,15 +105,25 @@ describe("SalesLead 写入判定", () => {
     expect(
       canWriteSalesLead(advisor, {
         ownerId: "u1",
-        createdById: "u2",
       }),
     ).toBe(true);
+  });
+
+  it("客户顾问不可仅因本人创建而写入他人负责的销售机会", () => {
+    const lead = {
+      ownerId: "u2",
+      createdById: "u1",
+    };
+
     expect(
-      canWriteSalesLead(advisor, {
-        ownerId: "u2",
-        createdById: "u1",
-      }),
-    ).toBe(true);
+      canWriteSalesLead(
+        {
+          id: "u1",
+          role: "CLIENT_ADVISOR",
+        },
+        lead,
+      ),
+    ).toBe(false);
   });
 
   it("客户顾问不可写无关销售机会", () => {
@@ -176,32 +190,69 @@ describe("SalesLead 写入判定", () => {
 });
 
 describe("可指派销售负责人", () => {
-  it("接受启用且具有固定 CRM 写入权限的角色", () => {
+  it("接受启用的客户顾问", () => {
     expect(() => assertAssignableOwner({
       active: true,
       role: "CLIENT_ADVISOR",
     })).not.toThrow();
   });
 
-  it("拒绝停用账号", () => {
+  it("接受启用的合伙人", () => {
     expect(() => assertAssignableOwner({
-      active: false,
-      role: "CLIENT_ADVISOR",
-    })).toThrow(ActionError);
-    expect(() => assertAssignableOwner({
-      active: false,
-      role: "CLIENT_ADVISOR",
-    })).toThrow("销售账号已停用");
+      active: true,
+      role: "PRINCIPAL_LAWYER",
+    })).not.toThrow();
   });
 
-  it("拒绝无固定 CRM 写入权限的角色", () => {
+  it("接受显式 CRM 写入 OWN 的自定义角色", () => {
     expect(() => assertAssignableOwner({
       active: true,
-      role: "LAWYER",
+      role: "CUSTOM",
+      rolePermissions: [OWN_WRITE],
+    })).not.toThrow();
+  });
+
+  it("拒绝仅有 CRM 读取 ALL 的自定义角色", () => {
+    expect(() => assertAssignableOwner({
+      active: true,
+      role: "CUSTOM",
+      rolePermissions: [ALL_READ],
     })).toThrow(ActionError);
     expect(() => assertAssignableOwner({
       active: true,
-      role: "LAWYER",
+      role: "CUSTOM",
+      rolePermissions: [ALL_READ],
     })).toThrow("目标账号无客户经营权限");
+  });
+
+  it("拒绝仅获业务管理权的自定义角色", () => {
+    expect(() => assertAssignableOwner({
+      active: true,
+      role: "CUSTOM",
+      managerAuthorized: true,
+    })).toThrow("目标账号无客户经营权限");
+  });
+
+  it("拒绝仅获业务管理权且无 CRM 写入权限的普通律师", () => {
+    expect(() => assertAssignableOwner({
+      active: true,
+      role: "LAWYER",
+      managerAuthorized: true,
+    })).toThrow("目标账号无客户经营权限");
+  });
+
+  it("停用账号优先拒绝", () => {
+    expect(() => assertAssignableOwner({
+      active: false,
+      role: "CUSTOM",
+      rolePermissions: [ALL_READ],
+      managerAuthorized: true,
+    })).toThrow(ActionError);
+    expect(() => assertAssignableOwner({
+      active: false,
+      role: "CUSTOM",
+      rolePermissions: [ALL_READ],
+      managerAuthorized: true,
+    })).toThrow("销售账号已停用");
   });
 });
