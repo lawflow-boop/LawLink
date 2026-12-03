@@ -105,6 +105,9 @@ export async function queueCrmActivity(item: QueuedCrmActivity): Promise<void> {
     createdAt: item.createdAt,
   } satisfies QueuedCrmActivity);
   await transactionDone(transaction);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("lawlink:crm-outbox-changed"));
+  }
 }
 
 export async function inspectCrmOutbox(

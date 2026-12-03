@@ -14,7 +14,8 @@ import {
   Compass,
   Megaphone,
   BookText,
-  Building2
+  Building2,
+  PhoneCall,
 } from "lucide-react";
 import type { NavCounts } from "@/server/layout/nav-counts";
 import {
@@ -40,6 +41,7 @@ export const primaryNav: NavItem[] = [
   { label: "审批", href: "/approvals", icon: SquareCheck, countKey: "approvals" },
   { label: "日程", href: "/schedule", icon: CalendarDays },
   { label: "客户", href: "/clients", icon: Users, countKey: "clients" },
+  { label: "客户经营", href: "/crm", icon: PhoneCall },
   { label: "企业档案", href: "/enterprise", icon: Building2 },
   { label: "财务", href: "/finance", icon: CreditCard },
   { label: "报表", href: "/reports", icon: ChartColumn }

@@ -12,7 +12,7 @@ export default function OfflinePage() {
         <p className="mt-2 text-sm leading-6 text-[var(--t-secondary)]">
           客户资料与跟进记录不会缓存在此设备。恢复网络后可继续查看和同步。
         </p>
-        <div className="mt-5 flex items-start gap-2 rounded-[10px] border border-[var(--bd-default)] bg-[var(--bg-subtle)] p-3 text-left text-xs leading-5 text-[var(--t-secondary)]">
+        <div className="mt-5 flex items-start gap-2 rounded-[10px] border border-[var(--bd-default)] bg-[var(--bg-sunken)] p-3 text-left text-xs leading-5 text-[var(--t-secondary)]">
           <ShieldCheck aria-hidden="true" className="mt-0.5 shrink-0" size={16} />
           已保存到本机断网队列的跟进，会在恢复网络、页面重新可见或手动同步时补交。
         </div>

@@ -10,7 +10,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import { ChevronsUpDown, LogOut, ShieldCheck, Settings as SettingsIcon, LayoutGrid } from "lucide-react";
-import { customOrLegacy, hasCustomPermission, roleDisplayName, type PermissionKey } from "@/lib/roles/catalog";
+import { customOrLegacy, hasCrmPermission, hasCustomPermission, roleDisplayName, type PermissionKey } from "@/lib/roles/catalog";
 import { canEnterAdminWorkspace } from "@/lib/auth/system-role";
 import { getNavCounts, type NavCounts } from "@/server/layout/nav-counts";
 import {
@@ -40,6 +40,7 @@ const PERMISSION_BY_HREF: Record<string, PermissionKey> = {
   "/matters": "matters.read",
   "/intakes": "matters.read",
   "/clients": "clients.read",
+  "/crm": "crm.read",
   "/finance": "finance.read",
   "/archive": "archive.read",
   "/reports": "reports.read",
@@ -90,6 +91,9 @@ export function NavContent({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools
   }, [user, pathname]);
 
   const visible = (item: NavItem) => {
+    if (item.href === "/crm") {
+      return Boolean(user && hasCrmPermission(user, "crm.read"));
+    }
     if (item.href === "/enterprise") {
       return Boolean(user && canSeeEnterpriseNavigation(user));
     }
