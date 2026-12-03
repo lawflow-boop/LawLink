@@ -107,8 +107,7 @@ export function crmGrantsForRole(role: string): RoleGrant[] {
   return [];
 }
 export function crmScopeFor(user: RoleUser, key: CrmPermissionKey): RoleScope | undefined {
-  const custom = user.role === "CUSTOM" ? scopeFor(user, key) : undefined;
-  if (custom) return custom;
+  if (user.role === "CUSTOM") return scopeFor(user, key);
   const managerGrants =
     user.role !== "CLIENT_ADVISOR" && user.managerAuthorized
       ? MANAGER_GRANTS

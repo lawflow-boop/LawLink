@@ -53,6 +53,23 @@ describe("CRM 权限", () => {
     expect(crmScopeFor(user, "crm.write")).toBeUndefined();
   });
 
+  it("自定义角色的业务管理权不提供隐式 CRM 权限", () => {
+    const user = { role: "CUSTOM", managerAuthorized: true };
+    expect(crmScopeFor(user, "crm.read")).toBeUndefined();
+    expect(crmScopeFor(user, "crm.pool.assign")).toBeUndefined();
+    expect(crmScopeFor(user, "crm.analytics")).toBeUndefined();
+    expect(hasCrmPermission(user, "crm.read")).toBe(false);
+  });
+
+  it("自定义角色的显式 CRM 范围不被业务管理权升级", () => {
+    const user = {
+      role: "CUSTOM",
+      managerAuthorized: true,
+      rolePermissions: [{ permissionKey: "crm.read", scope: "OWN" } as const],
+    };
+    expect(crmScopeFor(user, "crm.read")).toBe("OWN");
+  });
+
   it("业务管理权不能扩大客户顾问的 CRM 权限", () => {
     const user = {
       role: "CLIENT_ADVISOR",
