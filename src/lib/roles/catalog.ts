@@ -89,8 +89,8 @@ export const ADMINISTRATIVE_GRANTS: RoleGrant[] = [
 ];
 /**
  * 业务管理权（2026-09-19 与岗位解耦）：按人授予（User.managerAuthorized），
- * 授权者在可见性过滤层等同合伙人——全所案件/收案/客户/财务/归档只读范围。
- * 写入、审批、导出等仍走各自独立授权，不因管理权自动放大。
+ * 提供全所案件/收案/客户/财务/归档的只读可见范围，以及 CRM 公海分配和
+ * CRM 经营分析。案件/财务写入、审批、导出等仍走各自独立授权，不因管理权自动放宽。
  */
 export const MANAGER_GRANTS: RoleGrant[] = [
   { permissionKey: "matters.read", scope: "ALL" },
@@ -197,12 +197,27 @@ export const SOLE_PRACTICE_GRANTS: RoleGrant[] = [
   { permissionKey: "invoices.process", scope: "OWN" }
 ];
 
+function mergeGrantsByPermissionKey(...groups: RoleGrant[][]): RoleGrant[] {
+  const byKey = new Map<PermissionKey, RoleGrant>();
+  for (const grant of groups.flat()) {
+    if (!byKey.has(grant.permissionKey)) {
+      byKey.set(grant.permissionKey, { ...grant });
+    }
+  }
+  return [...byKey.values()];
+}
+
 /** 复制提供明确列出的普通业务权限，不复制任何隐式系统管理权。 */
 export function copyBuiltinGrants(role: string): RoleGrant[] {
   if (role === "CLIENT_ADVISOR") {
-    return CLIENT_ADVISOR_GRANTS.map((grant) => ({ ...grant }));
+    return mergeGrantsByPermissionKey(
+      CLIENT_ADVISOR_GRANTS,
+      CLIENT_ADVISOR_ENTERPRISE_GRANTS,
+    );
   }
-  if (role === ADMINISTRATIVE_ROLE_ID) return ADMINISTRATIVE_GRANTS.map(grant => ({ ...grant }));
+  if (role === ADMINISTRATIVE_ROLE_ID) {
+    return mergeGrantsByPermissionKey(ADMINISTRATIVE_GRANTS);
+  }
   const keys: PermissionKey[] = role === "FINANCE"
     ? ["finance.read", "finance.write", "finance.confirm", "finance.correct", "finance.settle", "invoices.process"]
     : ["matters.read", "intakes.create", "matters.write", "clients.read", "clients.write", "documents.read", "documents.write", "documents.download", "schedule.read", "schedule.write", "archive.read", "archive.submit", "seals.request"];
@@ -210,15 +225,11 @@ export function copyBuiltinGrants(role: string): RoleGrant[] {
     permissionKey,
     scope: (role === "FINANCE" ? "ALL" : permissionKey === "matters.read" && role === "PRINCIPAL_LAWYER" ? "ALL" : "OWN") as RoleScope,
   }));
-  const enterpriseGrants =
-    role === "PRINCIPAL_LAWYER" ? PRINCIPAL_ENTERPRISE_GRANTS : [];
-  const byKey = new Map<PermissionKey, RoleGrant>();
-  for (const grant of [...grants, ...enterpriseGrants]) {
-    if (!byKey.has(grant.permissionKey)) {
-      byKey.set(grant.permissionKey, { ...grant });
-    }
-  }
-  return [...byKey.values()];
+  const supplemental =
+    role === "PRINCIPAL_LAWYER"
+      ? [...PRINCIPAL_ENTERPRISE_GRANTS, ...PRINCIPAL_CRM_GRANTS]
+      : [];
+  return mergeGrantsByPermissionKey(grants, supplemental);
 }
 
 export const normalizeRoleName = (name: string) => name.normalize("NFKC").trim().toLocaleLowerCase("zh-CN");

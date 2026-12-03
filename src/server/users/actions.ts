@@ -17,7 +17,7 @@ import { adminProfileSchema } from "./profile-schema";
 import { saveBasicProfile } from "./profile-service";
 import { ActionError } from "@/lib/action-error";
 
-const userRoleSchema = z.enum([
+const USER_ROLES = [
   "CUSTOM",
   "PRINCIPAL_LAWYER",
   "INDEPENDENT_LAWYER",
@@ -25,16 +25,9 @@ const userRoleSchema = z.enum([
   "ASSISTANT",
   "FINANCE",
   "CLIENT_ADVISOR"
-]);
-const existingUserRoleSchema = z.enum([
-  "CUSTOM",
-  "PRINCIPAL_LAWYER",
-  "INDEPENDENT_LAWYER",
-  "LAWYER",
-  "ASSISTANT",
-  "FINANCE",
-  "CLIENT_ADVISOR"
-]);
+] as const;
+const userRoleSchema = z.enum(USER_ROLES);
+const existingUserRoleSchema = userRoleSchema;
 
 const userCreateSchema = z.object({
   name: z.string().min(1, "姓名必填").max(40),
@@ -220,12 +213,26 @@ export async function updateUserRole(input: UserUpdateRoleInput) {
 
   await approvalTransaction(async db => {
     await assertCurrentAdmin(db, session.user.id);
-    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, active: true, roleDefinitionId: true } });
+    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, active: true, roleDefinitionId: true, managerAuthorized: true } });
     if ((data.expectedRole && current.role !== data.expectedRole) || (data.expectedRoleDefinitionId !== undefined && current.roleDefinitionId !== data.expectedRoleDefinitionId)) throw new ActionError("账号角色已变化，请刷新后再修改");
     const assignment = await validateRoleAssignment(db, data);
-    await db.user.update({ where: { id: data.id }, data: { ...assignment, sessionVersion: { increment: 1 } } });
+    const clearManagerAuthorization = assignment.role === "CLIENT_ADVISOR" || assignment.role === "CUSTOM";
+    await db.user.update({ where: { id: data.id }, data: {
+      ...assignment,
+      ...(clearManagerAuthorization ? { managerAuthorized: false } : {}),
+      sessionVersion: { increment: 1 }
+    } });
     if(assignment.role==='CUSTOM'&&!await db.rolePermission.count({where:{roleId:assignment.roleDefinitionId!,permissionKey:'matters.write'}}))await recordOffboardingRisk(db,session.user.id,[data.id]);
-    await approvalAudit(db, session.user.id, "USER_ROLE_UPDATE", data.id, { before: current.role, beforeRoleDefinitionId: current.roleDefinitionId, after: data.role, afterRoleDefinitionId: data.roleDefinitionId ?? null });
+    await approvalAudit(db, session.user.id, "USER_ROLE_UPDATE", data.id, {
+      before: current.role,
+      beforeRoleDefinitionId: current.roleDefinitionId,
+      after: data.role,
+      afterRoleDefinitionId: data.roleDefinitionId ?? null,
+      ...(clearManagerAuthorization ? {
+        beforeManagerAuthorized: current.managerAuthorized,
+        afterManagerAuthorized: false
+      } : {})
+    });
   });
 
   revalidatePath("/admin/users");
@@ -287,7 +294,7 @@ export async function setUserManagerAuthorized(input: z.infer<typeof userUpdateM
   await approvalTransaction(async db => {
     await assertCurrentAdmin(db, session.user.id);
     const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, managerAuthorized: true } });
-    if (current.role === "CLIENT_ADVISOR") throw new ActionError("客户顾问不可授予业务管理权");
+    if (data.managerAuthorized && (current.role === "CLIENT_ADVISOR" || current.role === "CUSTOM")) throw new ActionError("该岗位不支持业务管理权");
     if (current.managerAuthorized !== data.expectedManagerAuthorized) throw new ActionError("业务管理权已变化，请刷新后再修改");
     if (current.managerAuthorized === data.managerAuthorized) return;
     await db.user.update({ where: { id: data.id }, data: { managerAuthorized: data.managerAuthorized } });

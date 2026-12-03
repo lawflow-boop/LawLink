@@ -113,9 +113,10 @@ describe("企业档案权限", () => {
     }
   });
 
-  it("客户顾问复制模板仅返回 CRM 权限，不复制独立企业矩阵", () => {
-    expect(copyBuiltinGrants("CLIENT_ADVISOR")).toEqual(
-      CLIENT_ADVISOR_GRANTS,
-    );
+  it("客户顾问复制模板合并 CRM 与企业固定权限", () => {
+    expect(copyBuiltinGrants("CLIENT_ADVISOR")).toEqual([
+      ...CLIENT_ADVISOR_GRANTS,
+      ...CLIENT_ADVISOR_ENTERPRISE_GRANTS,
+    ]);
   });
 });

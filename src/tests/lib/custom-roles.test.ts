@@ -1,11 +1,55 @@
 import { describe, expect, it } from "vitest";
-import { ADMINISTRATIVE_GRANTS, BUILTIN_ROLES, MANAGER_GRANTS, copyBuiltinGrants, customOrLegacy, hasCustomPermission, roleDisplayName, scopeFor, validGrants } from "@/lib/roles/catalog";
+import {
+  ADMINISTRATIVE_GRANTS,
+  ADMINISTRATIVE_ROLE_ID,
+  BUILTIN_ROLES,
+  CLIENT_ADVISOR_ENTERPRISE_GRANTS,
+  CLIENT_ADVISOR_GRANTS,
+  MANAGER_GRANTS,
+  PRINCIPAL_CRM_GRANTS,
+  PRINCIPAL_ENTERPRISE_GRANTS,
+  copyBuiltinGrants,
+  customOrLegacy,
+  hasCustomPermission,
+  roleDisplayName,
+  scopeFor,
+  validGrants,
+  type RoleGrant,
+} from "@/lib/roles/catalog";
 import { clientVisibilityFilter, customMatterFilter, intakeReadVisibilityFilter, isManager, matterFinanceVisibilityFilter, matterReadVisibilityFilter, matterVisibilityFilter } from "@/lib/permissions";
 import { roleDefinitionSchema, normalizeRoleName } from "@/server/roles/schema";
 import { reportAccess } from "@/lib/roles/report-scope";
 import { canEnterAdminWorkspace } from "@/lib/auth/system-role";
 const admin = { role: "CUSTOM", roleName: "行政", rolePermissions: ADMINISTRATIVE_GRANTS };
 const input = { name: "档案专员", description: "", active: true, permissions: ADMINISTRATIVE_GRANTS };
+const lawyerBusinessGrants: RoleGrant[] = [
+  { permissionKey: "matters.read", scope: "OWN" },
+  { permissionKey: "intakes.create", scope: "OWN" },
+  { permissionKey: "matters.write", scope: "OWN" },
+  { permissionKey: "clients.read", scope: "OWN" },
+  { permissionKey: "clients.write", scope: "OWN" },
+  { permissionKey: "documents.read", scope: "OWN" },
+  { permissionKey: "documents.write", scope: "OWN" },
+  { permissionKey: "documents.download", scope: "OWN" },
+  { permissionKey: "schedule.read", scope: "OWN" },
+  { permissionKey: "schedule.write", scope: "OWN" },
+  { permissionKey: "archive.read", scope: "OWN" },
+  { permissionKey: "archive.submit", scope: "OWN" },
+  { permissionKey: "seals.request", scope: "OWN" },
+];
+const principalBusinessGrants: RoleGrant[] = lawyerBusinessGrants.map((grant) =>
+  grant.permissionKey === "matters.read"
+    ? { ...grant, scope: "ALL" }
+    : { ...grant },
+);
+const financeGrants: RoleGrant[] = [
+  { permissionKey: "finance.read", scope: "ALL" },
+  { permissionKey: "finance.write", scope: "ALL" },
+  { permissionKey: "finance.confirm", scope: "ALL" },
+  { permissionKey: "finance.correct", scope: "ALL" },
+  { permissionKey: "finance.settle", scope: "ALL" },
+  { permissionKey: "invoices.process", scope: "ALL" },
+];
 describe("自定义角色的默认拒绝与权限范围", () => {
   it("行政不能读取案件、客户或财务，即使已加入案件也不落入助理分支", () => {
     expect(matterReadVisibilityFilter("u", "CUSTOM", ADMINISTRATIVE_GRANTS)).toEqual({ id: { in: [] } });
@@ -115,6 +159,36 @@ describe("角色配置输入与显示", () => {
   });
   it("内置业务角色副本只含白名单权限", () => {
     for (const builtin of BUILTIN_ROLES) expect(roleDefinitionSchema.safeParse({ ...input, permissions: copyBuiltinGrants(builtin.id) }).success).toBe(true);
+  });
+  it("复制合伙人模板覆盖业务、企业与 CRM 固定授权且保持顺序", () => {
+    const grants = copyBuiltinGrants("PRINCIPAL_LAWYER");
+    expect(grants).toEqual([
+      ...principalBusinessGrants,
+      ...PRINCIPAL_ENTERPRISE_GRANTS,
+      ...PRINCIPAL_CRM_GRANTS,
+    ]);
+    expect(new Set(grants.map((grant) => grant.permissionKey)).size).toBe(
+      grants.length,
+    );
+  });
+  it("复制客户顾问模板合并 CRM 与企业固定授权", () => {
+    const grants = copyBuiltinGrants("CLIENT_ADVISOR");
+    expect(grants).toEqual([
+      ...CLIENT_ADVISOR_GRANTS,
+      ...CLIENT_ADVISOR_ENTERPRISE_GRANTS,
+    ]);
+    expect(new Set(grants.map((grant) => grant.permissionKey)).size).toBe(
+      grants.length,
+    );
+  });
+  it("其他内置岗位复制模板保持既有固定授权", () => {
+    for (const role of ["INDEPENDENT_LAWYER", "LAWYER", "ASSISTANT"]) {
+      expect(copyBuiltinGrants(role)).toEqual(lawyerBusinessGrants);
+    }
+    expect(copyBuiltinGrants("FINANCE")).toEqual(financeGrants);
+    expect(copyBuiltinGrants(ADMINISTRATIVE_ROLE_ID)).toEqual(
+      ADMINISTRATIVE_GRANTS,
+    );
   });
   it("显示真实自定义名称", () => expect(roleDisplayName(admin)).toBe("行政"));
 });
