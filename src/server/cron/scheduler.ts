@@ -29,6 +29,7 @@ import { runReminderLedgerCleanup } from "./jobs/reminder-ledger-cleanup";
 import { runEnterpriseImportJanitor } from "./jobs/enterprise-import-janitor";
 import { scanDueReminders, scanPreservationReminders } from "./jobs/scan-due-reminders";
 import { scanSealBackfillReminders } from "./jobs/scan-seal-backfill-reminders";
+import { scanCrmLeadPool } from "./jobs/scan-crm-lead-pool";
 import { runDatabaseBackup, backupCronEnabled } from "./jobs/backup-database";
 import { audit } from "@/server/audit";
 import { processDueJobs } from "./worker";
@@ -162,6 +163,18 @@ export function registerCronJobs() {
     { timezone: TIMEZONE }
   );
 
+  // 每小时扫描客户经营公海：预警临近回收，超期机会自动回到公海。
+  cron.schedule(
+    "0 * * * *",
+    () =>
+      runWithFailureAudit(
+        "客户公海扫描",
+        "CRM_POOL_SCAN_FAILED_CRON",
+        () => scanCrmLeadPool(),
+      ),
+    { timezone: TIMEZONE },
+  );
+
   // v0.50: 每天 02:30 数据库+文件存储备份（BACKUP_CRON_ENABLED=false 可关）
   if (backupCronEnabled()) {
     cron.schedule(
@@ -207,6 +220,6 @@ export function registerCronJobs() {
   );
 
   console.log(
-    `[cron] 已注册 ${backupCronEnabled() ? 9 : 8} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 企业导入暂存清理 / 到期提醒扫描 / 用章回填提醒扫描${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
+    `[cron] 已注册 ${backupCronEnabled() ? 10 : 9} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 企业导入暂存清理 / 到期提醒扫描 / 用章回填提醒扫描 / 客户公海扫描${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
   );
 }
