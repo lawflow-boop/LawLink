@@ -1,6 +1,3 @@
--- Keep existing indexes that Prisma cannot represent and limit migration lock waits.
-SET lock_timeout = '5s';
-
 -- CreateEnum
 CREATE TYPE "SalesLeadStage" AS ENUM ('NEW', 'CONTACTED', 'NEED_CONFIRMED', 'VISIT_BOOKED', 'VISITED', 'HANDED_TO_LAWYER', 'CONVERTED', 'NURTURING', 'LOST');
 
@@ -83,7 +80,6 @@ CREATE TABLE "SalesLead" (
 CREATE TABLE "ClientActivity" (
     "id" TEXT NOT NULL,
     "salesLeadId" TEXT NOT NULL,
-    "clientId" TEXT NOT NULL,
     "channel" "NoteChannel" NOT NULL DEFAULT 'PHONE',
     "direction" "SalesLeadActivityDirection" NOT NULL DEFAULT 'OUTBOUND',
     "outcome" "SalesLeadActivityOutcome" NOT NULL,
@@ -197,9 +193,6 @@ CREATE INDEX "SalesLead_clientId_closedAt_idx" ON "SalesLead"("clientId", "close
 CREATE INDEX "ClientActivity_salesLeadId_occurredAt_idx" ON "ClientActivity"("salesLeadId", "occurredAt");
 
 -- CreateIndex
-CREATE INDEX "ClientActivity_clientId_occurredAt_idx" ON "ClientActivity"("clientId", "occurredAt");
-
--- CreateIndex
 CREATE INDEX "ClientActivity_createdById_occurredAt_idx" ON "ClientActivity"("createdById", "occurredAt");
 
 -- CreateIndex
@@ -246,9 +239,6 @@ ALTER TABLE "SalesLead" ADD CONSTRAINT "SalesLead_protectedById_fkey" FOREIGN KE
 
 -- AddForeignKey
 ALTER TABLE "ClientActivity" ADD CONSTRAINT "ClientActivity_salesLeadId_fkey" FOREIGN KEY ("salesLeadId") REFERENCES "SalesLead"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
-
--- AddForeignKey
-ALTER TABLE "ClientActivity" ADD CONSTRAINT "ClientActivity_clientId_fkey" FOREIGN KEY ("clientId") REFERENCES "Client"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "ClientActivity" ADD CONSTRAINT "ClientActivity_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -309,30 +299,15 @@ CHECK ("id" = 'default'),
 ADD CONSTRAINT "LeadPoolRule_version_positive"
 CHECK ("version" >= 1),
 ADD CONSTRAINT "LeadPoolRule_warning_days_range"
-CHECK ("warningDays" BETWEEN 1 AND 365),
+CHECK ("warningDays" BETWEEN 0 AND 3650),
 ADD CONSTRAINT "LeadPoolRule_grace_days_range"
-CHECK ("graceDays" BETWEEN 1 AND 90),
+CHECK ("graceDays" BETWEEN 0 AND 3650),
 ADD CONSTRAINT "LeadPoolRule_first_follow_up_hours_range"
 CHECK ("firstFollowUpHours" BETWEEN 1 AND 720),
 ADD CONSTRAINT "LeadPoolRule_max_active_leads_range"
-CHECK ("maxActiveLeads" IS NULL OR "maxActiveLeads" BETWEEN 1 AND 1000),
+CHECK ("maxActiveLeads" IS NULL OR "maxActiveLeads" BETWEEN 1 AND 100000),
 ADD CONSTRAINT "LeadPoolRule_timezone_nonempty"
 CHECK (btrim("timezone") <> '');
-
-CREATE OR REPLACE FUNCTION lawlink_prevent_crm_ownership_event_mutation()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-BEGIN
-  RAISE EXCEPTION 'SalesLeadOwnershipEvent is append-only'
-    USING ERRCODE = '55000';
-END;
-$$;
-
-CREATE TRIGGER "SalesLeadOwnershipEvent_append_only"
-BEFORE UPDATE OR DELETE ON "SalesLeadOwnershipEvent"
-FOR EACH ROW
-EXECUTE FUNCTION lawlink_prevent_crm_ownership_event_mutation();
 
 INSERT INTO "LeadPoolRule" (
   "id",
@@ -355,5 +330,3 @@ VALUES (
   CURRENT_TIMESTAMP
 )
 ON CONFLICT ("id") DO NOTHING;
-
-RESET lock_timeout;

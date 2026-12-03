@@ -104,15 +104,23 @@ describe.skipIf(postgresConfig.mode !== "run")(
   "CRM PostgreSQL 约束",
   () => {
     it("迁移已应用且默认公海规则存在", async () => {
-      const migration = await prisma.$queryRaw<
+      const migrations = await prisma.$queryRaw<
         Array<{ migration_name: string; finished_at: Date | null }>
       >`
         SELECT "migration_name", "finished_at"
         FROM "_prisma_migrations"
-        WHERE "migration_name" = '20261203140000_client_crm_mobile_pool'
+        WHERE "migration_name" IN (
+          '20261203140000_client_crm_mobile_pool',
+          '20261203150000_client_crm_invariants'
+        )
       `;
-      expect(migration).toHaveLength(1);
-      expect(migration[0]?.finished_at).not.toBeNull();
+      expect(migrations.map((item) => item.migration_name).sort()).toEqual([
+        "20261203140000_client_crm_mobile_pool",
+        "20261203150000_client_crm_invariants",
+      ]);
+      expect(
+        migrations.every((item) => item.finished_at !== null),
+      ).toBe(true);
 
       const rule = await prisma.leadPoolRule.findUnique({
         where: { id: "default" },
@@ -345,6 +353,172 @@ describe.skipIf(postgresConfig.mode !== "run")(
             'ClientActivity_salesLeadId_fkey',
             'ClientFollowUp_salesLeadId_fkey',
             'SalesLeadOwnershipEvent_salesLeadId_fkey'
+          )
+      `;
+      expect(constraints).toHaveLength(3);
+      expect(
+        constraints.every((item) => item.confdeltype === "r"),
+      ).toBe(true);
+    });
+
+    it("客户活动必须与销售机会属于同一客户", async () => {
+      await withRollback(async (tx) => {
+        const { user, client } = await createFixture(tx);
+        const otherClient = await tx.client.create({
+          data: {
+            name: `CRM另一客户${randomUUID()}`,
+            type: "COMPANY",
+            tags: [],
+          },
+        });
+        const lead = await tx.salesLead.create({
+          data: {
+            clientId: client.id,
+            title: "客户一致性测试",
+            createdById: user.id,
+            ownerId: user.id,
+            poolStatus: "OWNED",
+          },
+        });
+
+        await expectSqlError(
+          tx,
+          () =>
+            tx.clientActivity.create({
+              data: {
+                salesLeadId: lead.id,
+                clientId: otherClient.id,
+                outcome: "CONNECTED",
+                summary: "错误客户",
+                createdById: user.id,
+              },
+            }),
+          {
+            code: "23514",
+            messageParts: [
+              "ClientActivity.clientId must equal SalesLead.clientId",
+            ],
+          },
+        );
+
+        const activity = await tx.clientActivity.create({
+          data: {
+            salesLeadId: lead.id,
+            clientId: client.id,
+            outcome: "CONNECTED",
+            summary: "客户一致",
+            createdById: user.id,
+          },
+        });
+        await expectSqlError(
+          tx,
+          () =>
+            tx.clientActivity.update({
+              where: { id: activity.id },
+              data: { clientId: otherClient.id },
+            }),
+          {
+            code: "23514",
+            messageParts: [
+              "ClientActivity.clientId must equal SalesLead.clientId",
+            ],
+          },
+        );
+        await expectSqlError(
+          tx,
+          () =>
+            tx.salesLead.update({
+              where: { id: lead.id },
+              data: { clientId: otherClient.id },
+            }),
+          {
+            code: "23514",
+            messageParts: [
+              "SalesLead.clientId cannot change after activities exist",
+            ],
+          },
+        );
+      });
+    });
+
+    it("归属事件禁止删除、清空且用户外键阻止硬删除", async () => {
+      await withRollback(async (tx) => {
+        const { user, client } = await createFixture(tx);
+        const historicalActor = await tx.user.create({
+          data: {
+            name: "CRM历史经办人",
+            email: `crm-history-${randomUUID()}@example.test`,
+            passwordHash: "integration-test",
+          },
+        });
+        const lead = await tx.salesLead.create({
+          data: {
+            clientId: client.id,
+            title: "只追加历史测试",
+            createdById: user.id,
+            ownerId: user.id,
+            poolStatus: "OWNED",
+          },
+        });
+        const event = await tx.salesLeadOwnershipEvent.create({
+          data: {
+            salesLeadId: lead.id,
+            action: "TRANSFER",
+            fromOwnerId: historicalActor.id,
+            toOwnerId: historicalActor.id,
+            actorId: historicalActor.id,
+          },
+        });
+
+        await expectSqlError(
+          tx,
+          () =>
+            tx.$executeRawUnsafe(
+              'DELETE FROM "SalesLeadOwnershipEvent" WHERE "id" = $1',
+              event.id,
+            ),
+          {
+            code: "55000",
+            messageParts: ["SalesLeadOwnershipEvent is append-only"],
+          },
+        );
+        await expectSqlError(
+          tx,
+          () =>
+            tx.$executeRawUnsafe(
+              'TRUNCATE TABLE "SalesLeadOwnershipEvent"',
+            ),
+          {
+            code: "55000",
+            messageParts: ["SalesLeadOwnershipEvent is append-only"],
+          },
+        );
+        await expectSqlError(
+          tx,
+          () =>
+            tx.$executeRawUnsafe(
+              'DELETE FROM "User" WHERE "id" = $1',
+              historicalActor.id,
+            ),
+          {
+            code: "23001",
+            messageParts: ["SalesLeadOwnershipEvent_"],
+          },
+        );
+      });
+    });
+
+    it("归属事件三个用户外键均为 Restrict", async () => {
+      const constraints = await prisma.$queryRaw<
+        Array<{ conname: string; confdeltype: string }>
+      >`
+        SELECT "conname", "confdeltype"::text AS "confdeltype"
+        FROM "pg_constraint"
+        WHERE "contype" = 'f'
+          AND "conname" IN (
+            'SalesLeadOwnershipEvent_fromOwnerId_fkey',
+            'SalesLeadOwnershipEvent_toOwnerId_fkey',
+            'SalesLeadOwnershipEvent_actorId_fkey'
           )
       `;
       expect(constraints).toHaveLength(3);

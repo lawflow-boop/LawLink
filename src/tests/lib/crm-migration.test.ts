@@ -3,24 +3,47 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-const migrationPath = path.join(
-  process.cwd(),
-  "prisma/migrations/20261203140000_client_crm_mobile_pool/migration.sql",
+const migrationsDir = path.join(process.cwd(), "prisma/migrations");
+const baseMigrationPath = path.join(
+  migrationsDir,
+  "20261203140000_client_crm_mobile_pool/migration.sql",
 );
+const invariantsMigrationPath = path.join(
+  migrationsDir,
+  "20261203150000_client_crm_invariants/migration.sql",
+);
+
+const readMigration = (migrationPath: string) =>
+  fs.readFile(migrationPath, "utf8");
 
 describe("CRM 迁移 SQL", () => {
   it("不删除既有企业档案 trigram 索引", async () => {
-    const sql = await fs.readFile(migrationPath, "utf8");
-    const dropIndexes = sql
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => /^DROP\s+INDEX\b/i.test(line));
+    for (const migrationPath of [baseMigrationPath, invariantsMigrationPath]) {
+      const sql = await readMigration(migrationPath);
+      const dropIndexes = sql
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^DROP\s+INDEX\b/i.test(line));
 
-    expect(dropIndexes).toEqual([]);
+      expect(dropIndexes).toEqual([]);
+    }
+  });
+
+  it("不原地改写已发布的建表迁移", async () => {
+    const sql = await readMigration(baseMigrationPath);
+
+    expect(sql).toContain('CHECK ("warningDays" BETWEEN 0 AND 3650)');
+    expect(sql).toContain('CHECK ("graceDays" BETWEEN 0 AND 3650)');
+    expect(sql).not.toContain(
+      '"SalesLeadOwnershipEvent_append_only_truncate"',
+    );
+    expect(sql).not.toContain(
+      '"ClientActivity_salesLead_client_consistency"',
+    );
   });
 
   it("保证每个客户最多一条未关闭销售机会", async () => {
-    const sql = await fs.readFile(migrationPath, "utf8");
+    const sql = await readMigration(baseMigrationPath);
     const compact = sql.replace(/\s+/g, " ");
 
     expect(compact).toContain(
@@ -29,7 +52,7 @@ describe("CRM 迁移 SQL", () => {
   });
 
   it("包含销售机会状态与公海归属一致性约束", async () => {
-    const sql = await fs.readFile(migrationPath, "utf8");
+    const sql = await readMigration(baseMigrationPath);
 
     for (const constraint of [
       "SalesLead_closed_status_consistency",
@@ -46,56 +69,81 @@ describe("CRM 迁移 SQL", () => {
     );
   });
 
-  it("客户活动同时关联销售机会与客户", async () => {
-    const sql = await fs.readFile(migrationPath, "utf8");
+  it("增量补齐客户活动双关联、回填和一致性触发器", async () => {
+    const sql = await readMigration(invariantsMigrationPath);
 
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS "clientId" TEXT');
     expect(sql).toMatch(
-      /CREATE TABLE "ClientActivity" \([\s\S]*"salesLeadId" TEXT NOT NULL,[\s\S]*"clientId" TEXT NOT NULL/,
+      /UPDATE "ClientActivity" AS activity[\s\S]*SET "clientId" = lead\."clientId"[\s\S]*FROM "SalesLead" AS lead/,
+    );
+    expect(sql).toContain('ALTER COLUMN "clientId" SET NOT NULL');
+    expect(sql).toContain(
+      'CREATE INDEX IF NOT EXISTS "ClientActivity_clientId_occurredAt_idx"',
+    );
+    expect(sql).toContain('"ClientActivity_clientId_fkey"');
+    expect(sql).toContain("ON DELETE RESTRICT ON UPDATE CASCADE");
+    expect(sql).toContain(
+      'CREATE TRIGGER "ClientActivity_salesLead_client_consistency"',
     );
     expect(sql).toContain(
-      'CREATE INDEX "ClientActivity_clientId_occurredAt_idx" ON "ClientActivity"("clientId", "occurredAt")',
+      'CREATE TRIGGER "SalesLead_client_activity_consistency"',
     );
-    expect(sql).toContain(
-      'ALTER TABLE "ClientActivity" ADD CONSTRAINT "ClientActivity_clientId_fkey" FOREIGN KEY ("clientId") REFERENCES "Client"("id") ON DELETE RESTRICT',
-    );
+    expect(sql).toMatch(/FROM "SalesLead"[\s\S]*FOR SHARE/);
   });
 
-  it("约束规则单例、版本与天数范围并种入默认规则", async () => {
-    const sql = await fs.readFile(migrationPath, "utf8");
+  it("增量收紧规则范围", async () => {
+    const sql = await readMigration(invariantsMigrationPath);
 
     for (const constraint of [
-      "LeadPoolRule_singleton",
-      "LeadPoolRule_version_positive",
       "LeadPoolRule_warning_days_range",
       "LeadPoolRule_grace_days_range",
-      "LeadPoolRule_first_follow_up_hours_range",
       "LeadPoolRule_max_active_leads_range",
-      "LeadPoolRule_timezone_nonempty",
     ]) {
-      expect(sql).toContain(`"${constraint}"`);
+      expect(sql).toContain(`DROP CONSTRAINT IF EXISTS "${constraint}"`);
+      expect(sql).toContain(`ADD CONSTRAINT "${constraint}"`);
     }
-    expect(sql).toContain("CHECK (\"id\" = 'default')");
-    expect(sql).toContain(
-      'CHECK ("warningDays" BETWEEN 1 AND 365)',
-    );
+    expect(sql).toContain('CHECK ("warningDays" BETWEEN 1 AND 365)');
     expect(sql).toContain('CHECK ("graceDays" BETWEEN 1 AND 90)');
     expect(sql).toContain(
       'CHECK ("maxActiveLeads" IS NULL OR "maxActiveLeads" BETWEEN 1 AND 1000)',
     );
-    expect(sql).toMatch(
-      /INSERT INTO "LeadPoolRule"[\s\S]*VALUES \([\s\S]*'default',[\s\S]*7,[\s\S]*3,[\s\S]*24,[\s\S]*'Asia\/Shanghai'/,
-    );
   });
 
-  it("归属事件只追加且迁移限制锁等待", async () => {
-    const sql = await fs.readFile(migrationPath, "utf8");
+  it("归属事件只追加且同时阻止 UPDATE、DELETE 与 TRUNCATE", async () => {
+    const sql = await readMigration(invariantsMigrationPath);
 
     expect(sql).toContain("SET lock_timeout = '5s'");
     expect(sql).toContain("RESET lock_timeout");
     expect(sql).toContain(
       'CREATE TRIGGER "SalesLeadOwnershipEvent_append_only"',
     );
-    expect(sql).toMatch(/BEFORE UPDATE OR DELETE ON "SalesLeadOwnershipEvent"/);
-    expect(sql).toContain("lawlink_prevent_crm_ownership_event_mutation");
+    expect(sql).toMatch(
+      /BEFORE UPDATE OR DELETE ON "SalesLeadOwnershipEvent"[\s\S]*FOR EACH ROW/,
+    );
+    expect(sql).toContain(
+      'CREATE TRIGGER "SalesLeadOwnershipEvent_append_only_truncate"',
+    );
+    expect(sql).toMatch(
+      /BEFORE TRUNCATE ON "SalesLeadOwnershipEvent"[\s\S]*FOR EACH STATEMENT/,
+    );
+    expect(sql).toContain(
+      "lawlink_prevent_crm_ownership_event_mutation",
+    );
+  });
+
+  it("归属事件用户外键改为 Restrict，避免删除用户触发历史改写", async () => {
+    const sql = await readMigration(invariantsMigrationPath);
+
+    for (const constraint of [
+      "SalesLeadOwnershipEvent_fromOwnerId_fkey",
+      "SalesLeadOwnershipEvent_toOwnerId_fkey",
+      "SalesLeadOwnershipEvent_actorId_fkey",
+    ]) {
+      const start = sql.indexOf(`ADD CONSTRAINT "${constraint}"`);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(sql.slice(start, start + 220)).toContain(
+        "ON DELETE RESTRICT ON UPDATE CASCADE",
+      );
+    }
   });
 });

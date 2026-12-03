@@ -164,9 +164,9 @@ const RELATION_DELETE_POLICIES = [
   ["ClientFollowUp", "assignee", ["assigneeId"], "Restrict"],
   ["ClientFollowUp", "createdBy", ["createdById"], "Restrict"],
   ["SalesLeadOwnershipEvent", "salesLead", ["salesLeadId"], "Restrict"],
-  ["SalesLeadOwnershipEvent", "fromOwner", ["fromOwnerId"], "SetNull"],
-  ["SalesLeadOwnershipEvent", "toOwner", ["toOwnerId"], "SetNull"],
-  ["SalesLeadOwnershipEvent", "actor", ["actorId"], "SetNull"],
+  ["SalesLeadOwnershipEvent", "fromOwner", ["fromOwnerId"], "Restrict"],
+  ["SalesLeadOwnershipEvent", "toOwner", ["toOwnerId"], "Restrict"],
+  ["SalesLeadOwnershipEvent", "actor", ["actorId"], "Restrict"],
   ["LeadPoolRule", "updatedBy", ["updatedById"], "SetNull"],
   ["CrmOperationReceipt", "actor", ["actorId"], "Cascade"],
 ] as const;

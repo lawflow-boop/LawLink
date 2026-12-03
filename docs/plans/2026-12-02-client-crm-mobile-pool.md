@@ -298,11 +298,11 @@ model SalesLeadOwnershipEvent {
   salesLead       SalesLead                 @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
   action          SalesLeadOwnershipAction
   fromOwnerId     String?
-  fromOwner       User?                     @relation("SalesLeadOwnershipFrom", fields: [fromOwnerId], references: [id], onDelete: SetNull)
+  fromOwner       User?                     @relation("SalesLeadOwnershipFrom", fields: [fromOwnerId], references: [id], onDelete: Restrict)
   toOwnerId       String?
-  toOwner         User?                     @relation("SalesLeadOwnershipTo", fields: [toOwnerId], references: [id], onDelete: SetNull)
+  toOwner         User?                     @relation("SalesLeadOwnershipTo", fields: [toOwnerId], references: [id], onDelete: Restrict)
   actorId         String?
-  actor           User?                     @relation("SalesLeadOwnershipActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actor           User?                     @relation("SalesLeadOwnershipActor", fields: [actorId], references: [id], onDelete: Restrict)
   ruleVersion     Int?
   reason          String?
   protectedUntil  DateTime?
@@ -400,7 +400,7 @@ git commit -m "feat: define CRM and lead pool schema"
 **Files:**
 
 - Create: `prisma/migrations/20261203140000_client_crm_mobile_pool/migration.sql`
-- Modify: `prisma/migrations/20261203140000_client_crm_mobile_pool/migration.sql`
+- Create: `prisma/migrations/20261203150000_client_crm_invariants/migration.sql`
 
 **Step 1: Create migration from the schema**
 
@@ -440,10 +440,12 @@ git commit -m "feat: migrate CRM lead pool tables"
 
 **Task 2 verification（2026-12-03）**
 
-- 实际迁移目录为 `20261203140000_client_crm_mobile_pool`，由已应用 7 个旧迁移的
+- 建表迁移 `20261203140000_client_crm_mobile_pool` 由已应用 7 个旧迁移的
   PostgreSQL 18.1 测试库通过 `prisma migrate diff` 生成，再人工移除 Prisma
-  schema 无法表达的既有企业 trigram 索引删除语句。
-- 同一迁移补充：
+  schema 无法表达的既有企业 trigram 索引删除语句。该迁移一经提交不得原地改写。
+- 后续审查发现双关联一致性、规则收窄、归属历史防清空等约束，全部放入增量迁移
+  `20261203150000_client_crm_invariants`，保证已应用建表迁移的数据库也能升级。
+- 建表迁移包含：
   - `SalesLead_one_open_per_client` 部分唯一索引；
   - `closedAt` 与 `poolStatus=CLOSED` 等价约束；
   - `POOL` 无负责人且有公海进入时间，`OWNED/WARNING` 必须有负责人且不保留
@@ -451,20 +453,27 @@ git commit -m "feat: migrate CRM lead pool tables"
   - `revision >= 0`；
   - `LeadPoolRule` 仅允许 `id='default'`、版本/天数/首跟小时/容量/时区范围；
   - 幂等种入默认规则：7 天预警、3 天宽限、24 小时首跟、Asia/Shanghai。
-- `warningDays/graceDays/maxActiveLeads` 的数据库范围与产品输入契约一致，分别为
-  `1..365`、`1..90`、`1..1000`。
-- `ClientActivity` 同时保存 `salesLeadId` 与 `clientId`，两者外键均为 Restrict；
-  客户级活动可按 `(clientId, occurredAt)` 查询。
-- `SalesLeadOwnershipEvent` 增加数据库 trigger，禁止 UPDATE/DELETE，落实“只追加”
-  约束；销售机会、跟进和活动历史均不能随线索硬删除。
+- 增量迁移完成：
+  - `ClientActivity.clientId` 从所属 `SalesLead.clientId` 回填后设为非空，增加
+    Restrict 外键和 `(clientId, occurredAt)` 索引；
+  - 数据库 trigger 在并发写入时校验活动与销售机会的客户一致，并在活动已存在时
+    禁止更改 `SalesLead.clientId`；
+  - `warningDays/graceDays/maxActiveLeads` 收紧为 `1..365`、`1..90`、`1..1000`；
+  - `SalesLeadOwnershipEvent` 的三个用户外键改为 Restrict，用户只能停用不能硬删除；
+  - 归属事件禁止 UPDATE、DELETE 和 TRUNCATE，落实完整“只追加”约束；
+  - 销售机会、跟进和活动历史均不能随线索硬删除。
 - CI schema drift 改为运行 `scripts/check_prisma_schema_drift.py`：只允许 Prisma
   schema 无法表达的三条企业 `pg_trgm` GIN 索引差异，其他 drift 仍失败。
-- 已分别验证：
-  1. 有旧迁移的测试库增量应用成功；
-  2. 全新空库一次应用全部 8 个迁移成功；
-  3. `crm-schema.postgres.test.ts` 6 项真实数据库约束测试通过；
-  4. 部分唯一索引允许关闭旧机会后创建新机会，并拒绝第二条未关闭机会；
-  5. 状态矛盾、规则越界、历史级联删除均被 PostgreSQL 拒绝。
+- 本机 PostgreSQL 18.1 已执行验收：
+  1. 全新空库顺序应用全部 9 个迁移成功；
+  2. 用不包含增量迁移的 8 个旧迁移建库，预置一条没有 `clientId` 的
+     `ClientActivity`，再应用增量迁移成功，回填值与所属 `SalesLead.clientId` 一致；
+  3. `crm-schema.postgres.test.ts` 10 项约束测试在全新库和升级库均通过；
+  4. CRM schema/migration 单测 19 项通过；
+  5. Prisma generate/validate、schema drift 和 ESLint 通过；三条企业 trigram 索引
+     在全新库中仍存在；
+  6. 全量 Vitest 共 1432 项通过、64 项跳过；唯一失败为既有企业导入测试在 Windows
+     临时 symlink 目录清理时偶发 `ENOTEMPTY`，单独复跑该文件 70 项通过、4 项跳过。
 - 本机临时测试库为 PostgreSQL 18.1；CI PostgreSQL 16 仍需流水线实际执行。
 
 ## Task 3: Add CRM permissions and the client-advisor role

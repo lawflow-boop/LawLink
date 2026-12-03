@@ -891,11 +891,11 @@ model SalesLeadOwnershipEvent {
   salesLead      SalesLead                @relation(fields: [salesLeadId], references: [id], onDelete: Restrict)
   action         SalesLeadOwnershipAction
   fromOwnerId    String?
-  fromOwner      User?                    @relation("SalesLeadOwnershipFrom", fields: [fromOwnerId], references: [id], onDelete: SetNull)
+  fromOwner      User?                    @relation("SalesLeadOwnershipFrom", fields: [fromOwnerId], references: [id], onDelete: Restrict)
   toOwnerId      String?
-  toOwner        User?                    @relation("SalesLeadOwnershipTo", fields: [toOwnerId], references: [id], onDelete: SetNull)
+  toOwner        User?                    @relation("SalesLeadOwnershipTo", fields: [toOwnerId], references: [id], onDelete: Restrict)
   actorId        String?
-  actor          User?                    @relation("SalesLeadOwnershipActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actor          User?                    @relation("SalesLeadOwnershipActor", fields: [actorId], references: [id], onDelete: Restrict)
   ruleVersion    Int?
   reason         String?
   protectedUntil DateTime?
