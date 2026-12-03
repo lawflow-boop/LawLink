@@ -36,3 +36,39 @@ export const salesLeadListQuerySchema = z.object({
 
 export type CreateSalesLeadInput = z.infer<typeof createSalesLeadSchema>;
 export type SalesLeadListQuery = z.infer<typeof salesLeadListQuerySchema>;
+
+export const recordActivitySchema = z
+  .object({
+    salesLeadId: z.string().cuid(),
+    channel: z.enum(["PHONE", "WECHAT", "EMAIL", "MEETING", "OTHER"]),
+    direction: z
+      .enum(["OUTBOUND", "INBOUND", "INTERNAL"])
+      .default("OUTBOUND"),
+    outcome: z.enum([
+      "NO_ANSWER",
+      "CONNECTED",
+      "VISIT_BOOKED",
+      "DEFERRED",
+      "NO_INTENT",
+      "OTHER",
+    ]),
+    summary: z.string().trim().max(3000),
+    intentLevel: z.enum(["A", "B", "C"]).optional().nullable(),
+    occurredAt: z.coerce.date().default(() => new Date()),
+    visitAt: z.coerce.date().optional().nullable(),
+    nextAction: z.string().trim().max(500).optional().or(z.literal("")),
+    nextFollowUpAt: z.coerce.date().optional().nullable(),
+    followUpId: z.string().cuid().optional().nullable(),
+    operationId: z.string().uuid(),
+  })
+  .superRefine((value, context) => {
+    if (value.outcome === "CONNECTED" && !value.summary) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["summary"],
+        message: "接通电话必须填写沟通摘要",
+      });
+    }
+  });
+
+export type RecordActivityInput = z.infer<typeof recordActivitySchema>;

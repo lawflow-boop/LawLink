@@ -12,6 +12,7 @@ const targetLabels: Record<string, string> = {
   Team: "律师团队", User: "用户", BuiltinRole: "内置角色", RoleDefinition: "自定义角色",
   Engagement: "委托", EvidenceItem: "证据项", EnterpriseImportBatch: "企业导入批次",
   EnterprisePhone: "企业电话", EnterpriseEmail: "企业邮箱", EnterpriseArchive: "企业档案",
+  SalesLead: "销售机会",
   // 第七轮体检：补齐缺失对象标签（缺失时审计页显示「其他对象」）
   ArchiveBorrowRequest: "案卷借阅申请", CommissionSettlement: "分成结算", DeadlineRule: "期限规则",
   FeeEntryList: "收付记录列表", FinanceCorrection: "财务更正", Holiday: "放假安排",
@@ -27,7 +28,7 @@ const words: Record<string, string> = {
   BILLING: "结算单", BIND: "关联", CALENDAR: "日历订阅", CANCELLED: "已取消", CASE: "案件",
   CHECK: "检查", CLASSIFY: "分类", CLEAR: "清除", CLIENT: "客户", CLOSE: "结案", COMMISSION: "分成",
   COMPLETE: "完成", CONCLUSION: "结论", CONFLICT: "冲突", CONTACT: "联系人", CONVERT: "转正式案件",
-  CREATE: "创建", CRON: "定时任务", CUSTOM: "自定义", DATABASE: "数据库", DEADLINE: "期限",
+  CREATE: "创建", CRON: "定时任务", CRM: "客户经营", CUSTOM: "自定义", DATABASE: "数据库", DEADLINE: "期限",
   DECLINE: "不接案", DECLINED: "不接案", DELETE: "删除", DETAIL: "详情", DOCUMENT: "材料",
   DOWNLOAD: "下载", DUE: "到期", ENTRY: "条目", ENTERPRISE: "企业", EXPIRED: "已过期", EXPORT: "导出",
   EXPRESS: "快递", EXTERNAL: "外部", EXTRACT: "提取", FAILED: "失败", FEE: "收付", FIELD: "字段",
@@ -48,7 +49,8 @@ const words: Record<string, string> = {
   UPLOAD: "上传", USER: "用户", VALUES: "内容", VECTOR: "语义索引", VIEW: "查看", WEBHOOK: "群机器人",
   WEEKLY: "周报", WORKFLOW: "工作流", YUANDIAN: "元典", ADD: "添加", CLEANUP: "历史清理",
   ENGAGEMENT: "委托", EVIDENCE: "证据", TERMINATE: "终止", ACTIVATE: "启用", SERVICE: "服务",
-  ENFORCE: "强制", SKIP: "跳过", ESCALATION: "升级",
+  ENFORCE: "强制", SKIP: "跳过", ESCALATION: "升级", ASSIGN: "分配", SALES: "销售",
+  LEAD: "销售机会", ACTIVITY: "沟通记录",
   // 第七轮体检：auditActionLabel 要求 action 的每个词都已登记，缺一个整条即降级为
   // 「其他操作（详见技术详情）」。全仓 199 个 action 中 48 个命中该降级，其中含
   // 证件号/电话明文查看、财务更正、二次验证变更等敏感操作。以下为一次补齐的清单。
