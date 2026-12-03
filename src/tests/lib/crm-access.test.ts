@@ -135,7 +135,6 @@ describe("SalesLead 写入判定", () => {
         },
         {
           ownerId: "u2",
-          createdById: "u3",
         },
       ),
     ).toBe(false);
@@ -151,7 +150,6 @@ describe("SalesLead 写入判定", () => {
         },
         {
           ownerId: "u2",
-          createdById: "u3",
         },
       ),
     ).toBe(false);
@@ -167,7 +165,6 @@ describe("SalesLead 写入判定", () => {
         },
         {
           ownerId: "u2",
-          createdById: "u3",
         },
       ),
     ).toBe(true);
@@ -182,7 +179,6 @@ describe("SalesLead 写入判定", () => {
         },
         {
           ownerId: "u1",
-          createdById: "u1",
         },
       ),
     ).toBe(false);
