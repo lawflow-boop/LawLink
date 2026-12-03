@@ -187,6 +187,24 @@ describe("销售跟进任务服务端行为", () => {
   });
 
   it("创建任务后同步最早待办并通知其他接收人", async () => {
+    mocks.requireCrmSession.mockResolvedValue({
+      session: {
+        user: {
+          id: USER_ID,
+          role: "CUSTOM",
+          rolePermissions: [
+            { permissionKey: "crm.read", scope: "ALL" },
+            { permissionKey: "crm.write", scope: "ALL" },
+          ],
+          managerAuthorized: false,
+        },
+      },
+      scope: "ALL" as const,
+    });
+    mocks.tx.salesLead.findFirst.mockResolvedValue(
+      lead({ ownerId: OTHER_USER_ID }),
+    );
+
     await expect(
       createSalesFollowUp(
         createInput({
@@ -232,6 +250,14 @@ describe("销售跟进任务服务端行为", () => {
         targetId: LEAD_ID,
       }),
     });
+  });
+
+  it("不能将跟进任务指派给无权处理该销售机会的账号", async () => {
+    await expect(
+      createSalesFollowUp(createInput({ assigneeId: OTHER_USER_ID })),
+    ).rejects.toThrow("跟进接收人无权查看该销售机会");
+    expect(mocks.tx.clientFollowUp.create).not.toHaveBeenCalled();
+    expect(mocks.tx.notification.create).not.toHaveBeenCalled();
   });
 
   it("自己承担任务时不重复通知自己", async () => {

@@ -68,6 +68,19 @@ export async function createSalesFollowUp(input: CreateFollowUpInput) {
       const targetRole = await resolveRoleUser(assigneeId, target.role, tx);
       if (!targetRole.enabled) throw new ActionError("销售账号已停用");
       assertAssignableOwner({ active: target.active, ...targetRole });
+      if (
+        !canWriteSalesLead(
+          {
+            id: assigneeId,
+            role: targetRole.role,
+            rolePermissions: targetRole.rolePermissions,
+            managerAuthorized: targetRole.managerAuthorized,
+          },
+          lead,
+        )
+      ) {
+        throw new ActionError("跟进接收人无权查看该销售机会");
+      }
     }
 
     const created = await tx.clientFollowUp.create({
