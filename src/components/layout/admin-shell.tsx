@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Clock3,
   FileUp,
+  FileSpreadsheet,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -26,11 +27,12 @@ import {
 import { BrandMark } from "@/components/layout/sidebar";
 import { cn } from "@/lib/utils";
 
-type AdminNavItem = {
+export type AdminNavItem = {
   href: string;
   label: string;
   icon: typeof LayoutDashboard;
   adminOnly?: boolean;
+  enterpriseImportOnly?: boolean;
 };
 
 export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = [
@@ -63,7 +65,13 @@ export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = 
     items: [
       { href: "/admin/ai", label: "AI 与元典", icon: Bot, adminOnly: true },
       { href: "/admin/express", label: "快递接入", icon: Package, adminOnly: true },
-      { href: "/admin/import", label: "批量导入", icon: FileUp }
+      { href: "/admin/import", label: "批量导入", icon: FileUp },
+      {
+        href: "/admin/enterprise-import",
+        label: "企业档案导入",
+        icon: FileSpreadsheet,
+        enterpriseImportOnly: true
+      }
     ]
   },
   {
@@ -76,20 +84,35 @@ function isActive(pathname: string, href: string) {
   return href === "/admin" ? pathname === href : pathname.startsWith(`${href}/`) || pathname === href;
 }
 
+export function canSeeAdminNavItem(
+  item: AdminNavItem,
+  access: { isSystemAdmin: boolean; canImportEnterprise: boolean },
+) {
+  if (item.enterpriseImportOnly) return access.canImportEnterprise;
+  return access.isSystemAdmin || !item.adminOnly;
+}
+
 export function AdminShell({
   children,
   firmName,
   user,
-  isSystemAdmin
+  isSystemAdmin,
+  canImportEnterprise
 }: {
   children: React.ReactNode;
   firmName: string;
   user: { name: string; roleName: string; avatar?: string | null };
   isSystemAdmin: boolean;
+  canImportEnterprise: boolean;
 }) {
   const pathname = usePathname();
   const visibleNavigation = adminNavigation
-    .map((group) => ({ ...group, items: group.items.filter((item) => isSystemAdmin || !item.adminOnly) }))
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) =>
+        canSeeAdminNavItem(item, { isSystemAdmin, canImportEnterprise }),
+      ),
+    }))
     .filter((group) => group.items.length > 0);
   const initial = user.name.charAt(0) || "?";
 
@@ -156,7 +179,7 @@ export function AdminShell({
           {visibleNavigation.flatMap((group) => group.items).map((item) => {
             const active = isActive(pathname, item.href);
             return (
-              <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={cn("nav-item h-8 shrink-0 no-underline", active && "active")}>
+              <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={cn("nav-item min-h-[44px] shrink-0 no-underline", active && "active")}>
                 <item.icon className="ic" />
                 {item.label}
               </Link>

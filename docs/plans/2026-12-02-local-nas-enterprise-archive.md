@@ -1928,6 +1928,28 @@ git add "src/app/(admin)/admin/enterprise-import" src/components/layout/admin-sh
 git commit -m "feat: add enterprise import administration UI"
 ```
 
+### Task 13 实施记录（2026-12-03）
+
+- GitHub 快速检索未找到可直接复用、且符合本项目权限/安全边界的 XLSX import
+  wizard；最终复用现有 `Input type=file`、Dialog、Checkbox、Moan semantic tokens
+  和 `/admin/import` 交互模式，未新增依赖。
+- `/admin/enterprise-import` 先校验登录和 `enterprise.import`，再读取最近 20 个
+  安全批次摘要。AdminShell 新增 `canImportEnterprise` prop，由 admin layout 使用
+  `enterpriseScopeFor(user, "enterprise.import")` 计算；移动和桌面导航共用该权限。
+- 客户端仅接受官方 `.xlsx`，检查 64 MB 上限、MIME 和 ZIP magic；服务端仍为最终
+  校验。预检、确认 Dialog、不可关闭的进度区、2 秒安全状态轮询、失败批次重试说明
+  和历史安全摘要均已完成。
+- 安全展示只使用 `SafeImportIssue` 的行号、列号/header 和固定 reason；不渲染
+  enterprise name、phone、USCC、email、raw cell、storagePath、fileSha256 或 raw issue。
+- 本地验证：Task13 定向测试 18 通过；全量 Vitest 1374 通过 / 54 跳过；ESLint、
+  `git diff --check` 通过；本轮改动文件 TypeScript 错误为 0。
+- `next build` 成功编译应用，随后仍被仓库既有 43 个测试类型错误（`ProcessEnv`
+  mock 与 ES2017 regex 配置）阻断。
+- GEO/ego-browser 使用临时公开 harness 验证 390×844 与 1440×1000 预设：
+  页面无横向滚动，移动/桌面历史表格切换正确，移动管理导航、文件输入、预检/确认
+  按钮及 Dialog 关闭/取消/确认按钮均为 44px；Dialog 标题自动聚焦。截图接口失败
+  且未产出文件，按 ego-browser 规则未重试。
+
 ## Task 14: Link enterprise archives to clients and sales leads
 
 **Files:**

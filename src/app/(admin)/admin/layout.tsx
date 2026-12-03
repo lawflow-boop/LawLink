@@ -4,6 +4,7 @@ import { AdminShell } from "@/components/layout/admin-shell";
 import { getSession } from "@/lib/auth/session";
 import { canEnterAdminWorkspace, isSystemAdmin } from "@/lib/auth/system-role";
 import { prisma } from "@/lib/prisma";
+import { enterpriseScopeFor } from "@/lib/roles/catalog";
 import { getFirmProfile } from "@/server/settings/firm-profile";
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
@@ -11,7 +12,12 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!session?.user) redirect("/login");
 
   const systemAdmin = isSystemAdmin(session.user);
-  if (!canEnterAdminWorkspace(session.user)) redirect("/settings/profile");
+  const canImportEnterprise = Boolean(
+    enterpriseScopeFor(session.user, "enterprise.import"),
+  );
+  if (!canEnterAdminWorkspace(session.user) && !canImportEnterprise) {
+    redirect("/settings/profile");
+  }
 
   const [profile, currentUser] = await Promise.all([
     getFirmProfile(),
@@ -27,6 +33,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         avatar: currentUser?.avatar ?? null
       }}
       isSystemAdmin={systemAdmin}
+      canImportEnterprise={canImportEnterprise}
     >
       {children}
     </AdminShell>
