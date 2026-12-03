@@ -1,3 +1,12 @@
+import withSerwistInit from "@serwist/next";
+
+const withSerwist = withSerwistInit({
+  cacheOnNavigation: false,
+  disable: process.env.NODE_ENV !== "production",
+  swSrc: "src/app/sw.ts",
+  swDest: "public/sw.js"
+});
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // dev 与 build 分开输出，避免生产构建覆盖正在运行的开发缓存导致页面不渲染
@@ -32,4 +41,4 @@ const nextConfig = {
   }
 };
 
-export default nextConfig;
+export default withSerwist(nextConfig);
