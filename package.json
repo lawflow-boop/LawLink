@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "NEXT_DIST_DIR=.next-dev next dev",
-    "build": "NEXT_DIST_DIR=.next-build next build",
+    "build": "NEXT_DIST_DIR=.next-build next build --webpack",
     "start": "NEXT_DIST_DIR=.next-build next start",
     "lint": "eslint .",
     "typecheck": "NEXT_DIST_DIR=.next-dev next typegen && tsc --noEmit",
@@ -92,6 +92,7 @@
     "autoprefixer": "^10.4.20",
     "eslint": "^9.39.4",
     "eslint-config-next": "^16.2.7",
+    "fake-indexeddb": "^6.2.8",
     "js-yaml": "^4.3.2",
     "jsdom": "^29.1.1",
     "postcss": "^8.5.28",

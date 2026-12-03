@@ -41,6 +41,7 @@ vi.mock("@/server/crm/operation-receipt", () => ({
 }));
 
 import { recordSalesLeadActivity } from "@/server/crm/activities";
+import { recordSalesLeadActivityTx } from "@/server/crm/activity-core";
 
 const LEAD_ID = "cmcrmlead0000000000000001";
 const FOLLOW_UP_ID = "cmcrmfollowup000000000001";
@@ -201,6 +202,26 @@ describe("SalesLead 有效跟进", () => {
       OPERATION_ID,
       { id: "activity-1", effective: true },
     );
+  });
+
+  it("在线动作和补交接口共用无会话事务核心", async () => {
+    await expect(
+      recordSalesLeadActivityTx(
+        mocks.tx as never,
+        {
+          id: USER_ID,
+          role: "CLIENT_ADVISOR",
+          rolePermissions: [],
+          managerAuthorized: false,
+        },
+        input(),
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      id: "activity-1",
+      effective: true,
+    });
+    expect(mocks.requireCrmSession).not.toHaveBeenCalled();
   });
 
   it("未接通不覆盖上次有效跟进", async () => {
