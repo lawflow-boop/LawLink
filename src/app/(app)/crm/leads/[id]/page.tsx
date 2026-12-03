@@ -21,6 +21,7 @@ import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
 import { CallOutcomeSheet } from "../../_components/call-outcome-sheet";
 import { FollowUpComposer } from "../../_components/follow-up-composer";
+import { HandoffLeadButton } from "../../_components/handoff-lead-button";
 
 export default async function CrmLeadDetailPage({
   params,
@@ -50,6 +51,7 @@ export default async function CrmLeadDetailPage({
       },
       owner: { select: { id: true, name: true } },
       source: true,
+      intake: { select: { id: true } },
       activities: {
         orderBy: { occurredAt: "desc" },
         take: 30,
@@ -152,6 +154,16 @@ export default async function CrmLeadDetailPage({
               clientName={lead.client.name}
             />
           </div>
+        ) : null}
+        {canWrite &&
+        !lead.closedAt &&
+        !lead.intake &&
+        !["LOST", "CONVERTED"].includes(lead.stage) ? (
+          <HandoffLeadButton
+            salesLeadId={lead.id}
+            clientId={lead.clientId}
+            alreadyHandedOff={lead.stage === "HANDED_TO_LAWYER"}
+          />
         ) : null}
       </section>
 

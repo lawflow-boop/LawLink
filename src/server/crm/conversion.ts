@@ -23,3 +23,13 @@ export function assertSalesLeadReadyForIntake(lead: {
     throw new ActionError("销售机会尚未移交律师");
   }
 }
+
+export function assertCanHandOffSalesLead(lead: {
+  stage: string;
+  closedAt: Date | null;
+}) {
+  if (lead.closedAt) throw new ActionError("销售机会已关闭");
+  if (lead.stage === "LOST" || lead.stage === "CONVERTED") {
+    throw new ActionError("当前阶段不能移交律师");
+  }
+}

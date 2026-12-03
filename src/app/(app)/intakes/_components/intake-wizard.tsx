@@ -146,6 +146,7 @@ export function IntakeWizard({
   colleagues,
   onSubmitted,
   initialClientId,
+  initialSalesLeadId,
   editing
 }: {
   open: boolean;
@@ -156,6 +157,8 @@ export function IntakeWizard({
   onSubmitted?: (intakeId: string) => void;
   /** 从客户档案「为此客户新建收案」进入时预关联的客户 */
   initialClientId?: string;
+  /** 从已移交销售机会进入时预关联来源机会 */
+  initialSalesLeadId?: string;
   editing?: {id:string;revision:number;values:Partial<IntakeCreateInput>};
 }) {
   const router = useRouter();
@@ -178,7 +181,7 @@ export function IntakeWizard({
 
   const methods = useForm<IntakeCreateInput>({
     resolver: zodResolver(intakeCreateSchema),
-    defaultValues: { ...freshDefaults(), ownerUserId: session?.user?.id ?? "", ...editing?.values }
+    defaultValues: { ...freshDefaults(), ownerUserId: session?.user?.id ?? "", salesLeadId: initialSalesLeadId, ...editing?.values }
   });
   const { register, control, handleSubmit, getValues, setValue, reset, trigger, formState: { errors } } = methods;
   const { fields: parties, append: appendParty, remove: removeParty } = useFieldArray({ control, name: "parties" });
@@ -204,7 +207,11 @@ export function IntakeWizard({
   // 打开（非编辑）即重置：向导常驻挂载，defaultValues 只在首次渲染求值，跨天打开须取「现在」
   useEffect(() => {
     if (!open || editing) return;
-    reset({ ...freshDefaults(), ownerUserId: session?.user?.id ?? "" });
+    reset({
+      ...freshDefaults(),
+      ownerUserId: session?.user?.id ?? "",
+      salesLeadId: initialSalesLeadId
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ActionError } from "@/lib/action-error";
 import {
   assertCanCreateIntakeFromSalesLead,
+  assertCanHandOffSalesLead,
   assertSalesLeadReadyForIntake,
 } from "@/server/crm/conversion";
 
@@ -50,5 +51,17 @@ describe("销售机会转收案", () => {
         managerAuthorized: true,
       }),
     ).not.toThrow();
+  });
+
+  it("已联系客户可移交律师，已关闭或已转案机会不可重复移交", () => {
+    expect(() =>
+      assertCanHandOffSalesLead({ stage: "CONTACTED", closedAt: null }),
+    ).not.toThrow();
+    expect(() =>
+      assertCanHandOffSalesLead({
+        stage: "CONVERTED",
+        closedAt: new Date(),
+      }),
+    ).toThrow("销售机会已关闭");
   });
 });

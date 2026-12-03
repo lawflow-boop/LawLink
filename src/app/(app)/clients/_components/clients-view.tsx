@@ -3,7 +3,7 @@
 import { useState, useTransition, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Building2, Search, X } from "lucide-react";
+import { BarChart3, Building2, Search, X } from "lucide-react";
 import type { Client, ClientType, Contact } from "@prisma/client";
 import { PageHeader, Pager, Segmented } from "@/components/patterns/moan";
 import { Button } from "@/components/ui/button";
@@ -31,6 +31,7 @@ type Props = {
     pageSize: number;
   };
   canViewEnterprise: boolean;
+  canViewCrmAnalytics: boolean;
   initialFilters: {
     search: string;
     type: ClientType | "ALL";
@@ -40,6 +41,7 @@ type Props = {
 export function ClientsView({
   initialData,
   canViewEnterprise,
+  canViewCrmAnalytics,
   initialFilters,
 }: Props) {
   const router = useRouter();
@@ -103,13 +105,25 @@ export function ClientsView({
         title="客户"
         sub={<>共 <span className="font-mono">{initialData.total}</span> 位客户</>}
         actions={
-          canViewEnterprise ? (
-            <Button asChild variant="outline" className="min-h-11">
-              <Link href="/enterprise">
-                <Building2 aria-hidden />
-                企业档案
-              </Link>
-            </Button>
+          canViewEnterprise || canViewCrmAnalytics ? (
+            <>
+              {canViewCrmAnalytics ? (
+                <Button asChild variant="outline" className="min-h-11">
+                  <Link href="/crm/analytics">
+                    <BarChart3 aria-hidden />
+                    客户经营分析
+                  </Link>
+                </Button>
+              ) : null}
+              {canViewEnterprise ? (
+                <Button asChild variant="outline" className="min-h-11">
+                  <Link href="/enterprise">
+                    <Building2 aria-hidden />
+                    企业档案
+                  </Link>
+                </Button>
+              ) : null}
+            </>
           ) : null
         }
       />

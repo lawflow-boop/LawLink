@@ -50,7 +50,7 @@ const words: Record<string, string> = {
   WEEKLY: "周报", WORKFLOW: "工作流", YUANDIAN: "元典", ADD: "添加", CLEANUP: "历史清理",
   ENGAGEMENT: "委托", EVIDENCE: "证据", TERMINATE: "终止", ACTIVATE: "启用", SERVICE: "服务",
   ENFORCE: "强制", SKIP: "跳过", ESCALATION: "升级", ASSIGN: "分配", SALES: "销售",
-  LEAD: "销售机会", ACTIVITY: "沟通记录", FOLLOW: "跟进", UP: "待办", POOL: "公海",
+  LEAD: "销售机会", HANDOFF: "移交", ACTIVITY: "沟通记录", FOLLOW: "跟进", UP: "待办", POOL: "公海",
   RECLAIM: "回收", CLAIM: "领取", PROTECT: "保护", UNPROTECT: "解除保护",
   TRANSFER: "转交", MANUAL: "主动", BULK: "批量",
   // 第七轮体检：auditActionLabel 要求 action 的每个词都已登记，缺一个整条即降级为

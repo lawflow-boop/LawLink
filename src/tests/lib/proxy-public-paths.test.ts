@@ -14,6 +14,9 @@ describe("认证 proxy 公开路径", () => {
     "/api/health",
     "/api/ready",
     "/api/calendar/example-token",
+    "/manifest.webmanifest",
+    "/offline",
+    "/sw.js",
   ])("%s 不进入登录重定向 proxy", (url) => {
     expect(proxyMatches(url)).toBe(false);
   });

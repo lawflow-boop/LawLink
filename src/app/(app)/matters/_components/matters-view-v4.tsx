@@ -53,7 +53,8 @@ export function MattersViewV4({
   readableTeams = [],
   initialFilters,
   autoOpenIntake,
-  initialClientId
+  initialClientId,
+  initialSalesLeadId
 }: {
   tab: Tab;
   matterData?: { items: MatterRow[]; total: number; page: number; pageSize: number };
@@ -76,6 +77,7 @@ export function MattersViewV4({
   };
   autoOpenIntake?: boolean;
   initialClientId?: string;
+  initialSalesLeadId?: string;
 }) {
   const router = useRouter();
   const [, startTransition] = useTransition();
@@ -126,6 +128,7 @@ export function MattersViewV4({
       const url = new URL(window.location.href);
       url.searchParams.delete("new");
       url.searchParams.delete("clientId");
+      url.searchParams.delete("salesLeadId");
       window.history.replaceState(null, "", url.toString());
     }
   }
@@ -282,7 +285,14 @@ export function MattersViewV4({
         ) : null}
       </div>
 
-      <IntakeWizard open={wizardOpen} onOpenChange={closeWizard} clientOptions={clientOptions} colleagues={colleagues} initialClientId={autoOpenIntake ? initialClientId : undefined} />
+      <IntakeWizard
+        open={wizardOpen}
+        onOpenChange={closeWizard}
+        clientOptions={clientOptions}
+        colleagues={colleagues}
+        initialClientId={autoOpenIntake ? initialClientId : undefined}
+        initialSalesLeadId={autoOpenIntake ? initialSalesLeadId : undefined}
+      />
     </div>
   );
 }

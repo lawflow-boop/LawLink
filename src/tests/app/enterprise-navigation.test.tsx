@@ -70,6 +70,7 @@ describe("企业档案导航", () => {
         initialData={data}
         initialFilters={{ search: "", type: "ALL" }}
         canViewEnterprise
+        canViewCrmAnalytics={false}
       />,
     );
     expect(screen.getByRole("link", { name: "企业档案" })).toHaveAttribute(
@@ -82,10 +83,38 @@ describe("企业档案导航", () => {
         initialData={data}
         initialFilters={{ search: "", type: "ALL" }}
         canViewEnterprise={false}
+        canViewCrmAnalytics={false}
       />,
     );
     expect(
       screen.queryByRole("link", { name: "企业档案" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("客户页顶部只向全所 CRM 分析用户显示经营分析入口", () => {
+    const data = { items: [], total: 0, page: 1, pageSize: 20 };
+    const { rerender } = render(
+      <ClientsView
+        initialData={data}
+        initialFilters={{ search: "", type: "ALL" }}
+        canViewEnterprise={false}
+        canViewCrmAnalytics
+      />,
+    );
+    expect(
+      screen.getByRole("link", { name: "客户经营分析" }),
+    ).toHaveAttribute("href", "/crm/analytics");
+
+    rerender(
+      <ClientsView
+        initialData={data}
+        initialFilters={{ search: "", type: "ALL" }}
+        canViewEnterprise={false}
+        canViewCrmAnalytics={false}
+      />,
+    );
+    expect(
+      screen.queryByRole("link", { name: "客户经营分析" }),
     ).not.toBeInTheDocument();
   });
 });
