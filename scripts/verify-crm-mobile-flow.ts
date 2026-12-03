@@ -1,5 +1,5 @@
 import { evaluateLeadPool } from "../src/lib/crm/pool-policy";
-import { assertClaimableLead } from "../src/server/crm/claims";
+import { assertClaimableLead } from "../src/lib/crm/claims";
 
 const baseUrl =
   process.env.LAWLINK_APP_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:3000";

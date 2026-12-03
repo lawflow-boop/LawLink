@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
-import { assertClaimableLead } from "@/server/crm/claims";
+import { assertClaimableLead } from "@/lib/crm/claims";
 
 const mocks = vi.hoisted(() => {
   const tx = {

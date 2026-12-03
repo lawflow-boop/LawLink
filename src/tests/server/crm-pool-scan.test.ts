@@ -39,10 +39,8 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/lib/prisma", () => ({ prisma: mocks.prisma }));
 vi.mock("@/server/audit", () => ({ audit: mocks.audit }));
 
-import {
-  scanCrmLeadPool,
-  shouldNotifyPoolWarning,
-} from "@/server/crm/pool-scan";
+import { shouldNotifyPoolWarning } from "@/lib/crm/pool-scan-policy";
+import { scanCrmLeadPool } from "@/server/crm/pool-scan";
 
 const NOW = new Date("2026-12-20T09:00:00+08:00");
 const OWNER_ID = "cmcrmuser0000000000000001";

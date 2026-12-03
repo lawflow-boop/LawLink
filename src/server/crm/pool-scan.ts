@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { audit } from "@/server/audit";
 import { prisma } from "@/lib/prisma";
 import { evaluateLeadPool } from "@/lib/crm/pool-policy";
+import { shouldNotifyPoolWarning } from "@/lib/crm/pool-scan-policy";
 
 const BATCH_SIZE = 200;
 const leadSelect = {
@@ -27,19 +28,6 @@ const leadSelect = {
 } satisfies Prisma.SalesLeadSelect;
 
 type LeadRow = Prisma.SalesLeadGetPayload<{ select: typeof leadSelect }>;
-
-export function shouldNotifyPoolWarning(input: {
-  lastNotifiedAt: Date | null;
-  now: Date;
-}): boolean {
-  if (!input.lastNotifiedAt) return true;
-  return (
-    input.lastNotifiedAt.toLocaleDateString("sv-SE", {
-      timeZone: "Asia/Shanghai",
-    }) !==
-    input.now.toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })
-  );
-}
 
 async function handleWarning(
   lead: LeadRow,

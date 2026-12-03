@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { assertClaimableLead } from "@/lib/crm/claims";
 import { evaluateLeadPool } from "@/lib/crm/pool-policy";
-import { assertClaimableLead } from "@/server/crm/claims";
 import {
   assertCanCreateIntakeFromSalesLead,
   assertSalesLeadReadyForIntake,

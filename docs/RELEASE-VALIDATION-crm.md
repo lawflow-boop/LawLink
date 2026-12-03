@@ -10,6 +10,7 @@
 - `npx tsc --noEmit`：通过。执行前使用 `NEXT_DIST_DIR=.next-build npx next typegen` 生成路由类型。
 - `prisma validate`：Schema 通过。由于本机没有 `DATABASE_URL`，校验时使用了仅用于解析的占位 PostgreSQL URL。
 - `npx tsx scripts/verify-crm-mobile-flow.ts`：公海 7 天预警、10 天入池、领取状态和 PWA 公共入口全部通过。
+- 生产构建：`NEXT_DIST_DIR=.next-build npx next build --webpack` 通过，57/57 静态页生成完成，Serwist 生成 `/sw.js`。
 - GEO 浏览器：
   - `/manifest.webmanifest` 返回 `application/manifest+json`，包含 `start_url=/crm` 与 `display=standalone`。
   - `/offline` 无需登录即可打开，明确提示不缓存客户资料，并提供重试入口。
@@ -25,11 +26,10 @@
 
 ## 待 NAS 环境完成
 
-本机缺少运行期 `DATABASE_URL`，且当前开发服务占用 Next 配置，因此以下项目未在本机执行：
+本机缺少运行期 `DATABASE_URL`，因此以下项目未在本机执行：
 
 - `scripts/verify-crm-claim-concurrency.ts` 的真实 PostgreSQL 双领取验证。
 - 数据库备份、隔离库恢复、迁移和 `backfill:crm --dry-run/--apply/再次 apply` 演练。
-- LINUX/ARM64 生产构建及 `public/sw.js` 产物检查。
 - 已登录状态下的真实移动端领取、通话补交和跨账号隔离浏览器回放。
 
 本地浏览器中的两组管理员凭据均返回“邮箱或密码错误”。为避免触发 15 分钟锁定的余下次数，没有继续尝试。完成 NAS 环境验证前，不应切换线上正式流量。

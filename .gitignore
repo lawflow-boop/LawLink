@@ -1,6 +1,7 @@
 .next
 .next-dev
 .next-build
+.next-verify
 node_modules
 .npm-cache
 .env
@@ -54,3 +55,7 @@ outputs/
 
 # Local test and browser artifacts are not release content
 output/
+
+# Generated service worker
+/public/sw.js
+/public/sw.js.map
