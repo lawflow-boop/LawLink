@@ -1,6 +1,6 @@
 # LawLink CRM 发布验证记录
 
-日期：2026-12-03  
+日期：2026-12-03
 分支：`feature/client-crm-mobile-pool`
 
 ## 已通过
