@@ -14,6 +14,10 @@
 - GEO 浏览器：
   - `/manifest.webmanifest` 返回 `application/manifest+json`，包含 `start_url=/crm` 与 `display=standalone`。
   - `/offline` 无需登录即可打开，明确提示不缓存客户资料，并提供重试入口。
+- 本地隔离 PostgreSQL：
+  - 双事务同时领取同一公海客户时恰好一个成功。
+  - 并发脚本退出后合成 User、Client、SalesLead 与 OwnershipEvent 均清理为基线。
+  - 历史回填 `--dry-run` 计划 1 条；首次 `--apply` 创建 1 条；再次 `--apply` 创建 0 条，原 `Client.source` 保留。
 
 ## 自动化覆盖
 
@@ -27,10 +31,9 @@
 
 ## 待 NAS 环境完成
 
-本机缺少运行期 `DATABASE_URL`，因此以下项目未在本机执行：
+本地隔离 PostgreSQL 已覆盖自动化并发和回填；以下项目仍需在 NAS 实机执行：
 
-- `scripts/verify-crm-claim-concurrency.ts` 的真实 PostgreSQL 双领取验证。
-- 数据库备份、隔离库恢复、迁移和 `backfill:crm --dry-run/--apply/再次 apply` 演练。
+- 正式数据库备份、恢复到全新隔离库后执行全部 Prisma 迁移。
 - 已登录状态下的真实移动端领取、通话补交和跨账号隔离浏览器回放。
 
 本地浏览器中的两组管理员凭据均返回“邮箱或密码错误”。为避免触发 15 分钟锁定的余下次数，没有继续尝试。完成 NAS 环境验证前，不应切换线上正式流量。
