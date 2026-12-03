@@ -216,7 +216,11 @@ export async function updateUserRole(input: UserUpdateRoleInput) {
     const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, active: true, roleDefinitionId: true, managerAuthorized: true } });
     if ((data.expectedRole && current.role !== data.expectedRole) || (data.expectedRoleDefinitionId !== undefined && current.roleDefinitionId !== data.expectedRoleDefinitionId)) throw new ActionError("账号角色已变化，请刷新后再修改");
     const assignment = await validateRoleAssignment(db, data);
-    const clearManagerAuthorization = assignment.role === "CLIENT_ADVISOR" || assignment.role === "CUSTOM";
+    const clearManagerAuthorization =
+      assignment.role === "CLIENT_ADVISOR" ||
+      assignment.role === "CUSTOM" ||
+      ((current.role === "CLIENT_ADVISOR" || current.role === "CUSTOM") &&
+        current.managerAuthorized);
     await db.user.update({ where: { id: data.id }, data: {
       ...assignment,
       ...(clearManagerAuthorization ? { managerAuthorized: false } : {}),

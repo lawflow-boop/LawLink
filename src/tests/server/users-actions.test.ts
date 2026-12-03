@@ -149,13 +149,13 @@ describe("用户岗位与管理授权", () => {
     );
   });
 
-  it("切换其他内置岗位时不改变业务管理权字段", async () => {
+  it("客户顾问退出到普通岗位时清理历史遗留业务管理权", async () => {
     db.user.findUnique.mockResolvedValue({
       active: true,
       systemRole: "SUPER_ADMIN",
     });
     db.user.findUniqueOrThrow.mockResolvedValue({
-      role: "FINANCE",
+      role: "CLIENT_ADVISOR",
       active: true,
       roleDefinitionId: null,
       managerAuthorized: true,
@@ -164,7 +164,7 @@ describe("用户岗位与管理授权", () => {
     await updateUserRole({
       id: targetId,
       role: "LAWYER",
-      expectedRole: "FINANCE",
+      expectedRole: "CLIENT_ADVISOR",
       expectedRoleDefinitionId: null,
     });
 
@@ -172,6 +172,95 @@ describe("用户岗位与管理授权", () => {
       where: { id: targetId },
       data: {
         role: "LAWYER",
+        roleDefinitionId: null,
+        managerAuthorized: false,
+        sessionVersion: { increment: 1 },
+      },
+    });
+    expect(approvalAudit).toHaveBeenCalledWith(
+      db,
+      session.user.id,
+      "USER_ROLE_UPDATE",
+      targetId,
+      {
+        before: "CLIENT_ADVISOR",
+        beforeRoleDefinitionId: null,
+        after: "LAWYER",
+        afterRoleDefinitionId: null,
+        beforeManagerAuthorized: true,
+        afterManagerAuthorized: false,
+      },
+    );
+  });
+
+  it("自定义角色退出到普通岗位时清理历史遗留业务管理权", async () => {
+    const roleDefinitionId = "cmrolescustom00000000000002";
+    db.user.findUnique.mockResolvedValue({
+      active: true,
+      systemRole: "SUPER_ADMIN",
+    });
+    db.user.findUniqueOrThrow.mockResolvedValue({
+      role: "CUSTOM",
+      active: true,
+      roleDefinitionId,
+      managerAuthorized: true,
+    });
+
+    await updateUserRole({
+      id: targetId,
+      role: "FINANCE",
+      expectedRole: "CUSTOM",
+      expectedRoleDefinitionId: roleDefinitionId,
+    });
+
+    expect(db.user.update).toHaveBeenCalledWith({
+      where: { id: targetId },
+      data: {
+        role: "FINANCE",
+        roleDefinitionId: null,
+        managerAuthorized: false,
+        sessionVersion: { increment: 1 },
+      },
+    });
+    expect(approvalAudit).toHaveBeenCalledWith(
+      db,
+      session.user.id,
+      "USER_ROLE_UPDATE",
+      targetId,
+      {
+        before: "CUSTOM",
+        beforeRoleDefinitionId: roleDefinitionId,
+        after: "FINANCE",
+        afterRoleDefinitionId: null,
+        beforeManagerAuthorized: true,
+        afterManagerAuthorized: false,
+      },
+    );
+  });
+
+  it("普通内置岗位之间切换时不改变业务管理权字段", async () => {
+    db.user.findUnique.mockResolvedValue({
+      active: true,
+      systemRole: "SUPER_ADMIN",
+    });
+    db.user.findUniqueOrThrow.mockResolvedValue({
+      role: "LAWYER",
+      active: true,
+      roleDefinitionId: null,
+      managerAuthorized: true,
+    });
+
+    await updateUserRole({
+      id: targetId,
+      role: "ASSISTANT",
+      expectedRole: "LAWYER",
+      expectedRoleDefinitionId: null,
+    });
+
+    expect(db.user.update).toHaveBeenCalledWith({
+      where: { id: targetId },
+      data: {
+        role: "ASSISTANT",
         roleDefinitionId: null,
         sessionVersion: { increment: 1 },
       },
