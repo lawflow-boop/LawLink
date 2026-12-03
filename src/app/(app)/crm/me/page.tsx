@@ -1,11 +1,14 @@
-import { Download, Smartphone, UserRound } from "lucide-react";
-import { roleDisplayName } from "@/lib/roles/catalog";
+import Link from "next/link";
+import { BarChart3, ChevronRight, Download, Smartphone, UserRound } from "lucide-react";
+import { crmScopeFor, roleDisplayName } from "@/lib/roles/catalog";
 import { requireCrmSession } from "@/lib/crm/session";
 import { CrmMeActions } from "../_components/crm-me-actions";
 import { SyncStatus } from "../_components/sync-status";
 
 export default async function CrmMePage() {
   const { session } = await requireCrmSession("crm.read");
+  const canViewFirmAnalytics =
+    crmScopeFor(session.user, "crm.analytics") === "ALL";
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <header>
@@ -22,6 +25,30 @@ export default async function CrmMePage() {
       </header>
 
       <SyncStatus showDetails />
+
+      {canViewFirmAnalytics ? (
+        <Link
+          href="/crm/analytics"
+          className="flex min-h-14 items-center gap-3 rounded-[14px] border border-[var(--bd-default)] bg-card px-4 no-underline"
+        >
+          <span className="flex size-9 items-center justify-center rounded-full bg-[var(--teal-soft)] text-[var(--teal)]">
+            <BarChart3 aria-hidden="true" size={18} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-medium text-foreground">
+              经营分析
+            </span>
+            <span className="block text-xs text-[var(--t-muted)]">
+              查看全所转化率、公海效率和来源质量
+            </span>
+          </span>
+          <ChevronRight
+            aria-hidden="true"
+            className="text-[var(--t-faint)]"
+            size={17}
+          />
+        </Link>
+      ) : null}
 
       <section className="rounded-[14px] border border-[var(--bd-default)] bg-card p-4">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
