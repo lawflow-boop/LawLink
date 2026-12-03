@@ -99,6 +99,7 @@ function validatorEnv(overrides: TestEnv = {}): ValidatorEnv {
     NAS_WG_IP: "10.88.0.2",
     NAS_WG_INTERFACE: "wg0",
     NAS_LAN_BIND_IP: "192.168.1.10",
+    NAS_LAN_HTTPS_PORT: "9444",
     NEXTAUTH_URL: "https://lawlink.example.com",
     ...overrides,
   };
@@ -125,6 +126,10 @@ function normalizePublishedPorts(service: ComposeService): string[] {
 
 function requiredHostIp(variable: string): string {
   return `\${${variable}:?${variable} is required}`;
+}
+
+function requiredLanHttpsPort(): string {
+  return "${NAS_LAN_HTTPS_PORT:?NAS_LAN_HTTPS_PORT is required}";
 }
 
 function stripCaddyComments(source: string): string {
@@ -230,7 +235,7 @@ describe("NAS 部署契约", () => {
 
     expect(caddy.networks).toEqual(["edge"]);
     expect(normalizePublishedPorts(caddy)).toEqual([
-      `${requiredHostIp("NAS_LAN_BIND_IP")}:9443:443/tcp`,
+      `${requiredHostIp("NAS_LAN_BIND_IP")}:${requiredLanHttpsPort()}:443/tcp`,
       `${requiredHostIp("NAS_WG_IP")}:9080:80/tcp`,
       `${requiredHostIp("NAS_WG_IP")}:9443:443/tcp`,
     ]);
@@ -249,7 +254,7 @@ describe("NAS 部署契约", () => {
         ports: [
           {
             target: 443,
-            published: 9443,
+            published: requiredLanHttpsPort(),
             host_ip: requiredHostIp("NAS_LAN_BIND_IP"),
             protocol: "tcp",
           },
@@ -268,7 +273,7 @@ describe("NAS 部署契约", () => {
         ],
       }),
     ).toEqual([
-      `${requiredHostIp("NAS_LAN_BIND_IP")}:9443:443/tcp`,
+      `${requiredHostIp("NAS_LAN_BIND_IP")}:${requiredLanHttpsPort()}:443/tcp`,
       `${requiredHostIp("NAS_WG_IP")}:9080:80/tcp`,
       `${requiredHostIp("NAS_WG_IP")}:9443:443/tcp`,
     ]);
@@ -437,6 +442,10 @@ describe("NAS 部署契约", () => {
       initEnv.NAS_LAN_BIND_IP,
       "NAS_LAN_BIND_IP",
     );
+    expectRequiredInterpolation(
+      initEnv.NAS_LAN_HTTPS_PORT,
+      "NAS_LAN_HTTPS_PORT",
+    );
     expect(init.depends_on?.db.condition).toBe("service_healthy");
     expect(base.services.db.depends_on).toBeUndefined();
     for (const network of init.networks ?? []) {
@@ -532,6 +541,18 @@ describe("NAS 部署契约", () => {
 
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("NAS_WG_INTERFACE");
+    },
+  );
+
+  it.each(["", "0", "65536", "9443", "not-a-port"])(
+    "LAN HTTPS 端口拒绝非法值或 UGOS 管理端口 %s",
+    (port) => {
+      const result = runValidator(
+        validatorEnv({ NAS_LAN_HTTPS_PORT: port }),
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("NAS_LAN_HTTPS_PORT");
     },
   );
 
@@ -713,6 +734,7 @@ describe("NAS 部署契约", () => {
     expect(envExample).toContain("NAS_WG_IP=10.88.0.2");
     expect(envExample).toContain("NAS_LAN_BIND_IP=192.168.1.10");
     expect(envExample).toContain("NAS_WG_INTERFACE=wg0");
+    expect(envExample).toContain("NAS_LAN_HTTPS_PORT=9444");
     expect(envExample).toContain("replace with the NAS actual private LAN IP");
     expect(envExample).not.toContain("REPLACE_WITH_NAS_PRIVATE_LAN_IP");
     expect(envExample).not.toMatch(
@@ -740,6 +762,7 @@ describe("NAS 部署契约", () => {
     expect(readme).toContain("up --wait");
     expect(readme).toContain("NAS_WG_IP");
     expect(readme).toContain("NAS_LAN_BIND_IP");
+    expect(readme).toContain("NAS_LAN_HTTPS_PORT");
     expect(readme).toContain("WireGuard 接口必须先存在");
     expect(readme).toContain("0.0.0.0");
     expect(readme).toContain("公网 IP");

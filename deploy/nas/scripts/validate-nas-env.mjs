@@ -208,6 +208,22 @@ if (nasWireGuardIp && nasWireGuardIp === nasLanBindIp) {
   failures.push("NAS_WG_IP and NAS_LAN_BIND_IP must be different addresses");
 }
 
+const nasLanHttpsPort = required("NAS_LAN_HTTPS_PORT");
+if (nasLanHttpsPort) {
+  if (!/^[0-9]+$/.test(nasLanHttpsPort)) {
+    failures.push("NAS_LAN_HTTPS_PORT must be an integer TCP port");
+  } else {
+    const port = Number(nasLanHttpsPort);
+    if (port < 1 || port > 65535) {
+      failures.push("NAS_LAN_HTTPS_PORT must be between 1 and 65535");
+    } else if (port === 9443) {
+      failures.push(
+        "NAS_LAN_HTTPS_PORT must not use UGOS management port 9443",
+      );
+    }
+  }
+}
+
 const nextAuthUrl = process.env.NEXTAUTH_URL?.trim();
 if (nextAuthUrl && nextAuthUrl !== `https://${domain}`) {
   failures.push("NEXTAUTH_URL must equal https:// plus LAWLINK_DOMAIN");

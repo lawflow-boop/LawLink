@@ -46,6 +46,7 @@ async function createStartupHarness(
     NAS_WG_IP: "10.88.0.2",
     NAS_WG_INTERFACE: "wg0",
     NAS_LAN_BIND_IP: "192.168.1.10",
+    NAS_LAN_HTTPS_PORT: "9444",
     ...envOverrides,
   };
   const envPath = await fixture.writeText(

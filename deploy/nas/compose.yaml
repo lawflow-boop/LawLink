@@ -85,7 +85,7 @@ services:
         host_ip: "${NAS_WG_IP:?NAS_WG_IP is required}"
         protocol: tcp
       - target: 443
-        published: "9443"
+        published: "${NAS_LAN_HTTPS_PORT:?NAS_LAN_HTTPS_PORT is required}"
         host_ip: "${NAS_LAN_BIND_IP:?NAS_LAN_BIND_IP is required}"
         protocol: tcp
     volumes:

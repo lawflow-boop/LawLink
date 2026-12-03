@@ -4,7 +4,7 @@
 
 ## 部署边界
 
-- Caddy 不默认绑定 `0.0.0.0`。宿主机只允许三类显式绑定：`NAS_WG_IP:9080->80`、`NAS_WG_IP:9443->443`、`NAS_LAN_BIND_IP:9443->443`。
+- Caddy 不默认绑定 `0.0.0.0`。宿主机只允许三类显式绑定：`NAS_WG_IP:9080->80`、`NAS_WG_IP:9443->443`、`NAS_LAN_BIND_IP:${NAS_LAN_HTTPS_PORT}->443`。UGOS 管理页使用局域网 `9443`，因此局域网 LawLink 端口默认使用 `9444`。
 - `NAS_WG_IP` 必须是 WireGuard 接口上已存在的私有地址；`NAS_LAN_BIND_IP` 必须是独立的私有局域网 IPv4。两者都禁止通配地址、回环地址和公网 IP。
 - PostgreSQL 和 LawLink 应用不发布宿主机端口。
 - `backend` 是 `internal: true` 的隔离网络，只连接 app 与 db；db 没有互联网出口。`edge` 网络只连接 app 与 Caddy，app 通过 edge 访问外部服务，Caddy 不能直接访问 db。
@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | `db` | `backend` | 无 |
 | `app` | `backend`、`edge` | 无 |
-| `caddy` | `edge` | `${NAS_WG_IP}:9080->80`、`${NAS_WG_IP}:9443->443`、`${NAS_LAN_BIND_IP}:9443->443` |
+| `caddy` | `edge` | `${NAS_WG_IP}:9080->80`、`${NAS_WG_IP}:9443->443`、`${NAS_LAN_BIND_IP}:${NAS_LAN_HTTPS_PORT}->443` |
 
 db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被认证 proxy 放行，并执行数据库 `SELECT 1`；app healthcheck 使用 `redirect: "manual"`，只有 HTTP 200 才算健康，健康后 Caddy 才启动。
 
@@ -70,9 +70,10 @@ db 必须通过 `pg_isready` 健康检查后才启动 app。`/api/ready` 已被�
    NAS_WG_IP=10.88.0.2
    NAS_WG_INTERFACE=wg0
    NAS_LAN_BIND_IP=192.168.1.10
+   NAS_LAN_HTTPS_PORT=9444
    ```
 
-   `192.168.1.10` 只是合法示例，必须替换为 NAS 实际拥有的局域网 IPv4。`NAS_WG_INTERFACE` 通常为 `wg0`；`NAS_WG_IP` 必须与该接口地址一致。`NAS_LAN_BIND_IP` 只用于局域网直连 HTTPS，禁止设置为 `0.0.0.0`、`::`、`127.0.0.1`、公网 IP 或第二个用途不明的接口。
+   `192.168.1.10` 只是合法示例，必须替换为 NAS 实际拥有的局域网 IPv4。`NAS_WG_INTERFACE` 通常为 `wg0`；`NAS_WG_IP` 必须与该接口地址一致。`NAS_LAN_BIND_IP` 只用于局域网直连 HTTPS，禁止设置为 `0.0.0.0`、`::`、`127.0.0.1`、公网 IP 或第二个用途不明的接口。`NAS_LAN_HTTPS_PORT` 不得使用 UGOS 管理端口 `9443`。
 
    WireGuard 接口必须先存在：
 
@@ -159,7 +160,7 @@ docker compose --env-file .env -f compose.yaml ps
 
 `scripts/start-after-wg.sh` 会：
 
-1. 从 `.env` 读取 `NAS_WG_IP`、`NAS_WG_INTERFACE` 和 `NAS_LAN_BIND_IP`。
+1. 从 `.env` 读取 `NAS_WG_IP`、`NAS_WG_INTERFACE`、`NAS_LAN_BIND_IP` 和 `NAS_LAN_HTTPS_PORT`。
 2. 在有限时间内等待 `NAS_WG_IP` 真正分配到指定接口，并确认 `NAS_LAN_BIND_IP` 已分配到本机。
 3. 任一条件超时或缺失时以非零状态退出，不执行 Compose。
 4. 条件满足后先通过 init 镜像重新运行完整 `validate-nas-env.mjs`，包括 RFC1918、镜像 digest、密码和密钥校验。
@@ -220,7 +221,7 @@ Caddy 从 `LAWLINK_DOMAIN` 读取站点域名并使用内置自动 HTTPS/ACME �
 
 - 公网 `80` 只透传到 `NAS_WG_IP:9080`，显式 `http://` 路由设置 `X-LawLink-Node: nas` 后以 `308` 跳转到 HTTPS。
 - 公网 `443` 只透传到 `NAS_WG_IP:9443`，显式 `https://` 路由承载 HTTPS 并保留同一标头，首选 TLS-ALPN-01 完成证书签发。
-- 局域网 HTTPS 只使用 `NAS_LAN_BIND_IP:9443`；局域网不直接开放 `9080`。
+- 局域网 HTTPS 只使用 `NAS_LAN_BIND_IP:${NAS_LAN_HTTPS_PORT}`；局域网不直接开放 `9080`。
 
 腾讯云不得终止 LawLink TLS，也不得开放 PostgreSQL、应用端口或 NAS 管理端口。
 
@@ -236,14 +237,14 @@ Caddy 容器通过本地管理接口 `http://127.0.0.1:2019/config/` 做运行�
 docker compose --env-file .env -f compose.yaml ps
 curl --fail --silent --show-error "https://<正式域名>"
 docker compose --env-file .env -f compose.yaml logs --tail=100 caddy
-ss -H -lntp | grep -E ':(9080|9443)[[:space:]]'
+ss -H -lntp | grep -E ':(9080|9443|9444)[[:space:]]'
 ```
 
 预期 `lawlink-db`、`lawlink-app` 与 `lawlink-caddy` 为 healthy。监听表只能出现：
 
 - `NAS_WG_IP:9080`
 - `NAS_WG_IP:9443`
-- `NAS_LAN_BIND_IP:9443`
+- `NAS_LAN_BIND_IP:${NAS_LAN_HTTPS_PORT}`
 
 不得出现 `0.0.0.0:9080`、`0.0.0.0:9443`、`[::]:9080`、`[::]:9443` 或任何公网接口绑定。若缺少 WireGuard 监听，先检查 `ip -4 addr show dev wg0` 与 Compose 的 `NAS_WG_IP`。
 
