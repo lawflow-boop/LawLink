@@ -552,6 +552,11 @@ export function IntakeWizard({
 
   const clientIndex = 0;
   const otherParties = parties.map((p, idx) => ({ p, idx })).filter(({ idx }) => idx !== clientIndex);
+  // useFieldArray 的内部 id 会在任意 setValue 后重新生成；用它作 React key 会让整张
+  // 当事人卡在每次按键后卸载重挂，进而导致身份证输入框失焦。角色和业务序号不随
+  // 字段编辑变化，索引则保证删除中间行后不会复用错误行的本地 UI 状态。
+  const partyRowKey = (party: (typeof parties)[number], index: number) =>
+    `${index}-${party.role ?? "PARTY"}-${party.ordinal ?? "NO_ORDINAL"}`;
   const errCount = Object.keys(errors).length;
   const pendingNotes = [
     !party0Name.trim() ? "委托方" : null,
@@ -862,7 +867,7 @@ export function IntakeWizard({
                     </div>
                     {parties[clientIndex] ? (
                       <PartyCard
-                        key={parties[clientIndex].id}
+                        key={partyRowKey(parties[clientIndex], clientIndex)}
                         index={clientIndex}
                         fieldPrefix="parties"
                         showStanding={kind === "litigation"}
@@ -910,7 +915,7 @@ export function IntakeWizard({
                         const standing = watch<LitigationStanding | undefined>(`parties.${idx}.standing`);
                         return (
                           <PartyCard
-                            key={p.id}
+                            key={partyRowKey(p, idx)}
                             index={idx}
                             fieldPrefix="parties"
                             showStanding={kind === "litigation"}
