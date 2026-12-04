@@ -28,6 +28,7 @@ import { ActionError } from "@/lib/action-error";
 import {
   blindEnterpriseUscc,
   normalizeEnterpriseIdentifierValue,
+  sealEnterpriseContact,
   sealEnterpriseIdentifier,
   sealEnterpriseUscc,
   type EnterpriseIdentifierType,
@@ -1794,26 +1795,20 @@ export async function createEnterpriseImportRowResults(
   });
 }
 
-async function writeParsedRow(
-  tx: Prisma.TransactionClient,
-  input: {
-    row: AiqichaParsedRow;
-    batchId: string;
-    fileSha256: string;
-    now: Date;
-    existing: ExistingEnterpriseArchive | null;
-  },
-): Promise<RowWriteResult> {
-  const uscc = input.row.unifiedSocialCreditCode!;
-  const blindUscc = blindEnterpriseUscc(uscc);
-  const sealedUscc = sealEnterpriseUscc(uscc);
-  const existing = input.existing;
-  const archiveData = {
+function archiveWriteData(input: {
+  row: AiqichaParsedRow;
+  batchId: string;
+  fileSha256: string;
+  now: Date;
+  sealedUscc: ReturnType<typeof sealEnterpriseUscc>;
+}) {
+  return {
     name: input.row.name!,
     normalizedName: input.row.normalizedName!,
-    unifiedSocialCreditCodeEncrypted: sealedUscc.encryptedValue,
-    unifiedSocialCreditCodeBlind: sealedUscc.blindIndex,
-    unifiedSocialCreditCodeLast4: sealedUscc.last4,
+    unifiedSocialCreditCodeEncrypted:
+      input.sealedUscc.encryptedValue,
+    unifiedSocialCreditCodeBlind: input.sealedUscc.blindIndex,
+    unifiedSocialCreditCodeLast4: input.sealedUscc.last4,
     legalRepresentative: input.row.legalRepresentative,
     normalizedLegalRepresentative:
       input.row.normalizedLegalRepresentative,
@@ -1849,6 +1844,197 @@ async function writeParsedRow(
     sourceRowNumber: input.row.sourceRow,
     lastImportedAt: input.now,
   };
+}
+
+type BulkContactInput = {
+  enterpriseId: string;
+  encryptedValue: string;
+  blindIndex: string;
+  last4: string;
+  kind: "PRIMARY" | "OTHER";
+  isSourceManaged: true;
+  sourceIndex: number;
+  sourceRowNumber: number;
+  verifiedAt: null;
+  domain?: null;
+};
+
+function bulkContactRows(input: {
+  entity: "PHONE" | "EMAIL";
+  enterpriseId: string;
+  values: readonly string[];
+  primary: string | null;
+  sourceRowNumber: number;
+}): BulkContactInput[] {
+  const primaryBlindIndex = input.primary
+    ? sealEnterpriseContact(input.entity, input.primary).blindIndex
+    : null;
+  const byBlindIndex = new Map<string, BulkContactInput>();
+  for (const [sourceIndex, value] of input.values.entries()) {
+    const sealed = sealEnterpriseContact(input.entity, value);
+    const previous = byBlindIndex.get(sealed.blindIndex);
+    const kind =
+      sealed.blindIndex === primaryBlindIndex ? "PRIMARY" : "OTHER";
+    byBlindIndex.set(sealed.blindIndex, {
+      enterpriseId: input.enterpriseId,
+      encryptedValue: sealed.encryptedValue,
+      blindIndex: sealed.blindIndex,
+      last4: sealed.last4,
+      kind: previous?.kind === "PRIMARY" ? "PRIMARY" : kind,
+      isSourceManaged: true,
+      sourceIndex: previous?.sourceIndex ?? sourceIndex,
+      sourceRowNumber: input.sourceRowNumber,
+      verifiedAt: null,
+      ...(input.entity === "EMAIL" ? { domain: null } : {}),
+    });
+  }
+  if (primaryBlindIndex && !byBlindIndex.has(primaryBlindIndex)) {
+    throw new ActionError("声明的主联系方式不在待写入列表中");
+  }
+  return [...byBlindIndex.values()];
+}
+
+export async function writeNewEnterpriseRowsBulk(
+  tx: Prisma.TransactionClient,
+  input: {
+    batchId: string;
+    fileSha256: string;
+    now: Date;
+    rows: ReadonlyArray<{
+      row: AiqichaParsedRow;
+      rowHash: string;
+    }>;
+  },
+): Promise<Map<number, string>> {
+  if (input.rows.length === 0) return new Map();
+
+  const archives: Prisma.EnterpriseArchiveCreateManyInput[] = [];
+  const phones: Prisma.EnterprisePhoneCreateManyInput[] = [];
+  const emails: Prisma.EnterpriseEmailCreateManyInput[] = [];
+  const formerNames: Prisma.EnterpriseFormerNameCreateManyInput[] = [];
+  const identifiers: Prisma.EnterpriseIdentifierCreateManyInput[] = [];
+  const idByRow = new Map<number, string>();
+
+  for (const item of input.rows) {
+    const enterpriseId = randomUUID();
+    idByRow.set(item.row.sourceRow, enterpriseId);
+    const sealedUscc = sealEnterpriseUscc(
+      item.row.unifiedSocialCreditCode!,
+    );
+    archives.push({
+      id: enterpriseId,
+      ...archiveWriteData({
+        row: item.row,
+        batchId: input.batchId,
+        fileSha256: input.fileSha256,
+        now: input.now,
+        sealedUscc,
+      }),
+    });
+    phones.push(
+      ...bulkContactRows({
+        entity: "PHONE",
+        enterpriseId,
+        values: item.row.phones,
+        primary: item.row.primaryPhone,
+        sourceRowNumber: item.row.sourceRow,
+      }),
+    );
+    emails.push(
+      ...bulkContactRows({
+        entity: "EMAIL",
+        enterpriseId,
+        values: item.row.emails,
+        primary: item.row.primaryEmail,
+        sourceRowNumber: item.row.sourceRow,
+      }),
+    );
+
+    const formerNameMap = new Map<string, string>();
+    for (const formerName of item.row.formerNames) {
+      const normalized = normalizeEnterpriseName(formerName);
+      if (
+        normalized &&
+        normalized !== item.row.normalizedName &&
+        !formerNameMap.has(normalized)
+      ) {
+        formerNameMap.set(normalized, formerName.trim());
+      }
+    }
+    formerNames.push(
+      ...[...formerNameMap].map(([normalizedName, name]) => ({
+        enterpriseId,
+        name,
+        normalizedName,
+        sourceBatchId: input.batchId,
+        isSourceManaged: true,
+        sourceRowNumber: item.row.sourceRow,
+      })),
+    );
+
+    identifiers.push(
+      ...identifierSpecs(item.row).map((identifier) => {
+        const sealed = sealEnterpriseIdentifier(
+          identifier.type,
+          identifier.value,
+        );
+        return {
+          enterpriseId,
+          type: identifier.type,
+          label: null,
+          encryptedValue: sealed.encryptedValue,
+          blindIndex: sealed.blindIndex,
+          last4: sealed.last4,
+          sourceBatchId: input.batchId,
+          isSourceManaged: true,
+          sourceRowNumber: item.row.sourceRow,
+        };
+      }),
+    );
+  }
+
+  const createdArchives = await tx.enterpriseArchive.createMany({
+    data: archives,
+  });
+  if (createdArchives.count !== archives.length) {
+    throw new ActionError("企业批量建档数量不一致，请重试导入");
+  }
+  if (phones.length) {
+    await tx.enterprisePhone.createMany({ data: phones });
+  }
+  if (emails.length) {
+    await tx.enterpriseEmail.createMany({ data: emails });
+  }
+  if (formerNames.length) {
+    await tx.enterpriseFormerName.createMany({ data: formerNames });
+  }
+  if (identifiers.length) {
+    await tx.enterpriseIdentifier.createMany({ data: identifiers });
+  }
+  return idByRow;
+}
+
+async function writeParsedRow(
+  tx: Prisma.TransactionClient,
+  input: {
+    row: AiqichaParsedRow;
+    batchId: string;
+    fileSha256: string;
+    now: Date;
+    existing: ExistingEnterpriseArchive | null;
+  },
+): Promise<RowWriteResult> {
+  const uscc = input.row.unifiedSocialCreditCode!;
+  const blindUscc = blindEnterpriseUscc(uscc);
+  const sealedUscc = sealEnterpriseUscc(uscc);
+  const existing = input.existing;
+  const archiveData = archiveWriteData({
+    row: input.row,
+    batchId: input.batchId,
+    fileSha256: input.fileSha256,
+    now: input.now,
+    sealedUscc,
+  });
   const archive = await tx.enterpriseArchive.upsert({
     where: { unifiedSocialCreditCodeBlind: blindUscc },
     create: archiveData,
@@ -1989,7 +2175,7 @@ async function syncBatchProgressCounters(
   );
 }
 
-async function processParsedPlans(
+export async function processParsedPlans(
   tx: Prisma.TransactionClient,
   input: {
     batchId: string;
@@ -2057,7 +2243,46 @@ async function processParsedPlans(
       blindEnterpriseUscc(plan.row.unifiedSocialCreditCode!),
     ),
   );
-  for (const plan of pendingPlans) {
+  const newPlans = pendingPlans.filter(
+    (plan) =>
+      !existingArchives.has(
+        blindEnterpriseUscc(plan.row.unifiedSocialCreditCode!),
+      ),
+  );
+  const existingPlans = pendingPlans.filter(
+    (plan) =>
+      existingArchives.has(
+        blindEnterpriseUscc(plan.row.unifiedSocialCreditCode!),
+      ),
+  );
+  const resultByRow = new Map<
+    number,
+    Pick<EnterpriseImportRowResultWrite, "status" | "enterpriseId">
+  >();
+
+  if (newPlans.length > 0) {
+    const enterpriseIdByRow = await writeNewEnterpriseRowsBulk(tx, {
+      batchId: input.batchId,
+      fileSha256: input.fileSha256,
+      now: input.now,
+      rows: newPlans.map((plan) => ({
+        row: plan.row,
+        rowHash: plan.rowHash,
+      })),
+    });
+    for (const plan of newPlans) {
+      const enterpriseId = enterpriseIdByRow.get(plan.row.sourceRow);
+      if (!enterpriseId) {
+        throw new ActionError("企业批量建档结果不完整，请重试导入");
+      }
+      resultByRow.set(plan.row.sourceRow, {
+        status: "INSERTED",
+        enterpriseId,
+      });
+    }
+  }
+
+  for (const plan of existingPlans) {
     const blindIndex = blindEnterpriseUscc(
       plan.row.unifiedSocialCreditCode!,
     );
@@ -2068,14 +2293,23 @@ async function processParsedPlans(
       now: input.now,
       existing: existingArchives.get(blindIndex) ?? null,
     });
-    rowResults.push({
-      batchId: input.batchId,
-      rowNumber: plan.row.sourceRow,
-      rowHash: plan.rowHash,
+    resultByRow.set(plan.row.sourceRow, {
       status: result.outcome === "INSERT" ? "INSERTED" : "UPDATED",
       enterpriseId: result.enterpriseId,
     });
     conflicts.push(...result.conflicts);
+  }
+  for (const plan of pendingPlans) {
+    const result = resultByRow.get(plan.row.sourceRow);
+    if (!result) {
+      throw new ActionError("企业导入行结果不完整，请重试导入");
+    }
+    rowResults.push({
+      batchId: input.batchId,
+      rowNumber: plan.row.sourceRow,
+      rowHash: plan.rowHash,
+      ...result,
+    });
   }
   await createEnterpriseImportRowResults(tx, rowResults);
 
