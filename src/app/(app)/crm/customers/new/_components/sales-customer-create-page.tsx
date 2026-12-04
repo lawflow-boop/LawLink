@@ -13,6 +13,11 @@ import {
   createEmptyEnterpriseCustomerSelection,
   type EnterpriseCustomerPickerValue,
 } from "./enterprise-customer-picker";
+import {
+  IndividualCustomerForm,
+  createEmptyIndividualCustomerSelection,
+  type IndividualCustomerFormValue,
+} from "./individual-customer-form";
 
 type CustomerType = "ENTERPRISE" | "INDIVIDUAL";
 
@@ -20,6 +25,21 @@ const CUSTOMER_TYPE_LABELS: Record<CustomerType, string> = {
   ENTERPRISE: "企业客户",
   INDIVIDUAL: "个人客户",
 };
+
+function clearIndividualSelectedState(
+  value: IndividualCustomerFormValue,
+): IndividualCustomerFormValue {
+  return {
+    ...value,
+    existingClientId: null,
+    confirmPossibleDuplicate: false,
+    selectedRelation: null,
+    submissionState:
+      value.name.trim() && value.phone.trim()
+        ? "CHECKING"
+        : "INCOMPLETE",
+  };
+}
 
 export function SalesCustomerCreatePage({
   canSearchEnterprise,
@@ -33,11 +53,20 @@ export function SalesCustomerCreatePage({
     useState<EnterpriseCustomerPickerValue>(
       createEmptyEnterpriseCustomerSelection,
     );
+  const [individualValue, setIndividualValue] =
+    useState<IndividualCustomerFormValue>(
+      createEmptyIndividualCustomerSelection,
+    );
   const enterpriseSelected = customerType === "ENTERPRISE";
 
   const selectCustomerType = (nextType: CustomerType) => {
+    if (nextType === customerType) return;
     if (nextType === "INDIVIDUAL") {
       setEnterpriseValue(createEmptyEnterpriseCustomerSelection());
+    } else {
+      setIndividualValue((current) =>
+        clearIndividualSelectedState(current),
+      );
     }
     setCustomerType(nextType);
   };
@@ -137,7 +166,11 @@ export function SalesCustomerCreatePage({
             </label>
           </div>
         </fieldset>
-        <p role="status" className="sr-only">
+        <p
+          role="status"
+          aria-label="当前客户类型"
+          className="sr-only"
+        >
           当前选择：{CUSTOMER_TYPE_LABELS[customerType]}
         </p>
       </section>
@@ -187,8 +220,11 @@ export function SalesCustomerCreatePage({
               </div>
             )
           ) : (
-            <div className="mt-4 rounded-[10px] border border-dashed border-[var(--bd-default)] bg-[var(--bg-sunken)] px-4 py-6 text-sm text-[var(--t-muted)]">
-              个人客户姓名、手机号与重复校验将在此处接入。
+            <div className="mt-4">
+              <IndividualCustomerForm
+                value={individualValue}
+                onValueChange={setIndividualValue}
+              />
             </div>
           )}
         </section>

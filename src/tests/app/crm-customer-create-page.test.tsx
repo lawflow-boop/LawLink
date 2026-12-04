@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   previewEnterprise: vi.fn(),
   requireSession: vi.fn(),
   searchEnterprise: vi.fn(),
+  searchIndividual: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -31,6 +32,7 @@ vi.mock("@/lib/auth/session", () => ({
 vi.mock("@/server/crm/customer-entry/actions", () => ({
   previewSalesEnterpriseCandidateAction: mocks.previewEnterprise,
   searchSalesEnterpriseCandidatesAction: mocks.searchEnterprise,
+  searchSalesIndividualDuplicatesAction: mocks.searchIndividual,
 }));
 
 vi.mock("@/components/layout/customer-workspace-nav", () => ({
@@ -230,9 +232,9 @@ describe("新增客户真实访问权限", () => {
     expect(
       screen.queryByRole("searchbox", { name: "搜索企业" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "当前选择：个人客户",
-    );
+    expect(
+      screen.getByRole("status", { name: "当前客户类型" }),
+    ).toHaveTextContent("当前选择：个人客户");
   });
 
   it("用一套可访问的 radio 切换类型，并由同一响应式网格适配双端", async () => {
@@ -274,9 +276,9 @@ describe("新增客户真实访问权限", () => {
     expect(
       screen.getByRole("radio", { name: "个人客户" }),
     ).toBeChecked();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "当前选择：个人客户",
-    );
+    expect(
+      screen.getByRole("status", { name: "当前客户类型" }),
+    ).toHaveTextContent("当前选择：个人客户");
     expect(
       screen.getByRole("heading", { name: "填写个人客户信息" }),
     ).toBeVisible();
