@@ -1069,11 +1069,14 @@ git commit -m "feat: add sales customer entry point"
 - Create: `src/app/(app)/crm/customers/new/page.tsx`
 - Create: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
 - Create: `src/lib/crm/page-session.ts`
+- Create: `src/app/(app)/forbidden.tsx`
+- Create: `src/app/(app)/_components/crm-access-denied.tsx`
 - Create: `src/app/(app)/crm/forbidden.tsx`
 - Modify: `src/lib/crm/session.ts`
 - Modify: `src/app/(app)/crm/layout.tsx`
 - Modify: `src/components/layout/customer-workspace-nav.tsx`
 - Create: `src/tests/lib/crm-page-session.test.ts`
+- Create: `src/tests/app/crm-forbidden-boundary.test.ts`
 - Create: `src/tests/app/crm-forbidden.test.tsx`
 - Create: `src/tests/app/crm-customer-create-page.test.tsx`
 - Modify: `src/tests/app/customer-workspace-nav.test.tsx`
@@ -1095,6 +1098,11 @@ Cover:
   page's existing CRM permission gate; the create form must not render.
 - Authenticated CRM permission denial must call `forbidden()` and render the
   nearest CRM 403 boundary, not leak an uncaught `ActionError` or return 500.
+- Next.js treats `layout` as the outer component of its segment while
+  `forbidden` is a child boundary. Therefore `CrmLayout` denial must be caught
+  by the parent route-group `src/app/(app)/forbidden.tsx`, not by
+  `src/app/(app)/crm/forbidden.tsx`. Both boundary files may share the same UI
+  component; the deeper CRM file remains the fallback for page-level denial.
 - Unauthenticated `requireSession` redirects must propagate unchanged and must
   not be converted to `forbidden()`. Other `ActionError` or session failures
   must also propagate unchanged.
@@ -1117,6 +1125,7 @@ Cover:
 ```powershell
 npx vitest run `
   src/tests/lib/crm-page-session.test.ts `
+  src/tests/app/crm-forbidden-boundary.test.ts `
   src/tests/app/crm-forbidden.test.tsx `
   src/tests/app/crm-customer-create-page.test.tsx `
   src/tests/app/customer-workspace-nav.test.tsx
@@ -1151,9 +1160,16 @@ return (
   errors by message or catch every `ActionError`.
 - `CrmLayout` uses `requireCrmPageSession("crm.read")`; the new-customer page
   uses `requireCrmPageSession("crm.write", ["crm.read"])`.
-- Add `src/app/(app)/crm/forbidden.tsx` as the nearest authenticated 403
-  boundary. It must use the existing card, button, token and typography
-  patterns and return no customer data.
+- Add the route-group `src/app/(app)/forbidden.tsx` to catch `forbidden()` from
+  `CrmLayout`. Keep `src/app/(app)/crm/forbidden.tsx` as the deeper page
+  fallback. Both must export the same shared
+  `src/app/(app)/_components/crm-access-denied.tsx` UI so the status and wording
+  cannot drift.
+- The shared 403 UI must use the existing card, button, token and typography
+  patterns and return no customer data. Expose
+  `data-forbidden-boundary="route-group"` from the parent boundary and
+  `data-forbidden-boundary="crm-segment"` from the deeper fallback so real
+  HTTP/browser verification can prove which layer rendered.
 - Keep service and Server Action permission failures on `ActionError`; do not
   call `forbidden()` outside Server Component page/layout guards.
 - Mark the “销售机会” workspace tab active for `/crm/leads` and
@@ -1176,6 +1192,7 @@ Client shell:
 ```powershell
 npx vitest run `
   src/tests/lib/crm-page-session.test.ts `
+  src/tests/app/crm-forbidden-boundary.test.ts `
   src/tests/app/crm-forbidden.test.tsx `
   src/tests/app/crm-customer-create-page.test.tsx `
   src/tests/app/customer-workspace-nav.test.tsx
@@ -1186,12 +1203,15 @@ npx vitest run `
 ```powershell
 git add -- `
   "src/app/(app)/crm/customers/new" `
+  "src/app/(app)/forbidden.tsx" `
+  "src/app/(app)/_components/crm-access-denied.tsx" `
   "src/app/(app)/crm/forbidden.tsx" `
   "src/app/(app)/crm/layout.tsx" `
   "src/components/layout/customer-workspace-nav.tsx" `
   "src/lib/crm/page-session.ts" `
   "src/lib/crm/session.ts" `
   "src/tests/lib/crm-page-session.test.ts" `
+  "src/tests/app/crm-forbidden-boundary.test.ts" `
   "src/tests/app/crm-forbidden.test.tsx" `
   "src/tests/app/crm-customer-create-page.test.tsx" `
   "src/tests/app/customer-workspace-nav.test.tsx"
@@ -1591,10 +1611,12 @@ Verify with fictitious data only:
      “新增客户” heading.
    - Custom write-only (`crm.write = OWN`, no `crm.read`): the complete route
      is rejected first by the parent CRM layout, returns HTTP 403, and renders
-     the CRM forbidden boundary instead of the create shell.
+     the route-group forbidden boundary instead of the create shell. Confirm
+     the response/DOM contains `data-forbidden-boundary="route-group"`.
    - Custom read-only (`crm.read`, no `crm.write`): no entry button; direct
      navigation reaches the page guard, returns HTTP 403, and renders the CRM
-     forbidden boundary.
+     segment fallback. Confirm the response/DOM contains
+     `data-forbidden-boundary="crm-segment"`.
    - Unauthenticated direct navigation redirects to `/login` and must not render
      the CRM 403 boundary.
    - Custom `crm.read + crm.write` without `enterprise.read`: personal path
@@ -1650,6 +1672,7 @@ npx vitest run `
   src/tests/app/crm-customer-create-page.test.tsx `
   src/tests/app/crm-customer-create-accessibility.test.tsx `
   src/tests/lib/crm-page-session.test.ts `
+  src/tests/app/crm-forbidden-boundary.test.ts `
   src/tests/app/crm-forbidden.test.tsx `
   src/tests/app/crm-customer-enterprise-picker.test.tsx `
   src/tests/app/crm-customer-individual-form.test.tsx `
@@ -1686,8 +1709,12 @@ npm run lint
 - 精确验证 write-only 双层边界：直接进入页面时由 page guard 转换为
   `forbidden()`；通过完整路由进入时由父 CRM layout 先转换为 `forbidden()`。
   read-only 角色通过完整路由时由 page guard 转换为 `forbidden()`。这些
-  authenticated denial 均须返回 HTTP 403、渲染 CRM forbidden boundary，且
-  不得渲染客户页面壳或创建表单。
+  authenticated denial 均须返回 HTTP 403。write-only 完整路由必须由
+  `src/app/(app)/forbidden.tsx` 渲染并包含
+  `data-forbidden-boundary="route-group"`；read-only 页面拒绝必须由
+  `src/app/(app)/crm/forbidden.tsx` 渲染并包含
+  `data-forbidden-boundary="crm-segment"`。两种情况均不得渲染客户页面壳或
+  创建表单，也不得返回 500。
 - 未登录直接访问必须保留 `requireSession` 的 `/login` redirect，不得被误转为
   CRM 403；验证 transport/session 的 redirect 错误原样传播。
 - Confirm a read+write user without `enterprise.read` can still use the
@@ -1696,9 +1723,12 @@ npm run lint
   parent `CrmLayout`; mocking the CRM permission gate itself does not satisfy
   this release gate. Direct page-guard behavior and complete-route behavior
   must agree.
+- Require a successful production build containing `/crm/customers/new` and
+  both forbidden boundary modules, plus the Task 16 real HTTP matrix. A passing
+  shallow/mock test cannot substitute for the layout-boundary HTTP evidence.
 - Require the Task 16 GEO browser/HTTP evidence for 200 sales access,
-  authenticated 403 CRM forbidden boundaries, and unauthenticated `/login`
-  redirects.
+  authenticated 403 CRM forbidden boundaries at the two expected layers, and
+  unauthenticated `/login` redirects.
 - Do not approve release if the route is missing, the entry 404s, the task
   tests mock away the gate dependency, or any read/write/enterprise permission
   branch fails.
