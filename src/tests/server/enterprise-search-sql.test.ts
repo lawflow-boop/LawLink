@@ -561,6 +561,48 @@ describe("企业精确检索路径", () => {
     expect(mocks.$queryRaw).not.toHaveBeenCalled();
   });
 
+  it("无关键词但有关键筛选时按更新时间浏览过滤后的前 30 条", async () => {
+    const { db, mocks } = createSearchDb();
+    mocks.enterpriseArchive.findMany.mockResolvedValue([summary]);
+
+    const results = await searchEnterpriseArchives(
+      "",
+      {
+        filters: {
+          registrationStatus: "存续",
+          industry: "科技推广和应用服务业",
+          province: "上海市",
+          city: "上海市",
+          district: "浦东新区",
+        },
+      },
+      db,
+    );
+
+    expect(mocks.enterpriseArchive.findMany).toHaveBeenCalledWith({
+      where: {
+        deletedAt: null,
+        registrationStatus: "存续",
+        industry: "科技推广和应用服务业",
+        province: "上海市",
+        city: "上海市",
+        district: "浦东新区",
+      },
+      select: expect.objectContaining({
+        id: true,
+        name: true,
+        registrationStatus: true,
+        province: true,
+        city: true,
+        district: true,
+        industry: true,
+      }),
+      orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+      take: 30,
+    });
+    expect(results).toEqual([{ ...summary, rank: 0 }]);
+  });
+
   it("数据库异常不把原始查询值写入错误信息", async () => {
     const { db, mocks } = createSearchDb();
     const rawQuery = "13800000000";

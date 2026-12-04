@@ -243,6 +243,39 @@ describe("企业搜索服务", () => {
     expect(harness.auditTx).not.toHaveBeenCalled();
   });
 
+  it("无关键词但存在有效筛选时允许浏览档案并映射筛选字段", async () => {
+    const harness = createSearchHarness({
+      results: [searchResult("e1", 0, { registrationStatus: "开业" })],
+    });
+
+    const response = await searchEnterprises(
+      {
+        query: "  ",
+        filters: {
+          status: " 开业 ",
+          province: " 湖北省 ",
+          city: " 武汉市 ",
+        },
+      },
+      harness.deps,
+    );
+
+    expect(response.total).toBe(1);
+    expect(harness.search).toHaveBeenCalledWith(
+      "",
+      {
+        filters: {
+          registrationStatus: "开业",
+          industry: undefined,
+          province: "湖北省",
+          city: "武汉市",
+          district: undefined,
+        },
+      },
+      expect.anything(),
+    );
+  });
+
   it.each(["企", "１"])(
     "少于 2 个 Unicode 字符的查询 %s 返回空页且不进入事务",
     async (query) => {

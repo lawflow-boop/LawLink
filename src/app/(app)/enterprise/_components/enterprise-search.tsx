@@ -48,7 +48,7 @@ const FILTER_FIELDS: Array<{
   label: string;
   placeholder: string;
 }> = [
-  { key: "status", label: "状态", placeholder: "如：存续" },
+  { key: "status", label: "状态", placeholder: "如：开业或存续" },
   { key: "industry", label: "行业", placeholder: "如：软件和信息技术服务业" },
   { key: "province", label: "省", placeholder: "如：广东省" },
   { key: "city", label: "市", placeholder: "如：深圳市" },
@@ -73,13 +73,25 @@ function searchKey(query: string, filters: Filters) {
   return `${normalizeQuery(query)}\u0000${JSON.stringify(normalizeFilters(filters))}`;
 }
 
+function filtersActive(filters: Filters) {
+  return Object.values(normalizeFilters(filters)).some(Boolean);
+}
+
 type ResultGroup = {
-  key: "exact" | "prefix" | "fuzzy";
+  key: "filter" | "exact" | "prefix" | "fuzzy";
   label: string;
   items: EnterpriseSearchItem[];
 };
 
-function groupResults(items: EnterpriseSearchItem[]): ResultGroup[] {
+function groupResults(
+  items: EnterpriseSearchItem[],
+  browseByFilters = false,
+): ResultGroup[] {
+  if (browseByFilters) {
+    return items.length
+      ? [{ key: "filter", label: "筛选结果", items }]
+      : [];
+  }
   const groups: ResultGroup[] = [
     {
       key: "exact",
@@ -132,9 +144,16 @@ export function EnterpriseSearch({
   const runSearch = useCallback(
     async (nextQuery: string, nextFilters: Filters) => {
       const normalizedQuery = normalizeQuery(nextQuery);
-      if (Array.from(normalizedQuery).length < 2) return;
+      const queryLength = Array.from(normalizedQuery).length;
+      const normalizedFilters = normalizeFilters(nextFilters);
+      if (
+        queryLength === 1 ||
+        (queryLength === 0 && !filtersActive(normalizedFilters))
+      ) {
+        return;
+      }
 
-      const key = searchKey(normalizedQuery, nextFilters);
+      const key = searchKey(normalizedQuery, normalizedFilters);
       if (inFlight.current?.key === key) return;
 
       const seq = ++requestSeq.current;
@@ -145,7 +164,7 @@ export function EnterpriseSearch({
         const response = await searchEnterpriseArchiveAction({
           query: normalizedQuery,
           page: 1,
-          filters: normalizeFilters(nextFilters),
+          filters: normalizedFilters,
         });
         if (seq !== requestSeq.current) return;
         setResults(response);
@@ -165,7 +184,13 @@ export function EnterpriseSearch({
 
   useEffect(() => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    if (Array.from(normalizeQuery(query)).length < 2) return;
+    const queryLength = Array.from(normalizeQuery(query)).length;
+    if (
+      queryLength === 1 ||
+      (queryLength === 0 && !filtersActive(filters))
+    ) {
+      return;
+    }
 
     const scheduledQuery = query;
     const scheduledFilters = filters;
@@ -191,8 +216,13 @@ export function EnterpriseSearch({
 
   const hasFilters = Object.values(filters).some(Boolean);
   const queryLength = Array.from(normalizeQuery(query)).length;
+  const canSubmit =
+    queryLength >= 2 || (queryLength === 0 && filtersActive(filters));
+  const browseByFilters = queryLength === 0 && hasFilters;
   const minQueryHint = queryLength === 1 ? "请至少输入2个字符" : null;
-  const groups = results ? groupResults(results.items) : [];
+  const groups = results
+    ? groupResults(results.items, browseByFilters)
+    : [];
   const resultAnnouncement = loading
     ? "正在检索企业档案"
     : hasSearched && results
@@ -203,7 +233,7 @@ export function EnterpriseSearch({
     <div className="mo-list min-w-0 max-w-full overflow-x-hidden">
       <PageHeader
         title="企业档案"
-        sub="按企业名称、简称、统一社会信用代码、完整电话或法定代表人检索。"
+        sub="按企业名称、简称、统一社会信用代码、完整电话或法定代表人检索，也可只按地区、行业和状态浏览。"
         actions={
           canImportEnterprise ? (
             <Button asChild size="sm" variant="outline">
@@ -226,7 +256,7 @@ export function EnterpriseSearch({
               专业法律目录检索
             </div>
             <p className="mt-1 text-[12.5px] leading-5 text-[var(--t-muted)]">
-              精确匹配优先显示。结果最多 30 条，达到上限时可补充筛选条件。
+              精确匹配优先显示。只填地区、行业或状态也可直接浏览，结果最多 30 条。
             </p>
           </div>
         </div>
@@ -287,7 +317,7 @@ export function EnterpriseSearch({
           <Button
             type="submit"
             className="min-h-11 px-5"
-            disabled={loading || queryLength < 2}
+            disabled={loading || !canSubmit}
           >
             {loading ? (
               <>
@@ -381,8 +411,16 @@ export function EnterpriseSearch({
         <Panel className="min-w-0" flush>
           <EmptyState
             icon={Building2}
-            title="没有找到匹配企业，请尝试企业简称、信用代码或完整电话"
-            description="也可以补充地区、行业或登记状态筛选。"
+            title={
+              browseByFilters
+                ? "没有符合筛选条件的企业"
+                : "没有找到匹配企业，请尝试企业简称、信用代码或完整电话"
+            }
+            description={
+              browseByFilters
+                ? "请调整或重置地区、行业和登记状态筛选。"
+                : "也可以补充地区、行业或登记状态筛选。"
+            }
           />
         </Panel>
       ) : null}

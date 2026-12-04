@@ -342,4 +342,43 @@ describe("企业档案搜索", () => {
     expect(screen.getByLabelText("状态")).toHaveValue("");
     expect(screen.getByRole("searchbox", { name: "搜索企业" })).toHaveValue("筛选企业");
   });
+
+  it("仅填写筛选条件时也能发起浏览查询，并显示筛选结果分组", async () => {
+    mocks.search.mockResolvedValueOnce({
+      items: [item("filtered", "筛选命中企业有限公司", 0)],
+      total: 1,
+      page: 1,
+      pageSize: 30,
+      atLimit: false,
+    });
+    render(<EnterpriseSearch />);
+
+    const searchButton = screen.getByRole("button", { name: "搜索" });
+    expect(searchButton).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("状态"), {
+      target: { value: "开业" },
+    });
+
+    await waitFor(() => expect(searchButton).toBeEnabled());
+    await waitFor(() =>
+      expect(mocks.search).toHaveBeenLastCalledWith({
+        query: "",
+        page: 1,
+        filters: {
+          status: "开业",
+          industry: "",
+          province: "",
+          city: "",
+          district: "",
+        },
+      }),
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "筛选结果" }),
+    ).toBeVisible();
+    expect(
+      (await screen.findAllByText("筛选命中企业有限公司"))[0],
+    ).toBeVisible();
+  });
 });

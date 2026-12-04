@@ -213,6 +213,18 @@ function enterpriseFilterWhere(
   return where;
 }
 
+function hasEnterpriseSearchFilters(
+  filters: EnterpriseSearchFilters = {},
+): boolean {
+  return [
+    filters.registrationStatus,
+    filters.industry,
+    filters.province,
+    filters.city,
+    filters.district,
+  ].some((value) => Boolean(normalizedFilterValue(value)));
+}
+
 function filterSql(filters: EnterpriseSearchFilters = {}): Prisma.Sql {
   const clauses: Prisma.Sql[] = [];
   const fields = [
@@ -594,6 +606,19 @@ function summaryResults(
   return enterprises.map((enterprise) => ({ ...enterprise, rank }));
 }
 
+async function browseFilteredEnterprises(
+  db: EnterpriseSearchDatabase,
+  filters: EnterpriseSearchFilters,
+): Promise<EnterpriseSearchResult[]> {
+  const rows = await db.enterpriseArchive.findMany({
+    where: enterpriseFilterWhere(filters),
+    select: enterpriseSummarySelect,
+    orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+    take: ENTERPRISE_SEARCH_RESULT_LIMIT,
+  });
+  return summaryResults(rows, 0);
+}
+
 function matchesEnterpriseFilters(
   enterprise: EnterpriseSummary,
   filters: EnterpriseSearchFilters = {},
@@ -830,6 +855,9 @@ async function executeEnterpriseSearch(
 
   switch (classification.kind) {
     case "EMPTY":
+      return hasEnterpriseSearchFilters(options.filters)
+        ? browseFilteredEnterprises(db, options.filters ?? {})
+        : [];
     case "TOO_SHORT":
       return [];
     case "USCC":
