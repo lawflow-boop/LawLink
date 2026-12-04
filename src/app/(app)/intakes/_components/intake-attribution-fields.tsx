@@ -38,48 +38,52 @@ export function IntakeAttributionFields({
     splitAttributionColleagues(people);
 
   return (
-    <>
-      <div className="fitem">
-        <label className="flabel" htmlFor="intake-advisor">
-          接案顾问
-        </label>
-        <select
-          id="intake-advisor"
-          aria-label="接案顾问"
-          className="finput"
-          value={intakeAdvisorId}
-          onChange={(event) => onIntakeAdvisorChange(event.target.value)}
-        >
-          <option value="">不指定</option>
-          {advisorOptions.map((person) => (
-            <option key={person.id} value={person.id}>
-              {person.name}
-            </option>
-          ))}
-        </select>
+    <div
+      data-testid="intake-attribution-fields"
+      className="fitem"
+      style={{ flexBasis: "100%" }}
+    >
+      <div className="frow">
+        <div className="fitem">
+          <label className="flabel" htmlFor="intake-advisor">
+            接案顾问
+          </label>
+          <select
+            id="intake-advisor"
+            aria-label="接案顾问"
+            className="finput"
+            value={intakeAdvisorId}
+            onChange={(event) => onIntakeAdvisorChange(event.target.value)}
+          >
+            <option value="">不指定</option>
+            {advisorOptions.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="fitem">
+          <label className="flabel" htmlFor="case-consultant">
+            谈案助理
+          </label>
+          <select
+            id="case-consultant"
+            aria-label="谈案助理"
+            className="finput"
+            value={caseConsultantId}
+            onChange={(event) => onCaseConsultantChange(event.target.value)}
+          >
+            <option value="">不指定</option>
+            {consultantOptions.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.name}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
-      <div className="fitem">
-        <label className="flabel" htmlFor="case-consultant">
-          谈案助理
-        </label>
-        <select
-          id="case-consultant"
-          aria-label="谈案助理"
-          className="finput"
-          value={caseConsultantId}
-          onChange={(event) => onCaseConsultantChange(event.target.value)}
-        >
-          <option value="">不指定</option>
-          {consultantOptions.map((person) => (
-            <option key={person.id} value={person.id}>
-              {person.name}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="fitem" style={{ flexBasis: "100%" }}>
-        <div className="t-xs t-mute">用于统计接案和谈案业绩，可选择同一人。</div>
-      </div>
-    </>
+      <div className="t-xs t-mute">用于统计接案和谈案业绩，可选择同一人。</div>
+    </div>
   );
 }

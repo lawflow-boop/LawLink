@@ -66,4 +66,25 @@ describe("收案业绩归属选择", () => {
     expect(onAdvisor).toHaveBeenCalledWith("consultant-1");
     expect(onConsultant).toHaveBeenCalledWith("consultant-1");
   });
+
+  it("归属字段以全宽分组渲染，避免被提示文案挤压", () => {
+    render(
+      <IntakeAttributionFields
+        people={people}
+        intakeAdvisorId=""
+        caseConsultantId=""
+        onIntakeAdvisorChange={vi.fn()}
+        onCaseConsultantChange={vi.fn()}
+      />,
+    );
+
+    const group = screen.getByTestId("intake-attribution-fields");
+    expect(group).toHaveClass("fitem");
+    expect(group).toHaveStyle({ flexBasis: "100%" });
+    expect(within(group).getByLabelText("接案顾问")).toBeVisible();
+    expect(within(group).getByLabelText("谈案助理")).toBeVisible();
+    expect(
+      within(group).getByText("用于统计接案和谈案业绩，可选择同一人。"),
+    ).toBeVisible();
+  });
 });
