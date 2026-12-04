@@ -1084,6 +1084,9 @@ git commit -m "feat: add sales customer entry point"
 - Create: `src/tests/app/crm-forbidden.test.tsx`
 - Create: `src/tests/app/crm-customer-create-page.test.tsx`
 - Create: `src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts`
+- Create: `src/tests/lib/sales-customer-task10-env-restore.test.ts`
+- Create: `src/tests/lib/sales-customer-task10-generated-dir-guard.test.ts`
+- Create: `src/tests/lib/support/pwsh.ts`
 - Modify: `src/tests/app/customer-workspace-nav.test.tsx`
 - Modify: `vitest.config.ts` only to remove any temporary global `server-only`
   alias; do not replace it with a global stub.
@@ -1134,6 +1137,8 @@ Cover:
 ```powershell
 npx.cmd vitest run `
   src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts `
+  src/tests/lib/sales-customer-task10-env-restore.test.ts `
+  src/tests/lib/sales-customer-task10-generated-dir-guard.test.ts `
   src/tests/lib/crm-page-session.test.ts `
   src/tests/app/crm-forbidden-boundary.test.ts `
   src/tests/app/crm-forbidden.test.tsx `
@@ -1212,6 +1217,8 @@ Client shell:
 ```powershell
 npx.cmd vitest run `
   src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts `
+  src/tests/lib/sales-customer-task10-env-restore.test.ts `
+  src/tests/lib/sales-customer-task10-generated-dir-guard.test.ts `
   src/tests/lib/crm-page-session.test.ts `
   src/tests/app/crm-forbidden-boundary.test.ts `
   src/tests/app/crm-forbidden.test.tsx `
@@ -1232,6 +1239,9 @@ git add -- `
   "src/lib/crm/page-session.ts" `
   "src/lib/crm/session.ts" `
   "src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts" `
+  "src/tests/lib/sales-customer-task10-env-restore.test.ts" `
+  "src/tests/lib/sales-customer-task10-generated-dir-guard.test.ts" `
+  "src/tests/lib/support/pwsh.ts" `
   "src/tests/lib/crm-page-session.test.ts" `
   "src/tests/app/crm-forbidden-boundary.test.ts" `
   "src/tests/app/crm-forbidden.test.tsx" `
@@ -1756,6 +1766,19 @@ if ($ready.StatusCode -ne 200) {
 }
 ```
 
+PowerShell cleanup behavior is covered by three explicit Task10 tests:
+
+- `sales-customer-task10-next-cleanup-plan.test.ts` validates the checked-in
+  plan, wiring, PowerShell patterns, and cleanup contract without spawning a
+  process.
+- `sales-customer-task10-env-restore.test.ts` executes absent/empty/nonempty
+  environment restoration on Windows.
+- `sales-customer-task10-generated-dir-guard.test.ts` executes the nested
+  junction/reparse-point refusal on Windows.
+
+GitHub Actions on Ubuntu skips the Windows-only junction behavior. That CI
+result does not replace the mandatory Windows-local Task17 cleanup gate.
+
 Task 17's production build uses a one-off random `STORAGE_ENCRYPTION_KEY` only
 for the build process. It must not be logged, persisted, or reused for runtime
 data encryption.
@@ -1839,30 +1862,26 @@ git commit -m "docs: verify sales customer quick create"
 
 - Update only verification documentation if commands reveal issues.
 
-**Step 1: Run targeted suites**
+**Step 1: Run all related suites**
+
+Run these 19 existing files in one Vitest invocation with its default file
+parallelism. Do not add Task 11 files until that task exists.
 
 ```powershell
 npx.cmd vitest run `
   src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts `
+  src/tests/lib/sales-customer-task10-env-restore.test.ts `
+  src/tests/lib/sales-customer-task10-generated-dir-guard.test.ts `
   src/tests/server/crm-customer-entry-schema.test.ts `
   src/tests/server/crm-customer-entry-status.test.ts `
   src/tests/server/crm-customer-entry-actions.test.ts `
   src/tests/server/crm-customer-entry-search.test.ts `
   src/tests/server/crm-customer-entry-create.test.ts `
+  src/tests/server/crm-customer-entry-individual-match.test.ts `
   src/tests/app/crm-customer-create-page.test.tsx `
-  src/tests/app/crm-customer-create-accessibility.test.tsx `
   src/tests/lib/crm-page-session.test.ts `
   src/tests/app/crm-forbidden-boundary.test.ts `
   src/tests/app/crm-forbidden.test.tsx `
-  src/tests/app/crm-customer-enterprise-picker.test.tsx `
-  src/tests/app/crm-customer-individual-form.test.tsx `
-  src/tests/app/crm-customer-create-submit.test.tsx
-```
-
-**Step 2: Run regression suites**
-
-```powershell
-npx vitest run `
   src/tests/server/crm-leads.test.ts `
   src/tests/app/crm-leads-page.test.tsx `
   src/tests/app/crm-mobile-nav.test.tsx `
@@ -1870,6 +1889,22 @@ npx vitest run `
   src/tests/server/enterprise-search-sql.test.ts `
   src/tests/server/enterprise-actions.test.ts
 ```
+
+**Step 2: Complete the Windows PowerShell cleanup gate**
+
+The Step 1 command is the authoritative related-suite run. It uses the default
+parallel execution and must complete without test or subprocess timeouts.
+
+- GitHub Actions Ubuntu skips nested junction behavior because junctions are a
+  Windows construct. The static plan test must still pass.
+- On Windows, PowerShell 7 (`pwsh`) is required. The environment test fails with
+  the probe stdout/stderr when `pwsh` is missing.
+- The Windows-local release gate is mandatory: run Step 1 with `pwsh` available
+  and record that absent, empty, and nonempty environment restoration plus the
+  nested junction refusal all passed.
+- PowerShell behavior tests use a 30-second Vitest timeout and a 15-second
+  per-subprocess timeout. A timeout, non-zero exit, or signal termination is a
+  release blocker.
 
 **Step 3: Run static checks**
 

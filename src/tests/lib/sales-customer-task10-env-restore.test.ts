@@ -1,8 +1,13 @@
 // @vitest-environment node
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+  expectPwshSucceeded,
+  getPwshAvailability,
+  PWSH_TEST_TIMEOUT_MS,
+  runPwsh,
+} from "./support/pwsh";
 
 const plan = readFileSync(
   path.join(
@@ -27,14 +32,26 @@ const helperScripts = powershellBlocks
     ),
   );
 
+const pwsh = getPwshAvailability();
+
 describe("Task10 PowerShell 环境变量恢复 helper", () => {
-  it("三个独立代码块都在子进程中正确恢复 absent、empty 和 nonempty Process 变量", () => {
-    expect(helperScripts).toHaveLength(3);
+  it.runIf(process.platform === "win32")(
+    "Windows 本地清理门禁具备 PowerShell 7",
+    () => {
+      expect(pwsh.available, pwsh.reason).toBe(true);
+    },
+    PWSH_TEST_TIMEOUT_MS,
+  );
 
-    for (const [index, helperScript] of helperScripts.entries()) {
-      expect(helperScript).toContain("function Restore-ProcessEnv");
+  it.runIf(process.platform === "win32" && pwsh.available)(
+    "三个独立代码块都在子进程中正确恢复 absent、empty 和 nonempty Process 变量",
+    () => {
+      expect(helperScripts).toHaveLength(3);
 
-      const script = `
+      for (const [index, helperScript] of helperScripts.entries()) {
+        expect(helperScript).toContain("function Restore-ProcessEnv");
+
+        const script = `
 $ErrorActionPreference = 'Stop'
 ${helperScript}
 
@@ -87,16 +104,12 @@ finally {
 }
 `;
 
-      const result = spawnSync(
-        "pwsh",
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-        { encoding: "utf8" },
-      );
-
-      const blockLabel = `PowerShell block ${index + 1}`;
-      expect(result.error, blockLabel).toBeUndefined();
-      expect(result.status, `${blockLabel}: ${result.stderr}`).toBe(0);
-      expect(result.stdout, blockLabel).toContain("ENV-RESTORE-OK");
-    }
-  });
+        const result = runPwsh(script);
+        const blockLabel = `PowerShell block ${index + 1}`;
+        expectPwshSucceeded(blockLabel, result);
+        expect(result.stdout, blockLabel).toContain("ENV-RESTORE-OK");
+      }
+    },
+    PWSH_TEST_TIMEOUT_MS,
+  );
 });

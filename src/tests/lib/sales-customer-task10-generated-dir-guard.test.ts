@@ -1,8 +1,13 @@
 // @vitest-environment node
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+  expectPwshSucceeded,
+  getPwshAvailability,
+  PWSH_TEST_TIMEOUT_MS,
+  runPwsh,
+} from "./support/pwsh";
 
 const plan = readFileSync(
   path.join(
@@ -27,8 +32,10 @@ const guardScripts = powershellBlocks
     ),
   );
 
+const pwsh = getPwshAvailability();
+
 describe("Task10 生成目录删除保护", () => {
-  it.runIf(process.platform === "win32")(
+  it.runIf(process.platform === "win32" && pwsh.available)(
     "三个独立代码块都拒绝删除包含嵌套 junction 的生成目录",
     () => {
       expect(guardScripts).toHaveLength(3);
@@ -89,17 +96,12 @@ finally {
 }
 `;
 
-        const result = spawnSync(
-          "pwsh",
-          ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-          { encoding: "utf8" },
-        );
-
+        const result = runPwsh(script);
         const blockLabel = `PowerShell block ${index + 1}`;
-        expect(result.error, blockLabel).toBeUndefined();
-        expect(result.status, `${blockLabel}: ${result.stderr}`).toBe(0);
+        expectPwshSucceeded(blockLabel, result);
         expect(result.stdout, blockLabel).toContain("NESTED-REPARSE-REJECTED");
       }
     },
+    PWSH_TEST_TIMEOUT_MS,
   );
 });
