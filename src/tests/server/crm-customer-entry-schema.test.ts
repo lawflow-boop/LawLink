@@ -3,6 +3,7 @@ import {
   customerEntryLeadSchema,
   enterpriseCustomerCreateSchema,
   individualCustomerCreateSchema,
+  salesIndividualDuplicateSearchSchema,
   salesCustomerSearchSchema,
 } from "@/server/crm/customer-entry/schemas";
 import {
@@ -15,6 +16,8 @@ import type {
   EnterpriseCustomerCreateParsed,
   IndividualCustomerCreateInput,
   IndividualCustomerCreateParsed,
+  SalesIndividualDuplicateSearchInput,
+  SalesIndividualDuplicateSearchParsed,
   SalesCustomerSearchInput,
   SalesCustomerSearchParsed,
 } from "@/server/crm/customer-entry/schemas";
@@ -304,6 +307,55 @@ describe("销售快捷建档输入", () => {
         type: "OTHER",
         query: "测试企业",
       }).success,
+    ).toBe(false);
+  });
+
+  it("个人查重 schema 只接受安全的可选姓名或手机号", () => {
+    const nameInput: SalesIndividualDuplicateSearchInput = {
+      name: "张三",
+    };
+    const phoneInput: SalesIndividualDuplicateSearchInput = {
+      phone: "+86 (138) 0000-0000",
+    };
+
+    const parsedName: SalesIndividualDuplicateSearchParsed =
+      salesIndividualDuplicateSearchSchema.parse(nameInput);
+    const parsedPhone: SalesIndividualDuplicateSearchParsed =
+      salesIndividualDuplicateSearchSchema.parse(phoneInput);
+
+    expect(parsedName).toEqual({ name: "张三" });
+    expect(parsedPhone).toEqual({
+      phone: "+86 (138) 0000-0000",
+    });
+  });
+
+  it.each([
+    { label: "null", input: null },
+    { label: "undefined", input: undefined },
+    { label: "空对象", input: {} },
+    {
+      label: "未知字段",
+      input: { name: "张三", role: "SUPER_ADMIN" },
+    },
+    {
+      label: "121 字符姓名",
+      input: { name: "张".repeat(121) },
+    },
+    {
+      label: "超长手机号",
+      input: { phone: "1".repeat(31) },
+    },
+    {
+      label: "非法手机号",
+      input: { name: "张三", phone: "not-a-phone" },
+    },
+    {
+      label: "不可见姓名",
+      input: { name: "\u200B\u2066" },
+    },
+  ])("个人查重 schema 拒绝 $label", ({ input }) => {
+    expect(
+      salesIndividualDuplicateSearchSchema.safeParse(input).success,
     ).toBe(false);
   });
 

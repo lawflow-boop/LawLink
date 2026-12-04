@@ -1265,7 +1265,7 @@ git commit -m "feat: add individual customer entry form"
 - Create: `src/tests/app/crm-lead-detail-contact.test.tsx`
 - Create: `src/tests/app/crm-lead-card-contact.test.tsx`
 - Modify: `src/tests/server/crm-leads.test.ts`
-- Test: `src/tests/app/crm-customer-create-submit.test.tsx`
+- Create: `src/tests/app/crm-customer-create-submit.test.tsx`
 
 **Step 1: Write failing tests**
 
@@ -1277,6 +1277,12 @@ Cover:
 - Success routes to `/crm/leads/{leadId}`.
 - `OWN_OPEN` routes to the existing lead.
 - Server `ActionError` is displayed without a false success toast.
+- In `src/tests/app/crm-customer-create-submit.test.tsx`, keep an executable
+  test named “生产 Flight digest 错误显示中文且无虚假成功”: reject the mocked
+  server action with a generic `Error("Minified React error #441")` carrying
+  `digest: "ACTION_ERROR:..."`, assert the page renders the digest's Chinese
+  message through `actionErrorMessage`, and assert `router.push` plus the
+  success toast are not called.
 - Offline submit shows “新增客户需要联网完成” and does not call `queueCrmActivity`.
 - Claimed owner Leads prefer `lead.contactPhone`; load only fall back to
   `client.phone` when the snapshot phone is empty, and render it in list/detail/dialer.
@@ -1309,6 +1315,9 @@ npx vitest run src/tests/app/crm-customer-create-submit.test.tsx
   ```
 - On desktop, render the submit action inside the right form panel.
 - Disable the submit action while pending and show text feedback.
+- On rejected server actions, read the user-facing message with
+  `actionErrorMessage`; the same mapping path must cover production Flight
+  digest errors rather than relying on `Error.message`.
 - Use `router.push` for the returned lead ID and `router.refresh`.
 
 **Step 4: Run green test**
@@ -1399,6 +1408,9 @@ Follow existing PostgreSQL integration-test guard patterns. Verify:
 9. SalesLead contact snapshots (`contactName` / `contactPhone`) are written in
    the same transaction; OWN_OPEN updates the locked owned Lead, and replay or
    a failed operation does not create an extra Lead or duplicate an update.
+10. Individual duplicate search sets transaction-local `statement_timeout`
+    before its broad candidate query, still exact-reviews all candidates in
+    memory, and never adds a SQL `LIMIT` that can hide a later true match.
 
 **Step 2: Confirm failure**
 
@@ -1414,6 +1426,11 @@ Expected: missing service or failing assertions.
 - For OWN_OPEN, lock and re-check the open Lead before updating only its contact
   snapshot; never change owner/stage, and do not lock unrelated tables.
 - Keep source creation and audit on the same transaction client.
+- Keep `set_config('statement_timeout', ..., true)` inside the individual-search
+  transaction. Do not change instance/global PostgreSQL settings.
+- Record the scale follow-up for Task 17: normalized/expression indexes or
+  normalized search keys, plus a global infrastructure-level limiter whose
+  threshold is validated under realistic client volume.
 
 **Step 4: Run green test**
 
@@ -1498,7 +1515,7 @@ git commit -m "docs: verify sales customer quick create"
 **Step 1: Run targeted suites**
 
 ```powershell
-npx vitest run src/tests/server/crm-customer-entry-schema.test.ts src/tests/server/crm-customer-entry-status.test.ts src/tests/server/crm-customer-entry-search.test.ts src/tests/server/crm-customer-entry-create.test.ts src/tests/app/crm-customer-enterprise-picker.test.tsx src/tests/app/crm-customer-individual-form.test.tsx src/tests/app/crm-customer-create-submit.test.tsx
+npx vitest run src/tests/server/crm-customer-entry-schema.test.ts src/tests/server/crm-customer-entry-status.test.ts src/tests/server/crm-customer-entry-actions.test.ts src/tests/server/crm-customer-entry-search.test.ts src/tests/server/crm-customer-entry-create.test.ts src/tests/app/crm-customer-enterprise-picker.test.tsx src/tests/app/crm-customer-individual-form.test.tsx src/tests/app/crm-customer-create-submit.test.tsx
 ```
 
 **Step 2: Run regression suites**
@@ -1529,6 +1546,13 @@ Report:
 - build result
 - browser verification result
 - known limitations
+- Known limitation: individual duplicate-search throttling is an in-process
+  fixed-window guard keyed by user and action. It caps one application process
+  but is not a global hard limit across multiple instances or workers.
+- Scale gate: before multi-instance/high-volume rollout, add normalized search
+  keys or expression indexes and an infrastructure-level limiter; validate the
+  threshold and 3-second transaction-local `statement_timeout` under
+  production-representative client volume.
 - Known limitation: existing soft-deleted Clients may still retain open Leads;
   customer-deletion cleanup/enforcement is a separate follow-up outside this release.
 - deployment status

@@ -1,5 +1,11 @@
 import { salesLeadFieldsSchema } from "@/server/crm/schemas";
+import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
 import { z } from "zod";
+
+export const INDIVIDUAL_DUPLICATE_INPUT_INVALID =
+  "请至少填写姓名或有效手机号";
+export const INDIVIDUAL_NAME_MAX_LENGTH = 120;
+export const INDIVIDUAL_PHONE_MAX_LENGTH = 30;
 
 function requiredText(label: string, maxLength: number) {
   return z
@@ -7,16 +13,16 @@ function requiredText(label: string, maxLength: number) {
       required_error: `请填写${label}`,
       invalid_type_error: `${label}格式不正确`,
     })
-    .trim()
-    .min(1, `请填写${label}`)
-    .max(maxLength, `${label}最多 ${maxLength} 个字符`);
+    .max(maxLength, `${label}最多 ${maxLength} 个字符`)
+    .transform((value) => value.trim())
+    .pipe(z.string().min(1, `请填写${label}`));
 }
 
 function optionalText(label: string, maxLength: number) {
   return z
     .string({ invalid_type_error: `${label}格式不正确` })
-    .trim()
     .max(maxLength, `${label}最多 ${maxLength} 个字符`)
+    .transform((value) => value.trim())
     .optional();
 }
 
@@ -58,8 +64,8 @@ export const individualCustomerCreateSchema = z
   .object(
     {
       kind: z.literal("INDIVIDUAL", { errorMap: customerKindErrorMap }),
-      name: requiredText("客户姓名", 120),
-      phone: requiredText("手机号", 30),
+      name: requiredText("客户姓名", INDIVIDUAL_NAME_MAX_LENGTH),
+      phone: requiredText("手机号", INDIVIDUAL_PHONE_MAX_LENGTH),
       address: optionalText("地址", 200),
       gender: z
         .enum(["MALE", "FEMALE", ""], {
@@ -95,15 +101,50 @@ export const salesCustomerSearchSchema = z
       }),
       query: z
         .string({ invalid_type_error: "检索关键词格式不正确" })
-        .trim()
         .max(100, "检索关键词最多 100 个字符")
+        .transform((value) => value.normalize("NFKC").trim())
         .default(""),
-      name: optionalText("客户姓名", 120),
-      phone: optionalText("手机号", 30),
+      name: optionalText("客户姓名", INDIVIDUAL_NAME_MAX_LENGTH),
+      phone: optionalText("手机号", INDIVIDUAL_PHONE_MAX_LENGTH),
     },
     { invalid_type_error: "检索条件格式不正确" },
   )
   .strict("检索条件包含不支持的字段");
+
+function hasVisibleIndividualName(value: string | undefined) {
+  return Boolean(
+    value && /[^\s\p{Cc}\p{Cf}]/u.test(value),
+  );
+}
+
+export const salesIndividualDuplicateSearchSchema =
+  salesCustomerSearchSchema
+    .pick({ name: true, phone: true })
+    .strict("个人查重条件包含不支持的字段")
+    .superRefine((data, ctx) => {
+      const normalizedPhone = data.phone
+        ? normalizeEnterprisePhone(data.phone)
+        : null;
+
+      if (data.phone && !normalizedPhone) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["phone"],
+          message: INDIVIDUAL_DUPLICATE_INPUT_INVALID,
+        });
+      }
+
+      if (
+        !hasVisibleIndividualName(data.name) &&
+        !normalizedPhone
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["name"],
+          message: INDIVIDUAL_DUPLICATE_INPUT_INVALID,
+        });
+      }
+    });
 
 export type CustomerEntryLeadInput = z.input<
   typeof customerEntryLeadSchema
@@ -134,4 +175,10 @@ export type SalesCustomerSearchInput = z.input<
 >;
 export type SalesCustomerSearchParsed = z.output<
   typeof salesCustomerSearchSchema
+>;
+export type SalesIndividualDuplicateSearchInput = z.input<
+  typeof salesIndividualDuplicateSearchSchema
+>;
+export type SalesIndividualDuplicateSearchParsed = z.output<
+  typeof salesIndividualDuplicateSearchSchema
 >;

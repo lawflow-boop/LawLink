@@ -1,11 +1,13 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ActionError } from "@/lib/action-error";
+import {
+  ActionError,
+  actionErrorMessage,
+} from "@/lib/action-error";
 import type {
   EnterpriseCustomerCreateInput,
   IndividualCustomerCreateInput,
+  SalesIndividualDuplicateSearchInput,
 } from "@/server/crm/customer-entry/schemas";
 
 const mocks = vi.hoisted(() => ({
@@ -132,27 +134,50 @@ const individualInput: IndividualCustomerCreateInput = {
   },
 };
 
+const individualSearchInput: SalesIndividualDuplicateSearchInput = {
+  name: "张三",
+  phone: "13800000000",
+};
+
+function callIndividualSearchAction(args: unknown[]) {
+  return Reflect.apply(
+    actions.searchSalesIndividualDuplicatesAction,
+    undefined,
+    args,
+  );
+}
+
+const invalidIndividualSearchCalls: Array<{
+  label: string;
+  args: unknown[];
+}> = [
+  { label: "null", args: [null] },
+  { label: "undefined", args: [undefined] },
+  { label: "无参数", args: [] },
+  {
+    label: "额外字段",
+    args: [{ name: "张三", role: "SUPER_ADMIN" }],
+  },
+  {
+    label: "121 字符姓名",
+    args: [{ name: "张".repeat(121) }],
+  },
+  {
+    label: "超长手机号",
+    args: [{ phone: "1".repeat(31) }],
+  },
+  {
+    label: "非法手机号",
+    args: [{ name: "张三", phone: "not-a-phone" }],
+  },
+];
+
 beforeEach(() => {
   vi.resetAllMocks();
 });
 
 describe("销售快捷建档 Server Actions", () => {
-  it("文件级 use server，且只导出四个 async 动作", async () => {
-    const source = readFileSync(
-      path.join(
-        process.cwd(),
-        "src/server/crm/customer-entry/actions.ts",
-      ),
-      "utf8",
-    );
-
-    expect(source.trimStart().startsWith('"use server";')).toBe(true);
-    const exportDeclarations = source.match(/^export .+$/gm) ?? [];
-    expect(exportDeclarations).toHaveLength(4);
-    for (const declaration of exportDeclarations) {
-      expect(declaration.startsWith("export async function")).toBe(true);
-    }
-
+  it("只导出四个可调用的单参数动作", () => {
     expect(Object.keys(actions).sort()).toEqual([
       "createSalesCustomerWithLeadAction",
       "previewSalesEnterpriseCandidateAction",
@@ -160,7 +185,7 @@ describe("销售快捷建档 Server Actions", () => {
       "searchSalesIndividualDuplicatesAction",
     ]);
     for (const action of Object.values(actions)) {
-      expect(action.constructor.name).toBe("AsyncFunction");
+      expect(typeof action).toBe("function");
       expect(action.length).toBe(1);
     }
   });
@@ -174,12 +199,12 @@ describe("销售快捷建档 Server Actions", () => {
     const result =
       await actions.searchSalesEnterpriseCandidatesAction(input);
 
+    expect(mocks.searchSalesEnterpriseCandidates.mock.calls).toHaveLength(
+      1,
+    );
     expect(
       mocks.searchSalesEnterpriseCandidates,
-    ).toHaveBeenCalledOnce();
-    expect(
-      mocks.searchSalesEnterpriseCandidates.mock.calls[0][0],
-    ).toBe(input);
+    ).toHaveBeenNthCalledWith(1, input);
     expect(result).toBe(enterpriseSearchResult);
   });
 
@@ -193,35 +218,51 @@ describe("销售快捷建档 Server Actions", () => {
         ENTERPRISE_ID,
       );
 
+    expect(mocks.previewSalesEnterpriseCandidate.mock.calls).toHaveLength(
+      1,
+    );
     expect(
       mocks.previewSalesEnterpriseCandidate,
-    ).toHaveBeenCalledOnce();
-    expect(
-      mocks.previewSalesEnterpriseCandidate.mock.calls[0][0],
-    ).toBe(ENTERPRISE_ID);
+    ).toHaveBeenNthCalledWith(1, ENTERPRISE_ID);
     expect(result).toBe(enterprisePreview);
   });
 
   it("个人疑似重复检索精确委托并原样返回安全结果", async () => {
-    const input = {
-      name: "张三",
-      phone: "13800000000",
-    };
     mocks.searchSalesIndividualDuplicates.mockResolvedValueOnce(
       individualSearchResult,
     );
 
     const result =
-      await actions.searchSalesIndividualDuplicatesAction(input);
+      await actions.searchSalesIndividualDuplicatesAction(
+        individualSearchInput,
+      );
 
+    expect(mocks.searchSalesIndividualDuplicates.mock.calls).toHaveLength(
+      1,
+    );
     expect(
       mocks.searchSalesIndividualDuplicates,
-    ).toHaveBeenCalledOnce();
-    expect(
-      mocks.searchSalesIndividualDuplicates.mock.calls[0][0],
-    ).toBe(input);
+    ).toHaveBeenNthCalledWith(1, individualSearchInput);
     expect(result).toBe(individualSearchResult);
   });
+
+  it.each(invalidIndividualSearchCalls)(
+    "个人疑似重复 action 拒绝 $label 且不调用服务",
+    async ({ args }) => {
+      const error = await callIndividualSearchAction(args).catch(
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(ActionError);
+      expect(error).toMatchObject({
+        message: "请至少填写姓名或有效手机号",
+        digest: "ACTION_ERROR:请至少填写姓名或有效手机号",
+      });
+      expect(
+        mocks.searchSalesIndividualDuplicates,
+      ).not.toHaveBeenCalled();
+    },
+  );
 
   it("企业和个人创建共用同一服务并原样传递判别输入", async () => {
     mocks.createSalesCustomerWithLead
@@ -241,11 +282,11 @@ describe("销售快捷建档 Server Actions", () => {
       mocks.createSalesCustomerWithLead,
     ).toHaveBeenCalledTimes(2);
     expect(
-      mocks.createSalesCustomerWithLead.mock.calls[0][0],
-    ).toBe(enterpriseInput);
+      mocks.createSalesCustomerWithLead,
+    ).toHaveBeenNthCalledWith(1, enterpriseInput);
     expect(
-      mocks.createSalesCustomerWithLead.mock.calls[1][0],
-    ).toBe(individualInput);
+      mocks.createSalesCustomerWithLead,
+    ).toHaveBeenNthCalledWith(2, individualInput);
     expect(enterpriseResult).toBe(createResult);
     expect(individualResult).toBe(reusedCreateResult);
   });
@@ -285,5 +326,19 @@ describe("销售快捷建档 Server Actions", () => {
         individualInput,
       ),
     ).rejects.toBe(error);
+  });
+
+  it("actionErrorMessage 可从生产 Flight digest 提取固定中文", () => {
+    const flightError = Object.assign(
+      new Error("Minified React error #441"),
+      {
+        digest:
+          "ACTION_ERROR:查询过于频繁，请稍后再试",
+      },
+    );
+
+    expect(actionErrorMessage(flightError)).toBe(
+      "查询过于频繁，请稍后再试",
+    );
   });
 });

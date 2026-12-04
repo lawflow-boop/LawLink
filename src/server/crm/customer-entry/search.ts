@@ -32,16 +32,28 @@ import {
   individualPhoneAliases,
   normalizeIndividualName,
 } from "@/server/crm/customer-entry/individual-match";
+import {
+  INDIVIDUAL_DUPLICATE_INPUT_INVALID,
+  INDIVIDUAL_NAME_MAX_LENGTH,
+  salesIndividualDuplicateSearchSchema,
+  type SalesIndividualDuplicateSearchInput,
+} from "@/server/crm/customer-entry/schemas";
 
 const ENTERPRISE_NOT_FOUND = "企业档案不存在";
 const ENTERPRISE_SEARCH_INPUT_INVALID = "企业检索条件无效";
 const ENTERPRISE_SEARCH_FAILED = "企业档案检索失败";
 const ENTERPRISE_PREVIEW_INPUT_INVALID = "企业档案编号无效";
 const ENTERPRISE_PREVIEW_FAILED = "企业档案读取失败";
-const INDIVIDUAL_DUPLICATE_INPUT_INVALID =
-  "请至少填写姓名或有效手机号";
 const INDIVIDUAL_DUPLICATE_SEARCH_FAILED = "个人客户疑似重复检索失败";
 const MAX_QUERY_LENGTH = 100;
+const INDIVIDUAL_DUPLICATE_RATE_LIMIT_ACTION =
+  "searchSalesIndividualDuplicates";
+export const INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX = 20;
+export const INDIVIDUAL_DUPLICATE_RATE_LIMIT_WINDOW_MS = 60_000;
+export const INDIVIDUAL_DUPLICATE_STATEMENT_TIMEOUT_MS = 3_000;
+export const INDIVIDUAL_DUPLICATE_TRANSACTION_TIMEOUT_MS = 5_000;
+const INDIVIDUAL_DUPLICATE_RATE_LIMIT_MESSAGE =
+  "查询过于频繁，请稍后再试";
 
 const searchInputSchema = z
   .object({
@@ -106,8 +118,21 @@ type PreviewEnterpriseRow = Prisma.EnterpriseArchiveGetPayload<{
 
 export type SalesCustomerSearchDatabase = Pick<
   PrismaClient,
-  "client" | "enterpriseArchive" | "$queryRaw"
+  "client" | "enterpriseArchive" | "$queryRaw" | "$transaction"
 >;
+
+export type SalesCustomerEntryRateLimitEntry = {
+  startedAt: number;
+  count: number;
+};
+
+export type SalesCustomerEntryRateLimitStore = Map<
+  string,
+  SalesCustomerEntryRateLimitEntry
+>;
+
+const salesCustomerEntryRateLimitStore: SalesCustomerEntryRateLimitStore =
+  new Map();
 
 export type SalesCustomerSearchDeps = {
   requireCrmSession?: typeof requireCrmSession;
@@ -118,6 +143,10 @@ export type SalesCustomerSearchDeps = {
   db?: SalesCustomerSearchDatabase;
   decryptUscc?: typeof decryptEnterpriseUscc;
   auditStrict?: typeof auditStrict;
+  now?: () => number;
+  rateLimitStore?: SalesCustomerEntryRateLimitStore;
+  normalizeIndividualName?: typeof normalizeIndividualName;
+  individualPhoneAliases?: typeof individualPhoneAliases;
 };
 
 export type SalesEnterpriseCandidate = EnterpriseSearchItem & {
@@ -172,6 +201,35 @@ type RankedIndividualDuplicate = {
   updatedAt: Date;
   strong: boolean;
 };
+
+function enforceIndividualDuplicateRateLimit(
+  userId: string,
+  deps: SalesCustomerSearchDeps,
+) {
+  const store =
+    deps.rateLimitStore ?? salesCustomerEntryRateLimitStore;
+  const now = (deps.now ?? Date.now)();
+  const key = `${userId}:${INDIVIDUAL_DUPLICATE_RATE_LIMIT_ACTION}`;
+  const current = store.get(key);
+
+  if (
+    !current ||
+    now < current.startedAt ||
+    now - current.startedAt >=
+      INDIVIDUAL_DUPLICATE_RATE_LIMIT_WINDOW_MS
+  ) {
+    store.set(key, { startedAt: now, count: 1 });
+    return;
+  }
+
+  if (current.count >= INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX) {
+    throw new ActionError(INDIVIDUAL_DUPLICATE_RATE_LIMIT_MESSAGE);
+  }
+  store.set(key, {
+    startedAt: current.startedAt,
+    count: current.count + 1,
+  });
+}
 
 function emptySearchResult(): SalesEnterpriseSearchResult {
   return {
@@ -261,6 +319,9 @@ function clientIdentityBlind(value: string): string {
 }
 
 function sanitizeIndividualDisplayName(value: string): string {
+  if (value.length > INDIVIDUAL_NAME_MAX_LENGTH) {
+    return "***";
+  }
   const cleaned = value
     .normalize("NFKC")
     .replace(/[\p{Cc}\p{Cf}]+/gu, "")
@@ -339,18 +400,26 @@ export async function searchSalesEnterpriseCandidates(
 }
 
 export async function searchSalesIndividualDuplicates(
-  input: { name?: string; phone?: string },
+  input: SalesIndividualDuplicateSearchInput,
   deps: SalesCustomerSearchDeps = {},
 ): Promise<SalesIndividualDuplicateSearchResult> {
   const { session } = await (
     deps.requireCrmSession ?? requireCrmSession
   )("crm.write");
 
-  const normalizedName = normalizeIndividualName(input.name);
-  const phoneAliases = individualPhoneAliases(input.phone);
-  if (!normalizedName && phoneAliases.length === 0) {
+  const parsed = salesIndividualDuplicateSearchSchema.safeParse(input);
+  if (!parsed.success) {
     throw new ActionError(INDIVIDUAL_DUPLICATE_INPUT_INVALID);
   }
+  enforceIndividualDuplicateRateLimit(session.user.id, deps);
+
+  const data = parsed.data;
+  const normalizedName = (
+    deps.normalizeIndividualName ?? normalizeIndividualName
+  )(data.name);
+  const phoneAliases = (
+    deps.individualPhoneAliases ?? individualPhoneAliases
+  )(data.phone);
 
   const db =
     deps.db ?? (prisma as unknown as SalesCustomerSearchDatabase);
@@ -361,20 +430,36 @@ export async function searchSalesIndividualDuplicates(
     // expression indexes. This deliberately has no SQL LIMIT: the broad predicate
     // can include extension-format false positives that must receive the exact
     // normalizeEnterprisePhone review in memory before the final top-10 slice.
-    // Revisit with functional indexes/statement limits if client volume grows.
-    const candidateRows = await db.$queryRaw<
-      IndividualDuplicateCandidateIdRow[]
-    >(buildIndividualDuplicateCandidateIdsQuery({
-      normalizedName,
-      phoneAliases,
-    }));
-    if (candidateRows.length === 0) {
-      items = [];
-    } else {
+    // The transaction-local statement_timeout bounds pathological scans. Before
+    // high-volume or multi-instance rollout, add normalized/expression indexes
+    // and an infrastructure-level limiter; a SQL LIMIT would still be invalid.
+    const candidates = await db.$transaction(async (tx) => {
+      await tx.$queryRaw(Prisma.sql`
+        SELECT set_config(
+          'statement_timeout',
+          ${`${INDIVIDUAL_DUPLICATE_STATEMENT_TIMEOUT_MS}ms`},
+          true
+        )
+      `);
+      const candidateRows = await tx.$queryRaw<
+        IndividualDuplicateCandidateIdRow[]
+      >(
+        buildIndividualDuplicateCandidateIdsQuery({
+          normalizedName,
+          phoneAliases,
+        }),
+      );
+      if (candidateRows.length === 0) {
+        return {
+          candidateRows,
+          rows: [] as IndividualDuplicateRow[],
+        };
+      }
+
       const candidateIds = [
         ...new Set(candidateRows.map((row) => row.id)),
       ];
-      const rows: IndividualDuplicateRow[] = await db.client.findMany({
+      const rows = await tx.client.findMany({
         where: {
           id: { in: candidateIds },
           type: "INDIVIDUAL",
@@ -382,7 +467,22 @@ export async function searchSalesIndividualDuplicates(
         },
         select: individualDuplicateSelect,
       });
-      const rowsById = new Map(rows.map((row) => [row.id, row]));
+      return { candidateRows, rows };
+    }, {
+      timeout: INDIVIDUAL_DUPLICATE_TRANSACTION_TIMEOUT_MS,
+    });
+
+    if (candidates.candidateRows.length === 0) {
+      items = [];
+    } else {
+      const candidateIds = [
+        ...new Set(
+          candidates.candidateRows.map((row) => row.id),
+        ),
+      ];
+      const rowsById = new Map(
+        candidates.rows.map((row) => [row.id, row]),
+      );
       const identityMatcher = createIndividualIdentityMatcher(
         normalizedName,
         phoneAliases,

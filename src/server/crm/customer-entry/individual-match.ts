@@ -1,9 +1,12 @@
 import { Prisma } from "@prisma/client";
 import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
+import {
+  INDIVIDUAL_NAME_MAX_LENGTH,
+  INDIVIDUAL_PHONE_MAX_LENGTH,
+} from "@/server/crm/customer-entry/schemas";
 import { openSalesLeadSelect } from "@/server/crm/customer-entry/selectors";
 
 export const INDIVIDUAL_DUPLICATE_LIMIT = 10;
-const MAX_INDIVIDUAL_NAME_LENGTH = 120;
 const INDIVIDUAL_NAME_IGNORABLE_CHARACTERS = [
   0x00ad,
   0x061c,
@@ -47,20 +50,31 @@ export type IndividualIdentityMatch = {
 export function normalizeIndividualName(
   value: string | null | undefined,
 ) {
-  const cleaned =
-    value
-      ?.normalize("NFKC")
-      .replace(INDIVIDUAL_NAME_IGNORABLE, "")
-      .trim() ?? "";
-  if (!cleaned || [...cleaned].length > MAX_INDIVIDUAL_NAME_LENGTH) {
+  if (
+    typeof value !== "string" ||
+    value.length > INDIVIDUAL_NAME_MAX_LENGTH
+  ) {
     return null;
   }
-  return cleaned;
+  const cleaned =
+    value
+      .normalize("NFKC")
+      .replace(INDIVIDUAL_NAME_IGNORABLE, "")
+      .trim();
+  return cleaned && cleaned.length <= INDIVIDUAL_NAME_MAX_LENGTH
+    ? cleaned
+    : null;
 }
 
 export function normalizeIndividualPhone(
   value: string | null | undefined,
 ) {
+  if (
+    typeof value !== "string" ||
+    value.length > INDIVIDUAL_PHONE_MAX_LENGTH
+  ) {
+    return null;
+  }
   return normalizeEnterprisePhone(value);
 }
 

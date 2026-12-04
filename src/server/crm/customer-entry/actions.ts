@@ -1,12 +1,18 @@
 "use server";
 
+import { ActionError } from "@/lib/action-error";
 import {
   previewSalesEnterpriseCandidate,
   searchSalesEnterpriseCandidates,
   searchSalesIndividualDuplicates,
 } from "@/server/crm/customer-entry/search";
 import { createSalesCustomerWithLead } from "@/server/crm/customer-entry/create";
-import type { SalesCustomerCreateInput } from "@/server/crm/customer-entry/schemas";
+import {
+  INDIVIDUAL_DUPLICATE_INPUT_INVALID,
+  salesIndividualDuplicateSearchSchema,
+  type SalesCustomerCreateInput,
+  type SalesIndividualDuplicateSearchInput,
+} from "@/server/crm/customer-entry/schemas";
 
 export async function searchSalesEnterpriseCandidatesAction(input: {
   query: string;
@@ -20,10 +26,14 @@ export async function previewSalesEnterpriseCandidateAction(
   return previewSalesEnterpriseCandidate(enterpriseId);
 }
 
-export async function searchSalesIndividualDuplicatesAction(input: {
-  name?: string;
-  phone?: string;
-}) {
+export async function searchSalesIndividualDuplicatesAction(
+  input: SalesIndividualDuplicateSearchInput,
+) {
+  const parsed =
+    salesIndividualDuplicateSearchSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ActionError(INDIVIDUAL_DUPLICATE_INPUT_INVALID);
+  }
   return searchSalesIndividualDuplicates(input);
 }
 

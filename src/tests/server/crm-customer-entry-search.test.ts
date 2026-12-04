@@ -7,11 +7,19 @@ import { ActionError } from "@/lib/action-error";
 import { normalizeIdNumber } from "@/lib/clients/identity";
 import { blindIdNumber } from "@/lib/clients/id-number-crypto";
 import {
+  INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX,
+  INDIVIDUAL_DUPLICATE_RATE_LIMIT_WINDOW_MS,
+  INDIVIDUAL_DUPLICATE_STATEMENT_TIMEOUT_MS,
+  INDIVIDUAL_DUPLICATE_TRANSACTION_TIMEOUT_MS,
   previewSalesEnterpriseCandidate,
   searchSalesEnterpriseCandidates,
   searchSalesIndividualDuplicates,
   type SalesCustomerSearchDeps,
 } from "@/server/crm/customer-entry/search";
+import {
+  individualPhoneAliases as actualIndividualPhoneAliases,
+  normalizeIndividualName as actualNormalizeIndividualName,
+} from "@/server/crm/customer-entry/individual-match";
 
 const USER_ID = "cmcrmuser0000000000000001";
 const OTHER_USER_ID = "cmcrmuser0000000000000002";
@@ -72,6 +80,35 @@ function createHarness() {
   const findClients = vi.fn().mockResolvedValue([]);
   const findEnterprise = vi.fn();
   const queryRaw = vi.fn().mockResolvedValue([]);
+  const transactionRaw = vi.fn(
+    async (sql: { text?: string }) => {
+      if (sql.text?.includes("statement_timeout")) {
+        return [{ setConfig: "3000ms" }];
+      }
+      return queryRaw(sql);
+    },
+  );
+  const transaction = vi.fn(
+    async (
+      work: (tx: {
+        $queryRaw: typeof transactionRaw;
+        client: { findMany: typeof findClients };
+      }) => Promise<unknown>,
+    ) =>
+      work({
+        $queryRaw: transactionRaw,
+        client: { findMany: findClients },
+      }),
+  );
+  let currentTime = 0;
+  const now = vi.fn(() => currentTime);
+  const rateLimitStore = new Map();
+  const normalizeIndividualName = vi.fn(
+    actualNormalizeIndividualName,
+  );
+  const individualPhoneAliases = vi.fn(
+    actualIndividualPhoneAliases,
+  );
   const auditStrict = vi.fn().mockResolvedValue(undefined);
   const decryptUscc = vi.fn((ciphertext: string) =>
     ciphertext === "sealed-uscc" ? FULL_USCC : ciphertext,
@@ -84,7 +121,12 @@ function createHarness() {
       client: { findMany: findClients },
       enterpriseArchive: { findFirst: findEnterprise },
       $queryRaw: queryRaw,
+      $transaction: transaction,
     },
+    now,
+    rateLimitStore,
+    normalizeIndividualName,
+    individualPhoneAliases,
     decryptUscc,
     auditStrict,
   } as unknown as SalesCustomerSearchDeps;
@@ -95,10 +137,19 @@ function createHarness() {
     decryptUscc,
     findClients,
     findEnterprise,
+    individualPhoneAliases,
+    normalizeIndividualName,
+    now,
     queryRaw,
+    rateLimitStore,
     requireCrmSession,
     requireEnterpriseSession,
     searchEnterprises,
+    setNow(value: number) {
+      currentTime = value;
+    },
+    transaction,
+    transactionRaw,
   };
 }
 
@@ -429,8 +480,143 @@ describe("销售个人客户疑似重复检索", () => {
         invalid.deps,
       ),
     ).rejects.toThrow("请至少填写姓名或有效手机号");
+    expect(invalid.transaction).not.toHaveBeenCalled();
+    expect(invalid.transactionRaw).not.toHaveBeenCalled();
     expect(invalid.queryRaw).not.toHaveBeenCalled();
     expect(invalid.auditStrict).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "null", input: null },
+    { label: "undefined", input: undefined },
+    {
+      label: "额外字段",
+      input: { name: "张三", role: "SUPER_ADMIN" },
+    },
+    {
+      label: "121 字符姓名",
+      input: { name: "张".repeat(121) },
+    },
+    {
+      label: "超长手机号",
+      input: { phone: "1".repeat(31) },
+    },
+    {
+      label: "非法手机号",
+      input: { name: "张三", phone: "not-a-phone" },
+    },
+  ])(
+    "个人查重 service 拒绝 $label，且不归一、不查库、不审计",
+    async ({ input }) => {
+      const harness = createHarness();
+      const error = await Reflect.apply(
+        searchSalesIndividualDuplicates,
+        undefined,
+        [input, harness.deps],
+      ).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ActionError);
+      expect(error).toMatchObject({
+        message: "请至少填写姓名或有效手机号",
+        digest: "ACTION_ERROR:请至少填写姓名或有效手机号",
+      });
+      expect(harness.requireCrmSession).toHaveBeenCalledWith(
+        "crm.write",
+      );
+      expect(harness.transaction).not.toHaveBeenCalled();
+      expect(harness.transactionRaw).not.toHaveBeenCalled();
+      expect(harness.queryRaw).not.toHaveBeenCalled();
+      expect(harness.auditStrict).not.toHaveBeenCalled();
+      expect(harness.normalizeIndividualName).not.toHaveBeenCalled();
+      expect(harness.individualPhoneAliases).not.toHaveBeenCalled();
+    },
+  );
+
+  it("按用户和动作限流，超限不查库且窗口到期后恢复", async () => {
+    const harness = createHarness();
+    const windowStart = Date.parse("2026-12-05T00:00:00.000Z");
+    harness.setNow(windowStart);
+
+    for (let index = 0; index < INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX; index += 1) {
+      await expect(
+        searchSalesIndividualDuplicates(
+          { name: `查询客户${index}` },
+          harness.deps,
+        ),
+      ).resolves.toEqual({ items: [] });
+    }
+    expect(harness.queryRaw).toHaveBeenCalledTimes(
+      INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX,
+    );
+    expect(harness.auditStrict).toHaveBeenCalledTimes(
+      INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX,
+    );
+    expect([...harness.rateLimitStore.keys()]).toEqual([
+      `${USER_ID}:searchSalesIndividualDuplicates`,
+    ]);
+
+    harness.setNow(windowStart + 1_000);
+    const error = await searchSalesIndividualDuplicates(
+      { name: "超限查询" },
+      harness.deps,
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ActionError);
+    expect(error).toMatchObject({
+      message: "查询过于频繁，请稍后再试",
+      digest: "ACTION_ERROR:查询过于频繁，请稍后再试",
+    });
+    expect(harness.transaction).toHaveBeenCalledTimes(
+      INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX,
+    );
+    expect(harness.queryRaw).toHaveBeenCalledTimes(
+      INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX,
+    );
+    expect(harness.auditStrict).toHaveBeenCalledTimes(
+      INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX,
+    );
+
+    harness.setNow(
+      windowStart + INDIVIDUAL_DUPLICATE_RATE_LIMIT_WINDOW_MS,
+    );
+    await expect(
+      searchSalesIndividualDuplicates(
+        { name: "窗口恢复查询" },
+        harness.deps,
+      ),
+    ).resolves.toEqual({ items: [] });
+    expect(harness.queryRaw).toHaveBeenCalledTimes(
+      INDIVIDUAL_DUPLICATE_RATE_LIMIT_MAX + 1,
+    );
+  });
+
+  it("个人查重使用事务级参数化 statement_timeout", async () => {
+    const harness = createHarness();
+
+    await searchSalesIndividualDuplicates(
+      { name: "张三" },
+      harness.deps,
+    );
+
+    expect(harness.transaction).toHaveBeenCalledOnce();
+    expect(harness.transaction.mock.calls[0]?.[1]).toEqual({
+      timeout: INDIVIDUAL_DUPLICATE_TRANSACTION_TIMEOUT_MS,
+    });
+    const timeoutCall = harness.transactionRaw.mock.calls[0]?.[0] as
+      | { strings?: string[]; values?: unknown[] }
+      | undefined;
+    expect(timeoutCall?.strings?.join("")).toContain("set_config");
+    expect(timeoutCall?.strings?.join("")).toContain(
+      "statement_timeout",
+    );
+    expect(timeoutCall?.values).toContain(
+      `${INDIVIDUAL_DUPLICATE_STATEMENT_TIMEOUT_MS}ms`,
+    );
+    expect(timeoutCall?.strings?.join("").toLowerCase()).toContain(
+      "true",
+    );
+    expect(harness.transactionRaw).toHaveBeenCalledTimes(2);
+    expect(harness.queryRaw).toHaveBeenCalledOnce();
   });
 
   it("仅姓名和电话同时语义命中时返回强疑似，并审计安全元数据", async () => {
