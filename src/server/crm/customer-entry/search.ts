@@ -22,6 +22,10 @@ import {
   resolveCustomerRelation,
   type CustomerRelation,
 } from "@/server/crm/customer-entry/status";
+import {
+  customerRelationClientSelect,
+  openSalesLeadSelect,
+} from "@/server/crm/customer-entry/selectors";
 
 const ENTERPRISE_NOT_FOUND = "企业档案不存在";
 const ENTERPRISE_SEARCH_INPUT_INVALID = "企业检索条件无效";
@@ -83,38 +87,13 @@ const enterpriseIdSchema = z
   .transform((value) => value.normalize("NFKC").trim())
   .pipe(z.string().min(1).max(100, ENTERPRISE_PREVIEW_INPUT_INVALID));
 
-const relationClientSelect = {
-  id: true,
-  enterpriseArchiveId: true,
-  idType: true,
-  idNumberBlind: true,
-  deletedAt: true,
-  salesLeads: {
-    where: { closedAt: null },
-    select: {
-      id: true,
-      ownerId: true,
-      closedAt: true,
-    },
-    take: 1,
-  },
-} satisfies Prisma.ClientSelect;
-
 const individualDuplicateSelect = {
   id: true,
   name: true,
   phone: true,
   updatedAt: true,
   deletedAt: true,
-  salesLeads: {
-    where: { closedAt: null },
-    select: {
-      id: true,
-      ownerId: true,
-      closedAt: true,
-    },
-    take: 1,
-  },
+  salesLeads: openSalesLeadSelect,
 } satisfies Prisma.ClientSelect;
 
 const previewEnterpriseSelect = {
@@ -138,7 +117,7 @@ const previewEnterpriseSelect = {
 } satisfies Prisma.EnterpriseArchiveSelect;
 
 type RelationClientRow = Prisma.ClientGetPayload<{
-  select: typeof relationClientSelect;
+  select: typeof customerRelationClientSelect;
 }>;
 
 type IndividualDuplicateRow = Prisma.ClientGetPayload<{
@@ -259,7 +238,7 @@ async function loadRelationClients(
         },
       ],
     },
-    select: relationClientSelect,
+    select: customerRelationClientSelect,
   });
 }
 

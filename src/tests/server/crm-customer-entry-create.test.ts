@@ -6,9 +6,6 @@ import { ZodError } from "zod";
 const mocks = vi.hoisted(() => {
   const tx = {
     $queryRaw: vi.fn(),
-    enterpriseArchive: {
-      findFirst: vi.fn(),
-    },
     client: {
       findMany: vi.fn(),
       create: vi.fn(),
@@ -17,9 +14,6 @@ const mocks = vi.hoisted(() => {
       create: vi.fn(),
     },
     salesLeadOwnershipEvent: {
-      create: vi.fn(),
-    },
-    auditLog: {
       create: vi.fn(),
     },
   };
@@ -124,11 +118,17 @@ const enterpriseInput = {
   },
 };
 
-function uniqueConstraintError(target: string) {
+type UniqueConstraintMeta = {
+  target?: string | string[];
+  constraint?: string;
+  modelName?: string;
+};
+
+function uniqueConstraintError(meta: string | UniqueConstraintMeta) {
   return new Prisma.PrismaClientKnownRequestError("duplicate key", {
     code: "P2002",
     clientVersion: "5.22.0",
-    meta: { target },
+    meta: typeof meta === "string" ? { target: meta } : meta,
   });
 }
 
@@ -406,7 +406,6 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       clientId: CLIENT_ID,
     });
     mocks.tx.salesLeadOwnershipEvent.create.mockResolvedValue({});
-    mocks.tx.auditLog.create.mockResolvedValue({});
   });
 
   it("新企业创建客户、销售机会、归属事件和审计", async () => {
@@ -505,6 +504,20 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       "CRM_CUSTOMER_CREATE",
       "CRM_SALES_LEAD_CREATE",
     ]);
+    const salesLeadAudit = mocks.auditTx.mock.calls.find(
+      ([, audit]) => audit.action === "CRM_SALES_LEAD_CREATE",
+    )?.[1];
+    expect(salesLeadAudit).toEqual(
+      expect.objectContaining({
+        targetType: "SalesLead",
+        targetId: LEAD_ID,
+        detail: {
+          clientId: CLIENT_ID,
+          ownerId: USER_ID,
+          sourceId: "source-1",
+        },
+      }),
+    );
     expect(JSON.stringify(mocks.auditTx.mock.calls)).not.toContain(
       "13800000000",
     );
@@ -693,6 +706,68 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
+  it("企业锁后按 id 顺序锁客户，再读取开放机会关系", async () => {
+    const callOrder: string[] = [];
+    mocks.tx.$queryRaw
+      .mockImplementationOnce(async () => {
+        callOrder.push("enterprise-lock");
+        return [enterpriseRow()];
+      })
+      .mockImplementationOnce(async () => {
+        callOrder.push("client-lock");
+        return [{ id: CLIENT_ID }];
+      });
+    mocks.tx.client.findMany.mockImplementation(async () => {
+      callOrder.push("relation-read");
+      return [{ id: CLIENT_ID, deletedAt: null, salesLeads: [] }];
+    });
+
+    await createSalesCustomerWithLead(enterpriseInput);
+
+    expect(callOrder).toEqual([
+      "enterprise-lock",
+      "client-lock",
+      "relation-read",
+    ]);
+    const clientLockSql = mocks.tx.$queryRaw.mock.calls[1][0];
+    expect(clientLockSql.text).toContain('FROM "Client"');
+    expect(clientLockSql.text).toContain(
+      '"idType" = \'USCC\'::"ClientIdType"',
+    );
+    expect(clientLockSql.text).toContain('ORDER BY "id" ASC');
+    expect(clientLockSql.text).toContain("FOR SHARE");
+    expect(clientLockSql.values).toEqual([
+      ENTERPRISE_ID,
+      "client-uscc-blind",
+    ]);
+  });
+
+  it("等待客户锁期间被软删时，锁后重读归为 INACTIVE 且不创建机会", async () => {
+    mocks.tx.$queryRaw
+      .mockResolvedValueOnce([enterpriseRow()])
+      .mockResolvedValueOnce([{ id: CLIENT_ID }]);
+    mocks.tx.client.findMany.mockResolvedValue([
+      {
+        id: CLIENT_ID,
+        deletedAt: new Date("2026-12-04T00:00:00+08:00"),
+        salesLeads: [],
+      },
+    ]);
+
+    const failure = createSalesCustomerWithLead(enterpriseInput).catch(
+      (error) => error,
+    );
+
+    await expect(failure).resolves.toBeInstanceOf(ActionError);
+    const error = (await failure) as ActionError & { code?: string };
+    expect(error.code).toBe("CRM_CUSTOMER_INACTIVE");
+    expect(mocks.tx.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(mocks.tx.client.findMany).toHaveBeenCalledTimes(1);
+    expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+    expect(mocks.finishOperation).not.toHaveBeenCalled();
+  });
+
   it("重放 operationId 时返回既有结果且不重复创建", async () => {
     mocks.replayOrReserveOperation.mockResolvedValue({
       replay: true,
@@ -754,7 +829,11 @@ describe("createSalesCustomerWithLead 企业客户", () => {
         },
       ]);
     mocks.tx.salesLead.create.mockRejectedValueOnce(
-      uniqueConstraintError("SalesLead_one_open_per_client"),
+      uniqueConstraintError({
+        target: ["clientId"],
+        constraint: "SalesLead_one_open_per_client",
+        modelName: "SalesLead",
+      }),
     );
 
     await expect(
@@ -785,7 +864,11 @@ describe("createSalesCustomerWithLead 企业客户", () => {
         { id: CLIENT_ID, deletedAt: null, salesLeads: [] },
       ]);
     mocks.tx.client.create.mockRejectedValueOnce(
-      uniqueConstraintError("Client_idType_idNumberBlind_active_key"),
+      uniqueConstraintError({
+        target: ["idType", "idNumberBlind"],
+        constraint: "Client_idType_idNumberBlind_active_key",
+        modelName: "Client",
+      }),
     );
 
     await expect(
@@ -819,6 +902,120 @@ describe("createSalesCustomerWithLead 企业客户", () => {
         leadId: LEAD_ID,
       },
     );
+  });
+
+  it("operation receipt P2002 使用真实索引名后回滚重放，不重复创建", async () => {
+    mocks.replayOrReserveOperation
+      .mockRejectedValueOnce(
+        uniqueConstraintError(
+          "CrmOperationReceipt_actorId_operationId_key",
+        ),
+      )
+      .mockResolvedValueOnce({
+        replay: true,
+        result: {
+          ok: true,
+          createdClient: false,
+          createdLead: false,
+          clientId: CLIENT_ID,
+          leadId: LEAD_ID,
+        },
+      });
+
+    await expect(
+      createSalesCustomerWithLead(enterpriseInput),
+    ).resolves.toEqual({
+      ok: true,
+      createdClient: false,
+      createdLead: false,
+      clientId: CLIENT_ID,
+      leadId: LEAD_ID,
+    });
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(mocks.replayOrReserveOperation).toHaveBeenCalledTimes(2);
+    expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
+    expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "Client internalCode",
+      "client",
+      uniqueConstraintError("Client_internalCode_key"),
+    ],
+    [
+      "ClientSource name",
+      "source",
+      uniqueConstraintError("ClientSource_name_key"),
+    ],
+    [
+      "ClientSource normalizedName",
+      "source",
+      uniqueConstraintError({
+        target: ["normalizedName"],
+        modelName: "ClientSource",
+      }),
+    ],
+    [
+      "未知唯一约束",
+      "client",
+      uniqueConstraintError({
+        target: ["unexpectedField"],
+        constraint: "Unknown_unique_constraint",
+        modelName: "UnknownModel",
+      }),
+    ],
+  ])("%s 的 P2002 只执行一次事务并安全失败", async (_label, boundary, error) => {
+    if (boundary === "source") {
+      mocks.tx.client.findMany.mockResolvedValue([
+        { id: CLIENT_ID, deletedAt: null, salesLeads: [] },
+      ]);
+      mocks.ensureClientSource.mockRejectedValueOnce(error);
+    } else {
+      mocks.tx.client.findMany.mockResolvedValue([]);
+      mocks.tx.client.create.mockRejectedValueOnce(error);
+    }
+
+    const failure = createSalesCustomerWithLead(enterpriseInput).catch(
+      (caught) => caught,
+    );
+
+    await expect(failure).resolves.toBeInstanceOf(ActionError);
+    const caught = (await failure) as ActionError & { code?: string };
+    expect(caught.code).toBe("CRM_CUSTOMER_CREATE_CONFLICT");
+    expect(caught.message).toBe("客户建档发生数据冲突，请刷新后重试");
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(mocks.replayOrReserveOperation).toHaveBeenCalledTimes(1);
+    expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("可协调 P2002 重试耗尽后返回稳定并发错误，不无限重试", async () => {
+    mocks.tx.client.findMany.mockResolvedValue([]);
+    mocks.tx.client.create.mockRejectedValue(
+      uniqueConstraintError(
+        "Client_idType_idNumberBlind_active_key",
+      ),
+    );
+
+    const failure = createSalesCustomerWithLead(enterpriseInput).catch(
+      (caught) => caught,
+    );
+
+    await expect(failure).resolves.toBeInstanceOf(ActionError);
+    const caught = (await failure) as ActionError & { code?: string };
+    expect(caught.code).toBe(
+      "CRM_CUSTOMER_CREATE_RETRY_EXHAUSTED",
+    );
+    expect(caught.message).toBe(
+      "客户或销售机会正在并发创建，请稍后重试",
+    );
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(mocks.replayOrReserveOperation).toHaveBeenCalledTimes(2);
+    expect(mocks.tx.client.create).toHaveBeenCalledTimes(2);
+    expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("事务边界单元证明：SalesLead 写入失败不提交 Client（真实 PostgreSQL 原子性由 Task 15 集成测试覆盖）", async () => {

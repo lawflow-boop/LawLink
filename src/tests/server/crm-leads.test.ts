@@ -125,9 +125,12 @@ describe("SalesLead 服务端行为", () => {
     const result = await createSalesLead({
       clientId: CLIENT_ID,
       title: "劳动争议咨询",
+      summary: "首次沟通",
       sourceName: "老客户介绍",
       ownerId: "cmcrmuser0000000000000002",
       stage: "NEW",
+      intentLevel: "A",
+      nextFollowUpAt: "2026-12-10T09:00:00+08:00",
     });
 
     expect(result).toEqual({ ok: true, id: "lead-1" });
@@ -139,7 +142,14 @@ describe("SalesLead 服务端行为", () => {
       expect.objectContaining({
         data: expect.objectContaining({
           clientId: CLIENT_ID,
+          title: "劳动争议咨询",
+          summary: "首次沟通",
+          sourceId: "source-1",
           ownerId: USER_ID,
+          createdById: USER_ID,
+          stage: "NEW",
+          intentLevel: "A",
+          nextFollowUpAt: new Date("2026-12-10T09:00:00+08:00"),
           poolStatus: "OWNED",
         }),
       }),
@@ -155,8 +165,16 @@ describe("SalesLead 服务端行为", () => {
       data: expect.objectContaining({
         action: "CRM_SALES_LEAD_CREATE",
         targetId: "lead-1",
+        detail: {
+          clientId: CLIENT_ID,
+          ownerId: USER_ID,
+          sourceId: "source-1",
+        },
       }),
     });
+    expect(
+      JSON.stringify(mocks.tx.auditLog.create.mock.calls),
+    ).not.toContain("劳动争议咨询");
   });
 
   it("同一客户已有未关闭机会时拒绝重复创建", async () => {

@@ -10,13 +10,13 @@ import {
 } from "@/lib/crm/access";
 import { requireCrmSession } from "@/lib/crm/session";
 import { resolveRoleUser } from "@/lib/roles/service";
-import { auditTx } from "@/server/audit";
 import {
   createSalesLeadSchema,
   salesLeadListQuerySchema,
   type CreateSalesLeadInput,
   type SalesLeadListQuery,
 } from "./schemas";
+import { createSalesLeadCore } from "./leads-core";
 import { ensureClientSource } from "./sources";
 
 export async function listSalesLeads(
@@ -133,47 +133,17 @@ export async function createSalesLead(input: CreateSalesLeadInput) {
       });
       if (open) throw new ActionError("该客户已有进行中的销售机会");
 
-      const created = await tx.salesLead.create({
-        data: {
-          clientId: data.clientId,
-          title: data.title,
-          summary: data.summary || null,
-          sourceId: source?.id,
-          ownerId,
-          createdById: session.user.id,
-          stage: data.stage,
-          intentLevel: data.intentLevel ?? null,
-          ownerAssignedAt: new Date(),
-          firstFollowUpDueAt: null,
-          nextFollowUpAt: data.nextFollowUpAt ?? null,
-          poolStatus: "OWNED",
-          poolEnteredAt: null,
-        },
-        select: { id: true, clientId: true },
+      return createSalesLeadCore(tx, {
+        clientId: data.clientId,
+        title: data.title,
+        summary: data.summary,
+        sourceId: source?.id,
+        ownerId,
+        createdById: session.user.id,
+        stage: data.stage,
+        intentLevel: data.intentLevel,
+        nextFollowUpAt: data.nextFollowUpAt,
       });
-
-      await tx.salesLeadOwnershipEvent.create({
-        data: {
-          salesLeadId: created.id,
-          action: "ASSIGN",
-          toOwnerId: ownerId,
-          actorId: session.user.id,
-          reason: "创建销售机会",
-        },
-      });
-      await auditTx(tx, {
-        userId: session.user.id,
-        action: "CRM_SALES_LEAD_CREATE",
-        targetType: "SalesLead",
-        targetId: created.id,
-        detail: {
-          clientId: created.clientId,
-          ownerId,
-          title: data.title,
-          sourceId: source?.id ?? null,
-        },
-      });
-      return created;
     });
   } catch (error) {
     if (

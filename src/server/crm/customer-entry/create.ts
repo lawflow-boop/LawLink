@@ -15,6 +15,7 @@ import {
   replayOrReserveOperation,
 } from "@/server/crm/operation-receipt";
 import { ensureClientSource } from "@/server/crm/sources";
+import { createSalesLeadCore } from "@/server/crm/leads-core";
 import {
   salesCustomerCreateSchema,
   type SalesCustomerCreateInput,
@@ -23,23 +24,10 @@ import {
   resolveCustomerRelation,
   type CustomerRelation,
 } from "@/server/crm/customer-entry/status";
-
-const relationClientSelect = {
-  id: true,
-  deletedAt: true,
-  salesLeads: {
-    where: { closedAt: null },
-    select: {
-      id: true,
-      ownerId: true,
-      closedAt: true,
-    },
-    take: 1,
-  },
-} satisfies Prisma.ClientSelect;
+import { customerRelationClientSelect } from "@/server/crm/customer-entry/selectors";
 
 type RelationClient = Prisma.ClientGetPayload<{
-  select: typeof relationClientSelect;
+  select: typeof customerRelationClientSelect;
 }>;
 
 type LockedEnterprise = {
@@ -62,21 +50,40 @@ type OperationResult = {
 
 const MAX_TRANSACTION_ATTEMPTS = 2;
 
-type CrmCustomerEntryActionError = ActionError & {
-  code: "CRM_CUSTOMER_INACTIVE";
-};
+type CrmCustomerEntryErrorCode =
+  | "CRM_CUSTOMER_INACTIVE"
+  | "CRM_CUSTOMER_CREATE_CONFLICT"
+  | "CRM_CUSTOMER_CREATE_RETRY_EXHAUSTED";
 
-function inactiveCustomerError(): CrmCustomerEntryActionError {
-  const error = new ActionError(
+class CrmCustomerEntryActionError extends ActionError {
+  readonly code: CrmCustomerEntryErrorCode;
+
+  constructor(code: CrmCustomerEntryErrorCode, message: string) {
+    super(message);
+    this.name = "CrmCustomerEntryActionError";
+    this.code = code;
+  }
+}
+
+function inactiveCustomerError() {
+  return new CrmCustomerEntryActionError(
+    "CRM_CUSTOMER_INACTIVE",
     "该企业客户档案当前不可用，请联系管理员处理",
-  ) as CrmCustomerEntryActionError;
-  Object.defineProperty(error, "code", {
-    value: "CRM_CUSTOMER_INACTIVE",
-    enumerable: true,
-    configurable: false,
-    writable: false,
-  });
-  return error;
+  );
+}
+
+function createConflictError() {
+  return new CrmCustomerEntryActionError(
+    "CRM_CUSTOMER_CREATE_CONFLICT",
+    "客户建档发生数据冲突，请刷新后重试",
+  );
+}
+
+function retryExhaustedError() {
+  return new CrmCustomerEntryActionError(
+    "CRM_CUSTOMER_CREATE_RETRY_EXHAUSTED",
+    "客户或销售机会正在并发创建，请稍后重试",
+  );
 }
 
 const operationResultSchema = z
@@ -104,6 +111,91 @@ function isUniqueConstraintError(
     error instanceof Prisma.PrismaClientKnownRequestError &&
     error.code === "P2002"
   );
+}
+
+type RetryableUniqueConflict =
+  | "operation-receipt"
+  | "client-uscc"
+  | "open-sales-lead";
+
+const retryableUniqueIndexes = {
+  "operation-receipt": "CrmOperationReceipt_actorId_operationId_key",
+  "client-uscc": "Client_idType_idNumberBlind_active_key",
+  "open-sales-lead": "SalesLead_one_open_per_client",
+} as const;
+
+function uniqueTargetValues(error: Prisma.PrismaClientKnownRequestError) {
+  const meta = error.meta as Record<string, unknown> | undefined;
+  const target = meta?.target;
+  const values =
+    typeof target === "string"
+      ? [target]
+      : Array.isArray(target)
+        ? target.filter((value): value is string => typeof value === "string")
+        : [];
+  if (
+    typeof meta?.constraint === "string" &&
+    !values.includes(meta.constraint)
+  ) {
+    values.push(meta.constraint);
+  }
+  return values;
+}
+
+function hasExactFields(
+  values: readonly string[],
+  expected: readonly string[],
+) {
+  return (
+    values.length === expected.length &&
+    expected.every((field) => values.includes(field))
+  );
+}
+
+function matchesModel(
+  error: Prisma.PrismaClientKnownRequestError,
+  modelName: string,
+) {
+  const metaModel = (error.meta as Record<string, unknown> | undefined)
+    ?.modelName;
+  return (
+    metaModel === undefined ||
+    (typeof metaModel === "string" && metaModel === modelName)
+  );
+}
+
+function retryableUniqueConflict(
+  error: Prisma.PrismaClientKnownRequestError,
+): RetryableUniqueConflict | null {
+  const values = uniqueTargetValues(error);
+  if (values.includes(retryableUniqueIndexes["operation-receipt"])) {
+    return "operation-receipt";
+  }
+  if (values.includes(retryableUniqueIndexes["client-uscc"])) {
+    return "client-uscc";
+  }
+  if (values.includes(retryableUniqueIndexes["open-sales-lead"])) {
+    return "open-sales-lead";
+  }
+  if (
+    hasExactFields(values, ["actorId", "operationId"]) &&
+    matchesModel(error, "CrmOperationReceipt")
+  ) {
+    return "operation-receipt";
+  }
+  if (
+    hasExactFields(values, ["idType", "idNumberBlind"]) &&
+    matchesModel(error, "Client")
+  ) {
+    return "client-uscc";
+  }
+  if (
+    hasExactFields(values, ["clientId"]) &&
+    matchesModel(error, "SalesLead")
+  ) {
+    return "open-sales-lead";
+  }
+  return null;
 }
 
 async function createEnterpriseInTransaction(
@@ -146,6 +238,19 @@ async function createEnterpriseInTransaction(
     throw new ActionError("企业统一社会信用代码无效，请联系管理员");
   }
   const usccBlind = blindIdNumber(normalizedUscc);
+  await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT "id"
+    FROM "Client"
+    WHERE (
+      "enterpriseArchiveId" = ${enterprise.id}
+      OR (
+        "idType" = 'USCC'::"ClientIdType"
+        AND "idNumberBlind" = ${usccBlind}
+      )
+    )
+    ORDER BY "id" ASC
+    FOR SHARE
+  `);
   const clients: RelationClient[] = await tx.client.findMany({
     where: {
       OR: [
@@ -153,7 +258,7 @@ async function createEnterpriseInTransaction(
         { idType: "USCC", idNumberBlind: usccBlind },
       ],
     },
-    select: relationClientSelect,
+    select: customerRelationClientSelect,
   });
   const relation: CustomerRelation = resolveCustomerRelation(clients, userId);
 
@@ -242,42 +347,16 @@ async function createEnterpriseInTransaction(
   const source = data.lead.sourceName
     ? await ensureClientSource(data.lead.sourceName, userId, tx)
     : null;
-  const lead = await tx.salesLead.create({
-    data: {
-      clientId,
-      title: data.lead.title,
-      summary: data.lead.summary || null,
-      sourceId: source?.id ?? null,
-      ownerId: userId,
-      createdById: userId,
-      stage: "NEW",
-      intentLevel: data.lead.intentLevel ?? null,
-      ownerAssignedAt: new Date(),
-      firstFollowUpDueAt: null,
-      nextFollowUpAt: data.lead.nextFollowUpAt ?? null,
-      poolStatus: "OWNED",
-      poolEnteredAt: null,
-    },
-    select: { id: true, clientId: true },
-  });
-  await tx.salesLeadOwnershipEvent.create({
-    data: {
-      salesLeadId: lead.id,
-      action: "ASSIGN",
-      toOwnerId: userId,
-      actorId: userId,
-      reason: "创建销售机会",
-    },
-  });
-  await auditTx(tx, {
-    userId,
-    action: "CRM_SALES_LEAD_CREATE",
-    targetType: "SalesLead",
-    targetId: lead.id,
-    detail: {
-      clientId: lead.clientId,
-      enterpriseArchiveId: enterprise.id,
-    },
+  const lead = await createSalesLeadCore(tx, {
+    clientId,
+    title: data.lead.title,
+    summary: data.lead.summary,
+    sourceId: source?.id,
+    ownerId: userId,
+    createdById: userId,
+    stage: "NEW",
+    intentLevel: data.lead.intentLevel,
+    nextFollowUpAt: data.lead.nextFollowUpAt,
   });
 
   const result: OperationResult = {
@@ -318,10 +397,11 @@ export async function createSalesCustomerWithLead(
       if (!isUniqueConstraintError(error)) {
         throw error;
       }
+      if (!retryableUniqueConflict(error)) {
+        throw createConflictError();
+      }
       if (attempt === MAX_TRANSACTION_ATTEMPTS - 1) {
-        throw new ActionError(
-          "客户或销售机会正在被其他操作更新，请刷新后重试",
-        );
+        throw retryExhaustedError();
       }
     }
   }
