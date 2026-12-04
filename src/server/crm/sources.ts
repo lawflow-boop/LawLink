@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
 import { prisma } from "@/lib/prisma";
 import {
@@ -7,7 +8,15 @@ import {
   normalizeSourceName,
 } from "@/lib/crm/source";
 
-export async function ensureClientSource(name: string, userId: string) {
+type ClientSourceDb =
+  | Pick<PrismaClient, "clientSource">
+  | Pick<Prisma.TransactionClient, "clientSource">;
+
+export async function ensureClientSource(
+  name: string,
+  userId: string,
+  db: ClientSourceDb = prisma,
+) {
   const displayName = name.normalize("NFKC").trim().replace(/\s+/g, " ");
   const normalizedName = normalizeSourceName(displayName);
   if (!normalizedName) {
@@ -17,7 +26,7 @@ export async function ensureClientSource(name: string, userId: string) {
     throw new ActionError("客户来源不能超过 80 个字符");
   }
 
-  return prisma.clientSource.upsert({
+  return db.clientSource.upsert({
     where: { normalizedName },
     create: {
       name: displayName,
