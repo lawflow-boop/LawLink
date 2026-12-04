@@ -76,13 +76,17 @@ function candidate(
   };
 }
 
-function searchResult(items: Candidate[]): SearchResult {
+function searchResult(
+  items: Candidate[],
+  overrides: Record<string, unknown> = {},
+): SearchResult {
   return {
     items,
     total: items.length,
     page: 1,
     pageSize: 30,
     atLimit: false,
+    ...overrides,
   };
 }
 
@@ -117,8 +121,18 @@ function deferred<T>() {
   return { promise, reject, resolve };
 }
 
+function flightError(message: string) {
+  return Object.assign(new Error("Minified React error #441"), {
+    digest: `ACTION_ERROR:${message}`,
+  });
+}
+
 function searchbox() {
   return screen.getByRole("searchbox", { name: "搜索企业" });
+}
+
+function liveStatus() {
+  return screen.getByRole("status");
 }
 
 async function advance(ms: number) {
@@ -171,7 +185,7 @@ function selectedValue() {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.useFakeTimers();
   mocks.search.mockResolvedValue(searchResult([]));
   mocks.preview.mockResolvedValue(preview("enterprise-default"));
@@ -192,6 +206,7 @@ describe("企业客户搜索与可信预览", () => {
       "placeholder",
       "输入企业名称、统一社会信用代码或完整电话",
     );
+    expect(searchbox()).toHaveAttribute("maxlength", "100");
     expect(
       screen.getByText(
         /企业名称、简称、曾用名、统一社会信用代码、完整电话或法定代表人/,
@@ -206,6 +221,8 @@ describe("企业客户搜索与可信预览", () => {
       target: { value: "测试企业" },
     });
     expect(mocks.search).not.toHaveBeenCalled();
+    expect(liveStatus()).toHaveTextContent("等待输入停顿后搜索企业");
+    expect(liveStatus()).toHaveAttribute("aria-live", "polite");
 
     await advance(299);
     expect(mocks.search).not.toHaveBeenCalled();
@@ -213,6 +230,25 @@ describe("企业客户搜索与可信预览", () => {
     await advance(1);
     expect(mocks.search).toHaveBeenCalledOnce();
     expect(mocks.search).toHaveBeenCalledWith({ query: "测试企业" });
+  });
+
+  it("快速连续输入只搜索最终 query", async () => {
+    render(<PickerHarness />);
+
+    fireEvent.change(searchbox(), { target: { value: "最终" } });
+    await advance(100);
+    fireEvent.change(searchbox(), { target: { value: "最终企" } });
+    await advance(100);
+    fireEvent.change(searchbox(), {
+      target: { value: "最终企业" },
+    });
+
+    await advance(299);
+    expect(mocks.search).not.toHaveBeenCalled();
+    await advance(1);
+
+    expect(mocks.search).toHaveBeenCalledOnce();
+    expect(mocks.search).toHaveBeenCalledWith({ query: "最终企业" });
   });
 
   it("旧查询 A 晚于新查询 B 返回时不会覆盖 B", async () => {
@@ -259,7 +295,7 @@ describe("企业客户搜索与可信预览", () => {
     render(<PickerHarness />);
 
     await enterQuery("清空前查询");
-    expect(screen.getByText("正在搜索企业")).toBeVisible();
+    expect(liveStatus()).toHaveTextContent("正在搜索企业");
 
     fireEvent.click(
       screen.getByRole("button", { name: "清空搜索与选择" }),
@@ -314,7 +350,54 @@ describe("企业客户搜索与可信预览", () => {
     expect(screen.getByText("继续跟进")).toBeVisible();
   });
 
-  it("OTHER_OPEN、INACTIVE 与 MULTIPLE_CLIENTS 不可提交且不泄露负责人", async () => {
+  it("同名企业候选的可访问名称包含足以区分的公开字段", async () => {
+    mocks.search.mockResolvedValueOnce(
+      searchResult([
+        candidate("same-a", "同名企业有限公司", RELATIONS.NEW, {
+          unifiedSocialCreditCode: "91440300MA5TSAMEA001",
+          legalRepresentative: "张法人",
+          province: "广东省",
+          city: "深圳市",
+          district: "南山区",
+          registrationStatus: "存续",
+        }),
+        candidate("same-b", "同名企业有限公司", RELATIONS.NEW, {
+          unifiedSocialCreditCode: "91440300MA5TSAMEB002",
+          legalRepresentative: "李法人",
+          province: "上海市",
+          city: "上海市",
+          district: "浦东新区",
+          registrationStatus: "迁出",
+        }),
+      ]),
+    );
+    render(<PickerHarness />);
+
+    await enterQuery("同名企业");
+
+    const sameNameButtons = screen.getAllByRole("button", {
+      name: /同名企业有限公司/,
+    });
+    expect(sameNameButtons).toHaveLength(2);
+    const accessibleNames = sameNameButtons.map(
+      (button) => button.getAttribute("aria-label") ?? "",
+    );
+    expect(new Set(accessibleNames).size).toBe(2);
+    expect(accessibleNames[0]).toContain(
+      "91440300MA5TSAMEA001",
+    );
+    expect(accessibleNames[0]).toContain("张法人");
+    expect(accessibleNames[0]).toContain("深圳市");
+    expect(accessibleNames[0]).toContain("存续");
+    expect(accessibleNames[1]).toContain(
+      "91440300MA5TSAMEB002",
+    );
+    expect(accessibleNames[1]).toContain("李法人");
+    expect(accessibleNames[1]).toContain("浦东新区");
+    expect(accessibleNames[1]).toContain("迁出");
+  });
+
+  it("受阻候选仍可聚焦并由 aria-describedby 说明不可提交原因", async () => {
     mocks.search.mockResolvedValueOnce(
       searchResult([
         candidate("other", "他人跟进企业有限公司", RELATIONS.OTHER_OPEN, {
@@ -338,9 +421,25 @@ describe("企业客户搜索与可信预览", () => {
       name: /多档企业有限公司/,
     });
 
-    expect(otherButton).toBeDisabled();
-    expect(inactiveButton).toBeDisabled();
-    expect(multipleButton).toBeDisabled();
+    for (const button of [
+      otherButton,
+      inactiveButton,
+      multipleButton,
+    ]) {
+      expect(button).toBeEnabled();
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      button.focus();
+      expect(button).toHaveFocus();
+      const describedBy = button.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
+      expect(document.getElementById(describedBy!)).toHaveTextContent(
+        button === otherButton
+          ? "已有其他销售正在跟进"
+          : button === inactiveButton
+            ? "企业档案已停用，暂不可选择"
+            : "存在多个客户档案，请联系管理员合并",
+      );
+    }
     expect(
       screen.getByText("已有其他销售正在跟进"),
     ).toBeVisible();
@@ -353,6 +452,10 @@ describe("企业客户搜索与可信预览", () => {
     expect(screen.queryByText("不应显示的销售甲")).not.toBeInTheDocument();
 
     fireEvent.click(otherButton);
+    fireEvent.keyDown(otherButton, {
+      key: "Enter",
+      code: "Enter",
+    });
     await flushMicrotasks();
     expect(mocks.preview).not.toHaveBeenCalled();
   });
@@ -410,6 +513,17 @@ describe("企业客户搜索与可信预览", () => {
     ]) {
       expect(screen.getByText(label)).toBeVisible();
     }
+    const previewHeading = screen.getByRole("heading", {
+      name: "已选择企业",
+    });
+    expect(previewHeading).toHaveAttribute("tabindex", "-1");
+    expect(previewHeading).toHaveFocus();
+    expect(liveStatus()).toHaveTextContent(
+      "已选择 可信企业有限公司",
+    );
+    expect(liveStatus()).not.toHaveTextContent(
+      "等待输入停顿后搜索企业",
+    );
     expect(selectedValue()).toMatchObject({
       enterpriseId: "trusted",
       relation: RELATIONS.REUSE,
@@ -429,12 +543,8 @@ describe("企业客户搜索与可信预览", () => {
     });
     await advance(300);
 
-    const searchStatus = screen.getByText("正在搜索企业");
-    expect(searchStatus).toBeVisible();
-    expect(searchStatus.closest("[role='status']")).toHaveAttribute(
-      "aria-live",
-      "polite",
-    );
+    expect(liveStatus()).toHaveTextContent("正在搜索企业");
+    expect(liveStatus()).toHaveAttribute("aria-live", "polite");
 
     await act(async () => {
       searchPending.resolve(
@@ -451,12 +561,10 @@ describe("企业客户搜索与可信预览", () => {
     );
     await flushMicrotasks();
 
-    const previewStatus = screen.getByText("正在读取企业可信预览");
-    expect(previewStatus).toBeVisible();
-    expect(previewStatus.closest("[role='status']")).toHaveAttribute(
-      "aria-live",
-      "polite",
+    expect(liveStatus()).toHaveTextContent(
+      "正在读取企业可信预览",
     );
+    expect(liveStatus()).toHaveAttribute("aria-live", "polite");
   });
 
   it("空结果显示未找到匹配企业并保留个人客户退路", async () => {
@@ -464,32 +572,48 @@ describe("企业客户搜索与可信预览", () => {
 
     await enterQuery("不存在企业");
 
-    expect(screen.getByText("未找到匹配企业")).toBeVisible();
+    expect(
+      screen
+        .getAllByText("未找到匹配企业")
+        .some((element) => element.matches(":not(.sr-only)")),
+    ).toBe(true);
+    expect(liveStatus()).toHaveTextContent("未找到匹配企业");
+    expect(liveStatus()).toHaveAttribute("aria-live", "polite");
     expect(
       screen.getByText("也可以切换为个人客户继续建档"),
     ).toBeVisible();
   });
 
-  it("搜索失败显示内联错误并可原位重试", async () => {
+  it("搜索失败通过生产 Flight digest 显示中文并可重试恢复", async () => {
+    const retry = deferred<SearchResult>();
     mocks.search
-      .mockRejectedValueOnce(new Error("企业档案检索失败"))
-      .mockResolvedValueOnce(
-        searchResult([
-          candidate("retry", "重试成功企业有限公司", RELATIONS.NEW),
-        ]),
-      );
+      .mockRejectedValueOnce(flightError("企业检索条件过于宽泛"))
+      .mockReturnValueOnce(retry.promise);
     render(<PickerHarness />);
 
     await enterQuery("首次失败");
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "企业档案检索失败",
+      "企业检索条件过于宽泛",
+    );
+    expect(screen.queryByText("Minified React error #441")).not.toBeInTheDocument();
+    expect(liveStatus()).toHaveTextContent(
+      "企业检索条件过于宽泛",
     );
     expect(screen.queryByText("检索成功")).not.toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: "重试搜索" }),
     );
-    await flushMicrotasks();
+    expect(liveStatus()).toHaveTextContent("正在重试企业检索");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await act(async () => {
+      retry.resolve(
+        searchResult([
+          candidate("retry", "重试成功企业有限公司", RELATIONS.NEW),
+        ]),
+      );
+    });
 
     expect(mocks.search).toHaveBeenCalledTimes(2);
     expect(
@@ -498,15 +622,16 @@ describe("企业客户搜索与可信预览", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("可信预览失败显示内联重试且不产生成功选择", async () => {
+  it("可信预览失败通过生产 Flight digest 显示中文并可重试恢复", async () => {
     mocks.search.mockResolvedValueOnce(
       searchResult([
         candidate("preview-retry", "预览重试企业有限公司", RELATIONS.NEW),
       ]),
     );
+    const retry = deferred<Preview>();
     mocks.preview
-      .mockRejectedValueOnce(new Error("企业档案读取失败"))
-      .mockResolvedValueOnce(preview("preview-retry"));
+      .mockRejectedValueOnce(flightError("企业可信预览暂不可用"))
+      .mockReturnValueOnce(retry.promise);
     render(<PickerHarness />);
 
     await enterQuery("预览重试");
@@ -516,14 +641,23 @@ describe("企业客户搜索与可信预览", () => {
     await flushMicrotasks();
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "企业档案读取失败",
+      "企业可信预览暂不可用",
+    );
+    expect(screen.queryByText("Minified React error #441")).not.toBeInTheDocument();
+    expect(liveStatus()).toHaveTextContent(
+      "企业可信预览暂不可用",
     );
     expect(selectedValue().enterpriseId).toBeNull();
 
     fireEvent.click(
       screen.getByRole("button", { name: "重试预览" }),
     );
-    await flushMicrotasks();
+    expect(liveStatus()).toHaveTextContent("正在重试企业可信预览");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await act(async () => {
+      retry.resolve(preview("preview-retry"));
+    });
 
     expect(mocks.preview).toHaveBeenCalledTimes(2);
     expect(screen.getByText("可信企业有限公司")).toBeVisible();
@@ -664,6 +798,186 @@ describe("企业客户搜索与可信预览", () => {
         relation: RELATIONS.OWN_OPEN,
       }),
     );
+  });
+
+  it("从企业 A 切换到企业 B 时清空 A 的联系人信息", async () => {
+    mocks.search
+      .mockResolvedValueOnce(
+        searchResult([
+          candidate("enterprise-a", "企业A有限公司", RELATIONS.NEW),
+        ]),
+      )
+      .mockResolvedValueOnce(
+        searchResult([
+          candidate("enterprise-b", "企业B有限公司", RELATIONS.NEW),
+        ]),
+      );
+    mocks.preview
+      .mockResolvedValueOnce(
+        preview("enterprise-a", {
+          name: "企业A可信有限公司",
+        }),
+      )
+      .mockResolvedValueOnce(
+        preview("enterprise-b", {
+          name: "企业B可信有限公司",
+        }),
+      );
+    render(<PickerHarness />);
+
+    await enterQuery("企业A");
+    fireEvent.click(
+      screen.getByRole("button", { name: /企业A有限公司/ }),
+    );
+    await flushMicrotasks();
+
+    fireEvent.change(
+      screen.getByRole("textbox", { name: /联系人姓名/ }),
+      { target: { value: "A 的联系人" } },
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", { name: /联系人电话/ }),
+      { target: { value: "13800000001" } },
+    );
+    expect(selectedValue()).toMatchObject({
+      enterpriseId: "enterprise-a",
+      contactName: "A 的联系人",
+      contactPhone: "13800000001",
+    });
+
+    await enterQuery("企业B");
+    expect(selectedValue()).toMatchObject({
+      enterpriseId: null,
+      contactName: "",
+      contactPhone: "",
+      relation: null,
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /企业B有限公司/ }),
+    );
+    await flushMicrotasks();
+
+    expect(
+      screen.getByRole("textbox", { name: /联系人姓名/ }),
+    ).toHaveValue("");
+    expect(
+      screen.getByRole("textbox", { name: /联系人电话/ }),
+    ).toHaveValue("");
+    expect(selectedValue()).toMatchObject({
+      enterpriseId: "enterprise-b",
+      contactName: "",
+      contactPhone: "",
+    });
+  });
+
+  it("候选少于总数或 atLimit 时提示可能还有更多", async () => {
+    mocks.search.mockResolvedValueOnce(
+      searchResult(
+        [
+          candidate("partial", "部分结果企业有限公司", RELATIONS.NEW),
+        ],
+        { total: 4, atLimit: true },
+      ),
+    );
+    render(<PickerHarness />);
+
+    await enterQuery("部分结果");
+
+    expect(
+      screen.getByText("可能还有更多，请补充条件"),
+    ).toBeVisible();
+    expect(liveStatus()).toHaveTextContent("当前显示 1 家");
+    expect(liveStatus()).toHaveTextContent("共 4 家");
+  });
+
+  it("候选显示 NEW 但可信预览为 OTHER_OPEN 时清空选择并阻止提交", async () => {
+    mocks.search.mockResolvedValueOnce(
+      searchResult([
+        candidate("status-race", "状态变化企业有限公司", RELATIONS.NEW),
+      ]),
+    );
+    mocks.preview.mockResolvedValueOnce(
+      preview("status-race", {
+        name: "状态变化可信企业有限公司",
+        relation: RELATIONS.OTHER_OPEN,
+      }),
+    );
+    render(<PickerHarness />);
+
+    await enterQuery("状态变化企业");
+    fireEvent.click(
+      screen.getByRole("button", { name: /状态变化企业有限公司/ }),
+    );
+    await flushMicrotasks();
+
+    expect(selectedValue()).toEqual(
+      createEmptyEnterpriseCustomerSelection(),
+    );
+    expect(
+      screen.queryByRole("textbox", { name: /联系人姓名/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "已选择企业" }),
+    ).toHaveFocus();
+    expect(liveStatus()).toHaveTextContent("当前不可提交");
+    expect(
+      screen.getByText("已有其他销售正在跟进"),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "该企业当前不可继续提交，请按上方关系提示处理。",
+      ),
+    ).toBeVisible();
+  });
+
+  it("搜索请求晚于 unmount 返回时不更新已卸载组件", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    const pending = deferred<SearchResult>();
+    mocks.search.mockReturnValueOnce(pending.promise);
+    const { unmount } = render(<PickerHarness />);
+
+    await enterQuery("卸载搜索");
+    unmount();
+    await act(async () => {
+      pending.resolve(
+        searchResult([
+          candidate("unmounted-search", "卸载企业有限公司", RELATIONS.NEW),
+        ]),
+      );
+    });
+
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it("预览请求晚于 unmount 返回时不更新已卸载组件", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    mocks.search.mockResolvedValueOnce(
+      searchResult([
+        candidate("unmounted-preview", "卸载预览企业有限公司", RELATIONS.NEW),
+      ]),
+    );
+    const pendingPreview = deferred<Preview>();
+    mocks.preview.mockReturnValueOnce(pendingPreview.promise);
+    const { unmount } = render(<PickerHarness />);
+
+    await enterQuery("卸载预览企业");
+    fireEvent.click(
+      screen.getByRole("button", { name: /卸载预览企业有限公司/ }),
+    );
+    await flushMicrotasks();
+    unmount();
+    await act(async () => {
+      pendingPreview.resolve(preview("unmounted-preview"));
+    });
+
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 
   it("无企业档案权限时不渲染搜索框并显示明确限制", () => {

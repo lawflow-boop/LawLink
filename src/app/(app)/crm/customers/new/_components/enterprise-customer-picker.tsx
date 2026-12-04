@@ -29,6 +29,31 @@ import type { CustomerRelation } from "@/server/crm/customer-entry/status";
 
 const SEARCH_DEBOUNCE_MS = 300;
 const MIN_QUERY_LENGTH = 2;
+const MAX_QUERY_LENGTH = 100;
+
+type PickerPhase =
+  | { kind: "idle" }
+  | { kind: "tooShort" }
+  | { kind: "debouncing" }
+  | { kind: "searching" }
+  | { kind: "retryingSearch" }
+  | {
+      kind: "results";
+      visibleCount: number;
+      total: number;
+      hasMore: boolean;
+    }
+  | { kind: "empty" }
+  | { kind: "searchError"; message: string }
+  | { kind: "selecting"; candidateId: string }
+  | { kind: "retryingPreview"; candidateId: string }
+  | { kind: "previewError"; message: string }
+  | {
+      kind: "selected";
+      name: string;
+      blocked: boolean;
+      blockedReason: string | null;
+    };
 
 export type EnterpriseCustomerPickerValue = {
   enterpriseId: string | null;
@@ -110,14 +135,69 @@ function relationMeta(status: CustomerRelation["status"]) {
   return RELATION_META[status];
 }
 
+function candidateRegion(item: SalesEnterpriseCandidate) {
+  return (
+    [item.province, item.city, item.district]
+      .filter(Boolean)
+      .join(" · ") || "地区未记录"
+  );
+}
+
+function candidateAccessibleName(item: SalesEnterpriseCandidate) {
+  return [
+    item.name,
+    `统一社会信用代码 ${item.unifiedSocialCreditCode}`,
+    `法定代表人 ${item.legalRepresentative ?? "未记录"}`,
+    candidateRegion(item),
+    `登记状态 ${item.registrationStatus ?? "未记录"}`,
+    relationMeta(item.relation.status).label,
+  ].join("；");
+}
+
+function phaseAnnouncement(phase: PickerPhase) {
+  switch (phase.kind) {
+    case "idle":
+      return "尚未搜索企业";
+    case "tooShort":
+      return "请输入至少 2 个字符后搜索企业";
+    case "debouncing":
+      return "等待输入停顿后搜索企业";
+    case "searching":
+      return "正在搜索企业";
+    case "retryingSearch":
+      return "正在重试企业检索";
+    case "results":
+      return phase.hasMore
+        ? `检索完成，当前显示 ${phase.visibleCount} 家，共 ${phase.total} 家；可能还有更多，请补充条件`
+        : `检索完成，找到 ${phase.visibleCount} 家企业`;
+    case "empty":
+      return "未找到匹配企业";
+    case "searchError":
+      return `企业检索失败：${phase.message}`;
+    case "selecting":
+      return "正在读取企业可信预览";
+    case "retryingPreview":
+      return "正在重试企业可信预览";
+    case "previewError":
+      return `企业可信预览失败：${phase.message}`;
+    case "selected":
+      return phase.blocked
+        ? `已读取企业预览，但当前不可提交：${phase.blockedReason}`
+        : `已选择 ${phase.name}，请填写联系人信息`;
+  }
+}
+
 function RelationBadge({
+  id,
   status,
 }: {
+  id?: string;
   status: CustomerRelation["status"];
 }) {
   const meta = relationMeta(status);
   return (
     <span
+      id={id}
       className={cn(
         "inline-flex items-center rounded-full border px-2 py-[2px] text-[11px] font-[550]",
         meta.className,
@@ -153,13 +233,9 @@ function EnterpriseCustomerPickerContent({
   const [candidates, setCandidates] = useState<SalesEnterpriseCandidate[]>(
     [],
   );
-  const [hasSearched, setHasSearched] = useState(false);
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const [phase, setPhase] = useState<PickerPhase>({ kind: "idle" });
   const [trustedPreview, setTrustedPreview] =
     useState<SalesEnterprisePreview | null>(null);
-  const [previewingId, setPreviewingId] = useState<string | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
   const [lastPreviewCandidate, setLastPreviewCandidate] =
     useState<SalesEnterpriseCandidate | null>(null);
 
@@ -173,10 +249,17 @@ function EnterpriseCustomerPickerContent({
     sequence: number;
   } | null>(null);
   const valueRef = useRef(value);
+  const previewTitleRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
     valueRef.current = value;
   }, [value]);
+
+  useEffect(() => {
+    if (phase.kind === "selected") {
+      previewTitleRef.current?.focus();
+    }
+  }, [phase, trustedPreview]);
 
   useEffect(() => {
     return () => {
@@ -195,35 +278,34 @@ function EnterpriseCustomerPickerContent({
     debounceTimer.current = null;
   };
 
-  const clearTransientSelection = (resetContacts: boolean) => {
+  const clearIdentityState = (resetContacts: boolean) => {
     previewSequence.current += 1;
     setTrustedPreview(null);
-    setPreviewingId(null);
-    setPreviewError(null);
     setLastPreviewCandidate(null);
 
-    if (valueRef.current.enterpriseId || valueRef.current.relation) {
+    const current = valueRef.current;
+    const hasSelectedEnterprise = Boolean(
+      current.enterpriseId || current.relation,
+    );
+    const hasContacts = Boolean(
+      current.contactName || current.contactPhone,
+    );
+    if (hasSelectedEnterprise || (resetContacts && hasContacts)) {
       onValueChange({
-        ...valueRef.current,
+        ...current,
         enterpriseId: null,
         relation: null,
         ...(resetContacts
           ? { contactName: "", contactPhone: "" }
           : {}),
       });
-    } else if (
-      resetContacts &&
-      (valueRef.current.contactName || valueRef.current.contactPhone)
-    ) {
-      onValueChange({
-        ...valueRef.current,
-        contactName: "",
-        contactPhone: "",
-      });
     }
   };
 
-  const runSearch = async (rawQuery: string) => {
+  const runSearch = async (
+    rawQuery: string,
+    mode: "normal" | "retry" = "normal",
+  ) => {
     clearDebounce();
     const normalizedQuery = normalizeQuery(rawQuery);
     if (queryLength(normalizedQuery) < MIN_QUERY_LENGTH) return;
@@ -239,10 +321,12 @@ function EnterpriseCustomerPickerContent({
       query: normalizedQuery,
       sequence,
     };
-    setSearching(true);
-    setSearchError(null);
+    setPhase(
+      mode === "retry"
+        ? { kind: "retryingSearch" }
+        : { kind: "searching" },
+    );
     setCandidates([]);
-    setHasSearched(false);
 
     try {
       const response =
@@ -251,39 +335,55 @@ function EnterpriseCustomerPickerContent({
         });
       if (sequence !== requestSequence.current) return;
       setCandidates(response.items);
-      setHasSearched(true);
+      if (response.items.length === 0) {
+        setPhase({ kind: "empty" });
+      } else {
+        setPhase({
+          kind: "results",
+          visibleCount: response.items.length,
+          total: response.total,
+          hasMore:
+            response.atLimit ||
+            response.items.length < response.total,
+        });
+      }
     } catch (caught) {
       if (sequence !== requestSequence.current) return;
       setCandidates([]);
-      setHasSearched(false);
-      setSearchError(
-        actionErrorMessage(caught) ||
+      setPhase({
+        kind: "searchError",
+        message:
+          actionErrorMessage(caught) ||
           "企业档案检索失败，请稍后重试",
-      );
+      });
     } finally {
-      if (sequence === requestSequence.current) {
-        setSearching(false);
-        if (inFlightSearch.current?.sequence === sequence) {
-          inFlightSearch.current = null;
-        }
+      if (inFlightSearch.current?.sequence === sequence) {
+        inFlightSearch.current = null;
       }
     }
   };
 
   const handleQueryChange = (nextQuery: string) => {
+    const boundedQuery = nextQuery.slice(0, MAX_QUERY_LENGTH);
     requestSequence.current += 1;
     inFlightSearch.current = null;
     clearDebounce();
-    setQuery(nextQuery);
+    setQuery(boundedQuery);
     setCandidates([]);
-    setHasSearched(false);
-    setSearching(false);
-    setSearchError(null);
-    clearTransientSelection(false);
+    clearIdentityState(true);
 
-    const normalizedQuery = normalizeQuery(nextQuery);
-    if (queryLength(normalizedQuery) < MIN_QUERY_LENGTH) return;
+    const normalizedQuery = normalizeQuery(boundedQuery);
+    const length = queryLength(normalizedQuery);
+    if (length === 0) {
+      setPhase({ kind: "idle" });
+      return;
+    }
+    if (length < MIN_QUERY_LENGTH) {
+      setPhase({ kind: "tooShort" });
+      return;
+    }
 
+    setPhase({ kind: "debouncing" });
     debounceTimer.current = setTimeout(() => {
       debounceTimer.current = null;
       void runSearch(normalizedQuery);
@@ -297,35 +397,35 @@ function EnterpriseCustomerPickerContent({
     clearDebounce();
     setQuery("");
     setCandidates([]);
-    setHasSearched(false);
-    setSearching(false);
-    setSearchError(null);
+    setPhase({ kind: "idle" });
     setTrustedPreview(null);
-    setPreviewingId(null);
-    setPreviewError(null);
     setLastPreviewCandidate(null);
     onValueChange(createEmptyEnterpriseCustomerSelection());
   };
 
   const selectCandidate = async (
     selectedCandidate: SalesEnterpriseCandidate,
+    mode: "normal" | "retry" = "normal",
   ) => {
     if (!relationMeta(selectedCandidate.relation.status).selectable) {
       return;
     }
 
+    const retryingSameIdentity =
+      mode === "retry" &&
+      lastPreviewCandidate?.id === selectedCandidate.id;
+    if (!retryingSameIdentity) {
+      clearIdentityState(true);
+    }
+
     const sequence = ++previewSequence.current;
     setLastPreviewCandidate(selectedCandidate);
-    setPreviewingId(selectedCandidate.id);
-    setPreviewError(null);
     setTrustedPreview(null);
-    if (valueRef.current.enterpriseId || valueRef.current.relation) {
-      onValueChange({
-        ...valueRef.current,
-        enterpriseId: null,
-        relation: null,
-      });
-    }
+    setPhase({
+      kind:
+        mode === "retry" ? "retryingPreview" : "selecting",
+      candidateId: selectedCandidate.id,
+    });
 
     try {
       const preview =
@@ -336,8 +436,16 @@ function EnterpriseCustomerPickerContent({
 
       setTrustedPreview(preview);
       setCandidates([]);
-      setHasSearched(false);
-      if (relationMeta(preview.relation.status).selectable) {
+      const previewMeta = relationMeta(preview.relation.status);
+      setPhase({
+        kind: "selected",
+        name: preview.name,
+        blocked: !previewMeta.selectable,
+        blockedReason: previewMeta.selectable
+          ? null
+          : previewMeta.label,
+      });
+      if (previewMeta.selectable) {
         onValueChange({
           ...valueRef.current,
           enterpriseId: preview.id,
@@ -348,19 +456,19 @@ function EnterpriseCustomerPickerContent({
           ...valueRef.current,
           enterpriseId: null,
           relation: null,
+          contactName: "",
+          contactPhone: "",
         });
       }
     } catch (caught) {
       if (sequence !== previewSequence.current) return;
       setTrustedPreview(null);
-      setPreviewError(
-        actionErrorMessage(caught) ||
+      setPhase({
+        kind: "previewError",
+        message:
+          actionErrorMessage(caught) ||
           "企业可信预览读取失败，请稍后重试",
-      );
-    } finally {
-      if (sequence === previewSequence.current) {
-        setPreviewingId(null);
-      }
+      });
     }
   };
 
@@ -374,7 +482,6 @@ function EnterpriseCustomerPickerContent({
     });
   };
 
-  const queryLengthValue = queryLength(query);
   const canClear =
     Boolean(query) ||
     candidates.length > 0 ||
@@ -382,10 +489,26 @@ function EnterpriseCustomerPickerContent({
     Boolean(value.enterpriseId) ||
     Boolean(value.contactName) ||
     Boolean(value.contactPhone);
-  const previewIsBlocked = Boolean(
-    trustedPreview &&
-      !relationMeta(trustedPreview.relation.status).selectable,
-  );
+  const searchLoading =
+    phase.kind === "searching" ||
+    phase.kind === "retryingSearch";
+  const previewLoading =
+    phase.kind === "selecting" ||
+    phase.kind === "retryingPreview";
+  const searchError =
+    phase.kind === "searchError" ? phase.message : null;
+  const previewError =
+    phase.kind === "previewError" ? phase.message : null;
+  const resultsPhase =
+    phase.kind === "results" ? phase : null;
+  const previewingId =
+    phase.kind === "selecting" ||
+    phase.kind === "retryingPreview"
+      ? phase.candidateId
+      : null;
+  const previewIsBlocked =
+    phase.kind === "selected" && phase.blocked;
+  const statusAnnouncement = phaseAnnouncement(phase);
 
   return (
     <div className="space-y-3">
@@ -415,6 +538,7 @@ function EnterpriseCustomerPickerContent({
           name="enterprise-search"
           inputMode="search"
           autoComplete="off"
+          maxLength={MAX_QUERY_LENGTH}
           value={query}
           onChange={(event) => handleQueryChange(event.target.value)}
           onKeyDown={(event) => {
@@ -435,27 +559,32 @@ function EnterpriseCustomerPickerContent({
         支持企业名称、简称、曾用名、统一社会信用代码、完整电话或法定代表人检索。
         请至少输入 2 个字符。
       </p>
-      {queryLengthValue === 1 ? (
+      <p
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+      >
+        {statusAnnouncement}
+      </p>
+      {phase.kind === "tooShort" ? (
         <p
-          role="status"
-          aria-live="polite"
           className="text-[11.5px] text-[var(--amber)]"
         >
           请至少输入 2 个字符
         </p>
       ) : null}
 
-      {searching ? (
+      {searchLoading ? (
         <div
-          role="status"
-          aria-live="polite"
           className="flex min-h-11 items-center gap-2 rounded-[10px] border border-[var(--bd-subtle)] bg-[var(--bg-sunken)] px-3 text-[13px] text-[var(--t-secondary)]"
         >
           <LoaderCircle
             aria-hidden="true"
             className="size-4 animate-spin motion-reduce:animate-none"
           />
-          正在搜索企业
+          {phase.kind === "retryingSearch"
+            ? "正在重试企业检索"
+            : "正在搜索企业"}
         </div>
       ) : null}
 
@@ -475,7 +604,7 @@ function EnterpriseCustomerPickerContent({
                 type="button"
                 variant="outline"
                 className="mt-2 min-h-11"
-                onClick={() => void runSearch(query)}
+                onClick={() => void runSearch(query, "retry")}
               >
                 重试搜索
               </Button>
@@ -484,7 +613,7 @@ function EnterpriseCustomerPickerContent({
         </div>
       ) : null}
 
-      {!searching && !searchError && hasSearched && candidates.length === 0 ? (
+      {phase.kind === "empty" ? (
         <div className="rounded-[10px] border border-dashed border-[var(--bd-default)] bg-[var(--bg-sunken)] px-4 py-5">
           <div className="flex items-start gap-3">
             <Building2
@@ -505,24 +634,46 @@ function EnterpriseCustomerPickerContent({
 
       {candidates.length > 0 ? (
         <div>
-          <p
-            aria-live="polite"
-            className="mb-2 text-[12px] text-[var(--t-muted)]"
-          >
-            找到 {candidates.length} 家企业
+          <p className="mb-2 text-[12px] text-[var(--t-muted)]">
+            {resultsPhase
+              ? `当前显示 ${resultsPhase.visibleCount} 家，共 ${resultsPhase.total} 家`
+              : `当前显示 ${candidates.length} 家企业`}
           </p>
+          {resultsPhase?.hasMore ? (
+            <p className="mb-2 rounded-[8px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-[12px] text-[var(--amber)]">
+              可能还有更多，请补充条件
+            </p>
+          ) : null}
           <ul aria-label="企业候选" className="space-y-2">
             {candidates.map((item) => {
               const meta = relationMeta(item.relation.status);
               const previewing = previewingId === item.id;
+              const interactionDisabled =
+                !meta.selectable || Boolean(previewingId);
+              const reasonId = `sales-enterprise-candidate-${item.id}-reason`;
               return (
                 <li key={item.id}>
                   <button
                     type="button"
-                    disabled={!meta.selectable || Boolean(previewingId)}
+                    aria-disabled={interactionDisabled}
                     aria-busy={previewing}
-                    aria-label={`${item.name}，${meta.label}`}
-                    onClick={() => void selectCandidate(item)}
+                    aria-label={candidateAccessibleName(item)}
+                    aria-describedby={
+                      meta.selectable ? undefined : reasonId
+                    }
+                    onClick={() => {
+                      if (interactionDisabled) return;
+                      void selectCandidate(item);
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        !meta.selectable &&
+                        (event.key === "Enter" ||
+                          event.key === " ")
+                      ) {
+                        event.preventDefault();
+                      }
+                    }}
                     className={cn(
                       "flex min-h-11 w-full flex-col items-stretch gap-2 rounded-[10px] border border-[var(--bd-default)] bg-card px-3 py-2.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2",
                       meta.selectable
@@ -539,7 +690,10 @@ function EnterpriseCustomerPickerContent({
                           {item.unifiedSocialCreditCode}
                         </span>
                       </span>
-                      <RelationBadge status={item.relation.status} />
+                      <RelationBadge
+                        id={reasonId}
+                        status={item.relation.status}
+                      />
                     </span>
                     <span className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-[var(--t-muted)]">
                       <span>
@@ -562,17 +716,17 @@ function EnterpriseCustomerPickerContent({
         </div>
       ) : null}
 
-      {previewingId ? (
+      {previewLoading ? (
         <div
-          role="status"
-          aria-live="polite"
           className="flex min-h-11 items-center gap-2 rounded-[10px] border border-[var(--bd-subtle)] bg-[var(--bg-sunken)] px-3 text-[13px] text-[var(--t-secondary)]"
         >
           <LoaderCircle
             aria-hidden="true"
             className="size-4 animate-spin motion-reduce:animate-none"
           />
-          正在读取企业可信预览
+          {phase.kind === "retryingPreview"
+            ? "正在重试企业可信预览"
+            : "正在读取企业可信预览"}
         </div>
       ) : null}
 
@@ -587,7 +741,12 @@ function EnterpriseCustomerPickerContent({
               type="button"
               variant="outline"
               className="mt-2 min-h-11"
-              onClick={() => void selectCandidate(lastPreviewCandidate)}
+              onClick={() =>
+                void selectCandidate(
+                  lastPreviewCandidate,
+                  "retry",
+                )
+              }
             >
               重试预览
             </Button>
@@ -606,7 +765,9 @@ function EnterpriseCustomerPickerContent({
                 服务端可信预览
               </p>
               <h3
+                ref={previewTitleRef}
                 id="trusted-enterprise-preview-title"
+                tabIndex={-1}
                 className="mt-1 text-sm font-semibold text-foreground"
               >
                 已选择企业
@@ -693,14 +854,6 @@ function EnterpriseCustomerPickerContent({
         </section>
       ) : null}
 
-      {queryLengthValue >= MIN_QUERY_LENGTH &&
-      !searching &&
-      !hasSearched &&
-      !searchError ? (
-        <p className="sr-only" role="status" aria-live="polite">
-          等待输入停顿后搜索企业
-        </p>
-      ) : null}
     </div>
   );
 }
