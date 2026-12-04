@@ -1234,7 +1234,13 @@ git commit -m "feat: add individual customer entry form"
 
 - Create: `src/app/(app)/crm/customers/new/_components/customer-lead-fields.tsx`
 - Modify: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
+- Modify: `src/app/(app)/crm/leads/page.tsx`
+- Modify: `src/app/(app)/crm/leads/[id]/page.tsx`
+- Modify: `src/app/(app)/crm/_components/lead-card.tsx`
 - Modify: `src/server/crm/leads.ts`
+- Modify: `src/tests/app/crm-leads-page.test.tsx`
+- Create: `src/tests/app/crm-lead-detail-contact.test.tsx`
+- Create: `src/tests/app/crm-lead-card-contact.test.tsx`
 - Modify: `src/tests/server/crm-leads.test.ts`
 - Test: `src/tests/app/crm-customer-create-submit.test.tsx`
 
@@ -1249,6 +1255,14 @@ Cover:
 - `OWN_OPEN` routes to the existing lead.
 - Server `ActionError` is displayed without a false success toast.
 - Offline submit shows “新增客户需要联网完成” and does not call `queueCrmActivity`.
+- Claimed owner Leads prefer `lead.contactPhone`; load only fall back to
+  `client.phone` when the snapshot phone is empty, and render it in list/detail/dialer.
+- Pool, unclaimed, and other-owner Leads without `crm.write=ALL` omit
+  `contactName`, `contactPhone`, and `client.phone` from DTO and UI.
+- `scope=pool` phone search emits no `client.phone` or `contactPhone` predicate.
+- Mixed `scope=all` phone predicates are guarded by non-pool ownership and
+  `crm.write=ALL`/owner visibility.
+- `crm.read=ALL` with `crm.write=OWN` hides other-owner claimed contact data.
 
 **Step 2: Confirm failure**
 
@@ -1263,6 +1277,9 @@ npx vitest run src/tests/app/crm-customer-create-submit.test.tsx
 - For visible owned Leads, list/detail/dialer contact display prefers the
   Lead contact snapshot phone and falls back to `client.phone`; pre-claim pool Leads
   never show contact name or phone.
+- Use `phone = lead.contactPhone ?? client.phone` only after DTO authorization.
+  Detail and dialer use the same resolved phone; pool/unclaimed Leads render no
+  contact details and no `tel:` link.
 - Render a sticky mobile submit bar above mobile navigation:
   ```tsx
   <div className="fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 border-t bg-card p-3 md:static md:border-0 md:bg-transparent md:p-0">
@@ -1274,13 +1291,13 @@ npx vitest run src/tests/app/crm-customer-create-submit.test.tsx
 **Step 4: Run green test**
 
 ```powershell
-npx vitest run src/tests/app/crm-customer-create-submit.test.tsx
+npx vitest run src/tests/app/crm-customer-create-submit.test.tsx src/tests/app/crm-leads-page.test.tsx src/tests/app/crm-lead-detail-contact.test.tsx src/tests/app/crm-lead-card-contact.test.tsx src/tests/server/crm-leads.test.ts
 ```
 
 **Step 5: Commit**
 
 ```powershell
-git add "src/app/(app)/crm/customers/new/_components" src/tests/app/crm-customer-create-submit.test.tsx
+git add "src/app/(app)/crm/customers/new/_components" "src/app/(app)/crm/leads/page.tsx" "src/app/(app)/crm/leads/[id]/page.tsx" "src/app/(app)/crm/_components/lead-card.tsx" src/server/crm/leads.ts src/tests/app/crm-customer-create-submit.test.tsx src/tests/app/crm-leads-page.test.tsx src/tests/app/crm-lead-detail-contact.test.tsx src/tests/app/crm-lead-card-contact.test.tsx src/tests/server/crm-leads.test.ts
 git commit -m "feat: submit sales customer and lead together"
 ```
 

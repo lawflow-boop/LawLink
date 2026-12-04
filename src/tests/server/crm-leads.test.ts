@@ -505,6 +505,29 @@ describe("SalesLead 服务端行为", () => {
     );
   });
 
+  it("scope=all 且 crm.write=ALL 时 phone predicate 仅守卫已领取 Lead", async () => {
+    mocks.requireCrmSession.mockResolvedValue(
+      customCrmSession("ALL", "ALL"),
+    );
+    mocks.prisma.salesLead.findMany.mockResolvedValue([]);
+    mocks.prisma.salesLead.count.mockResolvedValue(0);
+
+    await listSalesLeads({
+      scope: "all",
+      search: "13800000000",
+    });
+
+    const query = mocks.prisma.salesLead.findMany.mock.calls[0][0];
+    const where = JSON.stringify(query.where);
+    expect(where).toContain('"poolStatus":{"not":"POOL"}');
+    expect(where).toContain('"ownerId":{"not":null}');
+    expect(where).not.toContain(`"ownerId":"${USER_ID}"`);
+    expect(where).toContain('"phone":{"contains":"13800000000"');
+    expect(where).toContain(
+      '"contactPhone":{"contains":"13800000000"',
+    );
+  });
+
   it("本人已领取 Lead 可继续按 client.phone 和 contactPhone 搜索", async () => {
     mocks.prisma.salesLead.findMany.mockResolvedValue([]);
     mocks.prisma.salesLead.count.mockResolvedValue(0);
