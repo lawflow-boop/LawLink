@@ -1,11 +1,10 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
-import {
-  blindEnterpriseUscc,
-  decryptEnterpriseUscc,
-} from "@/lib/enterprise/contact-crypto";
+import { normalizeIdNumber } from "@/lib/clients/identity";
+import { blindIdNumber } from "@/lib/clients/id-number-crypto";
 import { requireCrmSession } from "@/lib/crm/session";
+import { decryptEnterpriseUscc } from "@/lib/enterprise/contact-crypto";
 import { prisma } from "@/lib/prisma";
 import {
   ENTERPRISE_SEARCH_PAGE_SIZE,
@@ -113,10 +112,7 @@ export type SalesCustomerSearchDeps = {
   decryptUscc?: typeof decryptEnterpriseUscc;
 };
 
-export type SalesEnterpriseCandidate = Omit<
-  EnterpriseSearchItem,
-  never
-> & {
+export type SalesEnterpriseCandidate = EnterpriseSearchItem & {
   relation: CustomerRelation;
 };
 
@@ -225,6 +221,10 @@ function maskedPhone(last4: string | undefined): string | null {
   return last4 ? `***${last4}` : null;
 }
 
+function clientIdentityBlind(value: string): string {
+  return blindIdNumber(normalizeIdNumber(value) ?? "");
+}
+
 export async function searchSalesEnterpriseCandidates(
   input: { query: string },
   deps: SalesCustomerSearchDeps = {},
@@ -257,7 +257,7 @@ export async function searchSalesEnterpriseCandidates(
     const blindByEnterpriseId = new Map(
       response.items.map((item) => [
         item.id,
-        blindEnterpriseUscc(item.unifiedSocialCreditCode),
+        clientIdentityBlind(item.unifiedSocialCreditCode),
       ]),
     );
     const clients = await loadRelationClients(
@@ -276,10 +276,10 @@ export async function searchSalesEnterpriseCandidates(
 
     return {
       items,
-      total: response.total ?? items.length,
-      page: response.page ?? 1,
-      pageSize: response.pageSize ?? ENTERPRISE_SEARCH_PAGE_SIZE,
-      atLimit: response.atLimit ?? false,
+      total: response.total,
+      page: response.page,
+      pageSize: response.pageSize,
+      atLimit: response.atLimit,
     };
   } catch (error) {
     if (error instanceof ActionError) throw error;
@@ -317,7 +317,7 @@ export async function previewSalesEnterpriseCandidate(
     const clients = await loadRelationClients(
       db,
       [row.id],
-      [blindEnterpriseUscc(unifiedSocialCreditCode)],
+      [clientIdentityBlind(unifiedSocialCreditCode)],
     );
     const relation = resolveCustomerRelation(
       clients,

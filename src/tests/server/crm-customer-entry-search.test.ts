@@ -4,7 +4,8 @@ process.env.STORAGE_ENCRYPTION_KEY ??=
 
 import { describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
-import { blindEnterpriseUscc } from "@/lib/enterprise/contact-crypto";
+import { normalizeIdNumber } from "@/lib/clients/identity";
+import { blindIdNumber } from "@/lib/clients/id-number-crypto";
 import {
   previewSalesEnterpriseCandidate,
   searchSalesEnterpriseCandidates,
@@ -15,6 +16,9 @@ const USER_ID = "cmcrmuser0000000000000001";
 const OTHER_USER_ID = "cmcrmuser0000000000000002";
 const FULL_USCC = "91440300MA5T000001";
 const NOW = new Date("2026-12-04T08:00:00.000Z");
+const CLIENT_USCC_BLIND = blindIdNumber(
+  normalizeIdNumber(FULL_USCC)!,
+);
 
 function enterpriseItem(overrides: Record<string, unknown> = {}) {
   return {
@@ -40,9 +44,9 @@ function clientRow(
 ) {
   return {
     id,
-    enterpriseArchiveId: "cmcrmarchive000000000001",
+    enterpriseArchiveId: null,
     idType: "USCC",
-    idNumberBlind: blindEnterpriseUscc(FULL_USCC),
+    idNumberBlind: CLIENT_USCC_BLIND,
     deletedAt: null,
     salesLeads: [],
     ...overrides,
@@ -159,7 +163,7 @@ describe("销售客户企业候选检索", () => {
     harness.findClients.mockResolvedValue([
       clientRow("c1", {
         enterpriseArchiveId: null,
-        idNumberBlind: blindEnterpriseUscc(FULL_USCC),
+        idNumberBlind: CLIENT_USCC_BLIND,
       }),
       clientRow("retired-client", {
         deletedAt: closedAt,
@@ -186,7 +190,7 @@ describe("销售客户企业候选检索", () => {
       {
         idType: "USCC",
         idNumberBlind: {
-          in: [blindEnterpriseUscc(FULL_USCC)],
+          in: [CLIENT_USCC_BLIND],
         },
       },
     ]);
@@ -198,6 +202,37 @@ describe("销售客户企业候选检索", () => {
     expect(result.items[0]).toMatchObject({
       id: "cmcrmarchive000000000001",
       relation: { status: "REUSE", clientId: "c1" },
+    });
+  });
+
+  it("兼容 Client 以身份域盲索引关联且无 enterpriseArchiveId 的企业", async () => {
+    const harness = createHarness();
+    const ownLeadId = "cmcrmlead000000000010";
+    harness.findClients.mockResolvedValue([
+      clientRow("client-from-uscc", {
+        enterpriseArchiveId: null,
+        idNumberBlind: blindIdNumber(
+          normalizeIdNumber(FULL_USCC)!,
+        ),
+        salesLeads: [
+          {
+            id: ownLeadId,
+            ownerId: USER_ID,
+            closedAt: null,
+          },
+        ],
+      }),
+    ]);
+
+    const result = await searchSalesEnterpriseCandidates(
+      { query: "测试企业有限公司" },
+      harness.deps,
+    );
+
+    expect(result.items[0].relation).toStrictEqual({
+      status: "OWN_OPEN",
+      clientId: "client-from-uscc",
+      leadId: ownLeadId,
     });
   });
 
@@ -288,6 +323,10 @@ describe("销售客户企业候选检索", () => {
       maskedPrimaryPhone: "***0000",
       relation: { status: "REUSE", clientId: "c1" },
     });
+    expect(
+      harness.findClients.mock.calls[0][0].where.OR[1]
+        .idNumberBlind.in,
+    ).toEqual([CLIENT_USCC_BLIND]);
 
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain("TOP_SECRET");
