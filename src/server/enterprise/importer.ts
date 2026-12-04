@@ -769,7 +769,7 @@ async function lockEnterpriseImportFile(
   const [first, second] = importFileLockKey(fileSha256);
   await tx.$queryRaw`
     SELECT 1 AS locked
-    FROM pg_advisory_xact_lock(${first}, ${second})
+    FROM pg_advisory_xact_lock(${first}::integer, ${second}::integer)
   `;
 }
 

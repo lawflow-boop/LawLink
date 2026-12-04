@@ -144,6 +144,9 @@ describe("企业导入 stale janitor", () => {
     expect(tx.$queryRaw.mock.calls[0][2]).toBe(
       Number.parseInt(hash.slice(8, 16), 16) & 0x7fffffff,
     );
+    expect(
+      (tx.$queryRaw.mock.calls[0][0] as string[]).join("?"),
+    ).toContain("pg_advisory_xact_lock(?::integer, ?::integer)");
     expect(result.deletedSourceFiles).toBe(1);
     await expect(
       import("node:fs/promises").then(({ stat }) => stat(source)),
