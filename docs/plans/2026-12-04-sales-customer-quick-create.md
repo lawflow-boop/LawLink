@@ -1629,25 +1629,50 @@ function Assert-WorkspaceGeneratedDir {
     ) {
       throw "Resolved generated directory escaped workspace: $resolved"
     }
+    $nestedReparsePoints = @(
+      Get-ChildItem -LiteralPath $fullPath -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop
+    )
+    if ($nestedReparsePoints.Count -gt 0) {
+      throw "Refusing to delete directory containing reparse points: $fullPath"
+    }
   }
   return $fullPath
+}
+
+function Capture-ProcessEnv {
+  param([string]$Name)
+  $Existed = Test-Path -LiteralPath "Env:$Name"
+  $Value = if ($Existed) {
+    [Environment]::GetEnvironmentVariable($Name, 'Process')
+  } else {
+    $null
+  }
+  [pscustomobject]@{ Existed = $Existed; Value = $Value }
 }
 
 function Restore-ProcessEnv {
   param(
     [string]$Name,
-    [AllowNull()][object]$Original
+    $Captured
   )
-  $Value = if ($null -eq $Original) { $null } else { [string]$Original }
-  [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
-  $current = [Environment]::GetEnvironmentVariable($Name, 'Process')
-  $isRestored = if ($null -eq $Original) {
-    $null -eq $current
+
+  if ($Captured.Existed) {
+    $Value = [string]$Captured.Value
+    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+    if (-not (Test-Path -LiteralPath "Env:$Name")) {
+      throw "Environment variable restore mismatch: $Name"
+    }
+    $current = [Environment]::GetEnvironmentVariable($Name, 'Process')
+    if ($current -cne $Value) {
+      throw "Environment variable restore mismatch: $Name"
+    }
   } else {
-    $current -ceq [string]$Original
-  }
-  if (-not $isRestored) {
-    throw "Environment variable restore mismatch: $Name"
+    if (Test-Path -LiteralPath "Env:$Name") {
+      Remove-Item -LiteralPath "Env:$Name" -ErrorAction Stop
+    }
+    if (Test-Path -LiteralPath "Env:$Name") {
+      throw "Environment variable restore mismatch: $Name"
+    }
   }
 }
 
@@ -1658,10 +1683,7 @@ $tracked = git ls-files -- .next-dev .next-build
 if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
 if ($tracked) { throw "Refusing to use tracked build paths: $tracked" }
 
-$distDirOriginal = [Environment]::GetEnvironmentVariable(
-  'NEXT_DIST_DIR',
-  'Process'
-)
+$distDirCaptured = Capture-ProcessEnv 'NEXT_DIST_DIR'
 $primaryError = $null
 $cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
@@ -1678,7 +1700,7 @@ catch {
 }
 finally {
   try {
-    Restore-ProcessEnv 'NEXT_DIST_DIR' $distDirOriginal
+    Restore-ProcessEnv 'NEXT_DIST_DIR' $distDirCaptured
   }
   catch {
     $cleanupErrors.Add("NEXT_DIST_DIR restore failed: $($_.Exception.Message)")
@@ -1875,25 +1897,50 @@ function Assert-WorkspaceGeneratedDir {
     ) {
       throw "Resolved generated directory escaped workspace: $resolved"
     }
+    $nestedReparsePoints = @(
+      Get-ChildItem -LiteralPath $fullPath -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop
+    )
+    if ($nestedReparsePoints.Count -gt 0) {
+      throw "Refusing to delete directory containing reparse points: $fullPath"
+    }
   }
   return $fullPath
+}
+
+function Capture-ProcessEnv {
+  param([string]$Name)
+  $Existed = Test-Path -LiteralPath "Env:$Name"
+  $Value = if ($Existed) {
+    [Environment]::GetEnvironmentVariable($Name, 'Process')
+  } else {
+    $null
+  }
+  [pscustomobject]@{ Existed = $Existed; Value = $Value }
 }
 
 function Restore-ProcessEnv {
   param(
     [string]$Name,
-    [AllowNull()][object]$Original
+    $Captured
   )
-  $Value = if ($null -eq $Original) { $null } else { [string]$Original }
-  [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
-  $current = [Environment]::GetEnvironmentVariable($Name, 'Process')
-  $isRestored = if ($null -eq $Original) {
-    $null -eq $current
+
+  if ($Captured.Existed) {
+    $Value = [string]$Captured.Value
+    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+    if (-not (Test-Path -LiteralPath "Env:$Name")) {
+      throw "Environment variable restore mismatch: $Name"
+    }
+    $current = [Environment]::GetEnvironmentVariable($Name, 'Process')
+    if ($current -cne $Value) {
+      throw "Environment variable restore mismatch: $Name"
+    }
   } else {
-    $current -ceq [string]$Original
-  }
-  if (-not $isRestored) {
-    throw "Environment variable restore mismatch: $Name"
+    if (Test-Path -LiteralPath "Env:$Name") {
+      Remove-Item -LiteralPath "Env:$Name" -ErrorAction Stop
+    }
+    if (Test-Path -LiteralPath "Env:$Name") {
+      throw "Environment variable restore mismatch: $Name"
+    }
   }
 }
 
@@ -1904,10 +1951,7 @@ $tracked = git ls-files -- .next-dev .next-build
 if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
 if ($tracked) { throw "Refusing to use tracked build paths: $tracked" }
 
-$distDirOriginal = [Environment]::GetEnvironmentVariable(
-  'NEXT_DIST_DIR',
-  'Process'
-)
+$distDirCaptured = Capture-ProcessEnv 'NEXT_DIST_DIR'
 $primaryError = $null
 $cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
@@ -1925,7 +1969,7 @@ catch {
 }
 finally {
   try {
-    Restore-ProcessEnv 'NEXT_DIST_DIR' $distDirOriginal
+    Restore-ProcessEnv 'NEXT_DIST_DIR' $distDirCaptured
   }
   catch {
     $cleanupErrors.Add("NEXT_DIST_DIR restore failed: $($_.Exception.Message)")
@@ -2031,25 +2075,50 @@ function Assert-WorkspaceGeneratedDir {
     ) {
       throw "Resolved generated directory escaped workspace: $resolved"
     }
+    $nestedReparsePoints = @(
+      Get-ChildItem -LiteralPath $fullPath -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop
+    )
+    if ($nestedReparsePoints.Count -gt 0) {
+      throw "Refusing to delete directory containing reparse points: $fullPath"
+    }
   }
   return $fullPath
+}
+
+function Capture-ProcessEnv {
+  param([string]$Name)
+  $Existed = Test-Path -LiteralPath "Env:$Name"
+  $Value = if ($Existed) {
+    [Environment]::GetEnvironmentVariable($Name, 'Process')
+  } else {
+    $null
+  }
+  [pscustomobject]@{ Existed = $Existed; Value = $Value }
 }
 
 function Restore-ProcessEnv {
   param(
     [string]$Name,
-    [AllowNull()][object]$Original
+    $Captured
   )
-  $Value = if ($null -eq $Original) { $null } else { [string]$Original }
-  [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
-  $current = [Environment]::GetEnvironmentVariable($Name, 'Process')
-  $isRestored = if ($null -eq $Original) {
-    $null -eq $current
+
+  if ($Captured.Existed) {
+    $Value = [string]$Captured.Value
+    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+    if (-not (Test-Path -LiteralPath "Env:$Name")) {
+      throw "Environment variable restore mismatch: $Name"
+    }
+    $current = [Environment]::GetEnvironmentVariable($Name, 'Process')
+    if ($current -cne $Value) {
+      throw "Environment variable restore mismatch: $Name"
+    }
   } else {
-    $current -ceq [string]$Original
-  }
-  if (-not $isRestored) {
-    throw "Environment variable restore mismatch: $Name"
+    if (Test-Path -LiteralPath "Env:$Name") {
+      Remove-Item -LiteralPath "Env:$Name" -ErrorAction Stop
+    }
+    if (Test-Path -LiteralPath "Env:$Name") {
+      throw "Environment variable restore mismatch: $Name"
+    }
   }
 }
 
@@ -2060,18 +2129,9 @@ $tracked = git ls-files -- .next-dev .next-build
 if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
 if ($tracked) { throw "Refusing to use tracked build paths: $tracked" }
 
-$storageKeyOriginal = [Environment]::GetEnvironmentVariable(
-  'STORAGE_ENCRYPTION_KEY',
-  'Process'
-)
-$telemetryOriginal = [Environment]::GetEnvironmentVariable(
-  'NEXT_TELEMETRY_DISABLED',
-  'Process'
-)
-$distDirOriginal = [Environment]::GetEnvironmentVariable(
-  'NEXT_DIST_DIR',
-  'Process'
-)
+$storageKeyCaptured = Capture-ProcessEnv 'STORAGE_ENCRYPTION_KEY'
+$telemetryCaptured = Capture-ProcessEnv 'NEXT_TELEMETRY_DISABLED'
+$distDirCaptured = Capture-ProcessEnv 'NEXT_DIST_DIR'
 $primaryError = $null
 $cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
@@ -2092,19 +2152,19 @@ catch {
 }
 finally {
   try {
-    Restore-ProcessEnv 'STORAGE_ENCRYPTION_KEY' $storageKeyOriginal
+    Restore-ProcessEnv 'STORAGE_ENCRYPTION_KEY' $storageKeyCaptured
   }
   catch {
     $cleanupErrors.Add("STORAGE_ENCRYPTION_KEY restore failed: $($_.Exception.Message)")
   }
   try {
-    Restore-ProcessEnv 'NEXT_TELEMETRY_DISABLED' $telemetryOriginal
+    Restore-ProcessEnv 'NEXT_TELEMETRY_DISABLED' $telemetryCaptured
   }
   catch {
     $cleanupErrors.Add("NEXT_TELEMETRY_DISABLED restore failed: $($_.Exception.Message)")
   }
   try {
-    Restore-ProcessEnv 'NEXT_DIST_DIR' $distDirOriginal
+    Restore-ProcessEnv 'NEXT_DIST_DIR' $distDirCaptured
   }
   catch {
     $cleanupErrors.Add("NEXT_DIST_DIR restore failed: $($_.Exception.Message)")

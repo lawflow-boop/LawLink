@@ -38,17 +38,31 @@ describe("Task10 Next 生成目录清理计划", () => {
     expect(plan).toContain("[IO.FileAttributes]::ReparsePoint");
     expect(plan).toContain("$item.LinkType");
     expect(plan).toContain("Resolve-Path -LiteralPath $fullPath");
+    expect(plan).toContain(
+      "Get-ChildItem -LiteralPath $fullPath -Recurse -Force -Attributes ReparsePoint",
+    );
+    expect(
+      plan.match(
+        /Get-ChildItem -LiteralPath \$fullPath -Recurse -Force -Attributes ReparsePoint/g,
+      ),
+    ).toHaveLength(3);
   });
 
-  it("使用 Process 级环境变量 helper 并在恢复后断言", () => {
+  it("显式区分环境变量 absent/empty/nonempty 并断言恢复", () => {
+    expect(plan).toContain("function Capture-ProcessEnv");
     expect(plan).toContain(
       "[Environment]::GetEnvironmentVariable($Name, 'Process')",
     );
     expect(plan).toContain(
       "[Environment]::SetEnvironmentVariable($Name, $Value, 'Process')",
     );
+    expect(plan).toContain('$Existed = Test-Path -LiteralPath "Env:$Name"');
+    expect(plan).toContain("$Captured.Existed");
+    expect(plan).toContain('Remove-Item -LiteralPath "Env:$Name" -ErrorAction Stop');
     expect(plan).toContain("Restore-ProcessEnv");
     expect(plan).toContain("Environment variable restore mismatch");
+    expect(plan.match(/function Capture-ProcessEnv/g)).toHaveLength(3);
+    expect(plan.match(/function Restore-ProcessEnv/g)).toHaveLength(3);
   });
 
   it("清理后的残留检查包含 ignored 状态", () => {
