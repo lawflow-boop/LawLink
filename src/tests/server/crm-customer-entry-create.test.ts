@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => {
       findMany: vi.fn(),
       create: vi.fn(),
     },
+    contact: {
+      findFirst: vi.fn(),
+      create: vi.fn(),
+    },
     salesLead: {
       create: vi.fn(),
     },
@@ -134,6 +138,7 @@ function uniqueConstraintError(meta: string | UniqueConstraintMeta) {
 
 type MemoryState = {
   clients: Array<Record<string, unknown>>;
+  contacts: Array<Record<string, unknown>>;
   salesLeads: Array<Record<string, unknown>>;
   ownershipEvents: Array<Record<string, unknown>>;
   audits: Array<Record<string, unknown>>;
@@ -152,6 +157,7 @@ type MemoryWrite = {
 function emptyMemoryState(): MemoryState {
   return {
     clients: [],
+    contacts: [],
     salesLeads: [],
     ownershipEvents: [],
     audits: [],
@@ -203,6 +209,9 @@ function installTransactionBoundaryHarness(options?: {
   Object.assign(mocks.prisma, {
     client: {
       create: rejectGlobalWrite("Client", "create"),
+    },
+    contact: {
+      create: rejectGlobalWrite("Contact", "create"),
     },
     salesLead: {
       create: rejectGlobalWrite("SalesLead", "create"),
@@ -275,6 +284,33 @@ function installTransactionBoundaryHarness(options?: {
           staged.clients.push(client);
           return client;
         }),
+      },
+      contact: {
+        findFirst: vi.fn(
+          async ({
+            where,
+          }: {
+            where: {
+              clientId: string;
+              name: string;
+              phone: string | null;
+            };
+          }) =>
+            committed.contacts.find(
+              (contact) =>
+                contact.clientId === where.clientId &&
+                contact.name === where.name &&
+                contact.phone === where.phone,
+            ) ?? null,
+        ),
+        create: vi.fn(
+          async ({ data }: { data: Record<string, unknown> }) => {
+            recordTxWrite("Contact", "create", data);
+            const contact = { id: "contact-1", ...data };
+            staged.contacts.push(contact);
+            return contact;
+          },
+        ),
       },
       salesLead: {
         create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
@@ -360,6 +396,7 @@ function installTransactionBoundaryHarness(options?: {
     try {
       const result = await callback(tx);
       committed.clients.push(...staged.clients);
+      committed.contacts.push(...staged.contacts);
       committed.salesLeads.push(...staged.salesLeads);
       committed.ownershipEvents.push(...staged.ownershipEvents);
       committed.audits.push(...staged.audits);
@@ -400,7 +437,12 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     );
     mocks.tx.$queryRaw.mockResolvedValue([enterpriseRow()]);
     mocks.tx.client.findMany.mockResolvedValue([]);
-    mocks.tx.client.create.mockResolvedValue({ id: CLIENT_ID });
+    mocks.tx.client.create.mockResolvedValue({
+      id: CLIENT_ID,
+      name: "测试企业有限公司",
+    });
+    mocks.tx.contact.findFirst.mockResolvedValue(null);
+    mocks.tx.contact.create.mockResolvedValue({ id: "contact-1" });
     mocks.tx.salesLead.create.mockResolvedValue({
       id: LEAD_ID,
       clientId: CLIENT_ID,
@@ -469,7 +511,35 @@ describe("createSalesCustomerWithLead 企业客户", () => {
           cooperationStatus: "POTENTIAL",
           internalCode: "KH-2026-0001",
         }),
+        select: { id: true, name: true },
       }),
+    );
+    expect(mocks.tx.contact.findFirst).toHaveBeenCalledWith({
+      where: {
+        clientId: CLIENT_ID,
+        name: "王经理",
+        phone: "13800000000",
+      },
+      select: { id: true },
+    });
+    expect(mocks.tx.contact.create).toHaveBeenCalledWith({
+      data: {
+        clientId: CLIENT_ID,
+        name: "王经理",
+        phone: "13800000000",
+        isPrimary: true,
+      },
+      select: { id: true },
+    });
+    expect(
+      mocks.tx.contact.create.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(
+      mocks.tx.client.create.mock.invocationCallOrder[0],
+    );
+    expect(
+      mocks.tx.contact.create.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      mocks.tx.salesLead.create.mock.invocationCallOrder[0],
     );
     expect(mocks.ensureClientSource).toHaveBeenCalledWith(
       "老客户介绍",
@@ -504,6 +574,17 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       "CRM_CUSTOMER_CREATE",
       "CRM_SALES_LEAD_CREATE",
     ]);
+    const customerAudit = mocks.auditTx.mock.calls.find(
+      ([, audit]) => audit.action === "CRM_CUSTOMER_CREATE",
+    )?.[1];
+    expect(customerAudit).toEqual(
+      expect.objectContaining({
+        detail: expect.objectContaining({
+          contactCreated: true,
+          contactId: "contact-1",
+        }),
+      }),
+    );
     const salesLeadAudit = mocks.auditTx.mock.calls.find(
       ([, audit]) => audit.action === "CRM_SALES_LEAD_CREATE",
     )?.[1];
@@ -523,6 +604,9 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     );
     expect(JSON.stringify(mocks.auditTx.mock.calls)).not.toContain(
       "合同纠纷咨询",
+    );
+    expect(JSON.stringify(mocks.auditTx.mock.calls)).not.toContain(
+      "王经理",
     );
     expect(mocks.finishOperation).toHaveBeenCalledWith(
       mocks.tx,
@@ -545,7 +629,12 @@ describe("createSalesCustomerWithLead 企业客户", () => {
 
   it("已有可用客户只创建销售机会", async () => {
     mocks.tx.client.findMany.mockResolvedValue([
-      { id: CLIENT_ID, deletedAt: null, salesLeads: [] },
+      {
+        id: CLIENT_ID,
+        name: "测试企业有限公司",
+        deletedAt: null,
+        salesLeads: [],
+      },
     ]);
 
     const result = await createSalesCustomerWithLead(enterpriseInput);
@@ -559,6 +648,15 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     });
     expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.contact.create).toHaveBeenCalledWith({
+      data: {
+        clientId: CLIENT_ID,
+        name: "王经理",
+        phone: "13800000000",
+        isPrimary: false,
+      },
+      select: { id: true },
+    });
     expect(mocks.tx.salesLead.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         clientId: CLIENT_ID,
@@ -569,6 +667,16 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     expect(
       mocks.auditTx.mock.calls.map(([, audit]) => audit.action),
     ).toEqual(["CRM_CUSTOMER_REUSE", "CRM_SALES_LEAD_CREATE"]);
+    expect(
+      mocks.auditTx.mock.calls.find(
+        ([, audit]) => audit.action === "CRM_CUSTOMER_REUSE",
+      )?.[1].detail,
+    ).toEqual(
+      expect.objectContaining({
+        contactCreated: true,
+        contactId: "contact-1",
+      }),
+    );
     expect(mocks.finishOperation).toHaveBeenCalledWith(
       mocks.tx,
       USER_ID,
@@ -583,10 +691,119 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     );
   });
 
+  it("复用客户只填电话时使用现有客户名作为 Contact 名称", async () => {
+    mocks.tx.client.findMany.mockResolvedValue([
+      {
+        id: CLIENT_ID,
+        name: "已有客户名称",
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    await createSalesCustomerWithLead({
+      ...enterpriseInput,
+      contactName: undefined,
+      contactPhone: " 13900000000 ",
+    });
+
+    expect(mocks.tx.contact.create).toHaveBeenCalledWith({
+      data: {
+        clientId: CLIENT_ID,
+        name: "已有客户名称",
+        phone: "13900000000",
+        isPrimary: false,
+      },
+      select: { id: true },
+    });
+  });
+
+  it("联系人与企业名称均为空时 Contact 名称回退为联系人", async () => {
+    mocks.tx.$queryRaw.mockResolvedValue([
+      { ...enterpriseRow(), name: "" },
+    ]);
+    mocks.tx.client.findMany.mockResolvedValue([
+      {
+        id: CLIENT_ID,
+        name: "",
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    await createSalesCustomerWithLead({
+      ...enterpriseInput,
+      contactName: undefined,
+      contactPhone: "13900000000",
+    });
+
+    expect(mocks.tx.contact.create).toHaveBeenCalledWith({
+      data: {
+        clientId: CLIENT_ID,
+        name: "联系人",
+        phone: "13900000000",
+        isPrimary: false,
+      },
+      select: { id: true },
+    });
+  });
+
+  it("联系人与电话都为空时不创建 Contact", async () => {
+    await createSalesCustomerWithLead({
+      ...enterpriseInput,
+      contactName: undefined,
+      contactPhone: undefined,
+    });
+
+    expect(mocks.tx.contact.findFirst).not.toHaveBeenCalled();
+    expect(mocks.tx.contact.create).not.toHaveBeenCalled();
+  });
+
+  it("同一客户同名同电话已有联系人时不重复创建", async () => {
+    mocks.tx.client.findMany.mockResolvedValue([
+      {
+        id: CLIENT_ID,
+        name: "测试企业有限公司",
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+    mocks.tx.contact.findFirst.mockResolvedValue({
+      id: "contact-existing",
+    });
+
+    await createSalesCustomerWithLead({
+      ...enterpriseInput,
+      contactName: " 王经理 ",
+      contactPhone: " 13800000000 ",
+    });
+
+    expect(mocks.tx.contact.findFirst).toHaveBeenCalledWith({
+      where: {
+        clientId: CLIENT_ID,
+        name: "王经理",
+        phone: "13800000000",
+      },
+      select: { id: true },
+    });
+    expect(mocks.tx.contact.create).not.toHaveBeenCalled();
+    expect(
+      mocks.auditTx.mock.calls.find(
+        ([, audit]) => audit.action === "CRM_CUSTOMER_REUSE",
+      )?.[1].detail,
+    ).toEqual(
+      expect.objectContaining({
+        contactCreated: false,
+        contactId: "contact-existing",
+      }),
+    );
+  });
+
   it("已有本人机会直接返回已有机会", async () => {
     mocks.tx.client.findMany.mockResolvedValue([
       {
         id: CLIENT_ID,
+        name: "测试企业有限公司",
         deletedAt: null,
         salesLeads: [
           {
@@ -608,12 +825,29 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       leadId: LEAD_ID,
     });
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.contact.create).toHaveBeenCalledWith({
+      data: {
+        clientId: CLIENT_ID,
+        name: "王经理",
+        phone: "13800000000",
+        isPrimary: false,
+      },
+      select: { id: true },
+    });
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLeadOwnershipEvent.create).not.toHaveBeenCalled();
     expect(mocks.ensureClientSource).not.toHaveBeenCalled();
     expect(
       mocks.auditTx.mock.calls.map(([, audit]) => audit.action),
     ).toEqual(["CRM_CUSTOMER_REUSE"]);
+    expect(
+      mocks.auditTx.mock.calls[0][1].detail,
+    ).toEqual(
+      expect.objectContaining({
+        contactCreated: true,
+        contactId: "contact-1",
+      }),
+    );
     expect(mocks.finishOperation).toHaveBeenCalledWith(
       mocks.tx,
       USER_ID,
@@ -654,6 +888,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     );
     expect(error.message).not.toContain(otherOwnerId);
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.contact.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
     expect(mocks.finishOperation).not.toHaveBeenCalled();
     expect(mocks.auditTx).not.toHaveBeenCalled();
@@ -674,6 +909,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       createSalesCustomerWithLead(enterpriseInput),
     ).rejects.toThrow("该企业存在多个有效客户档案，请联系管理员合并后重试");
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.contact.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
     expect(mocks.finishOperation).not.toHaveBeenCalled();
   });
@@ -699,6 +935,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     );
     expect(error.message).not.toMatch(/删除|软删|deleted/i);
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.contact.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLeadOwnershipEvent.create).not.toHaveBeenCalled();
     expect(mocks.auditTx).not.toHaveBeenCalled();
@@ -800,6 +1037,8 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     expect(mocks.tx.$queryRaw).not.toHaveBeenCalled();
     expect(mocks.tx.client.findMany).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.contact.findFirst).not.toHaveBeenCalled();
+    expect(mocks.tx.contact.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
     expect(mocks.auditTx).not.toHaveBeenCalled();
     expect(mocks.finishOperation).not.toHaveBeenCalled();
@@ -831,7 +1070,6 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     mocks.tx.salesLead.create.mockRejectedValueOnce(
       uniqueConstraintError({
         target: ["clientId"],
-        constraint: "SalesLead_one_open_per_client",
         modelName: "SalesLead",
       }),
     );
@@ -1036,6 +1274,10 @@ describe("createSalesCustomerWithLead 企业客户", () => {
           action: "create",
         }),
         expect.objectContaining({
+          entity: "Contact",
+          action: "create",
+        }),
+        expect.objectContaining({
           entity: "SalesLead",
           action: "create",
         }),
@@ -1045,6 +1287,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       true,
     );
     expect(harness.committed.clients).toEqual([]);
+    expect(harness.committed.contacts).toEqual([]);
     expect(harness.committed.salesLeads).toEqual([]);
     expect(harness.committed.ownershipEvents).toEqual([]);
     expect(harness.committed.audits).toEqual([]);
@@ -1066,6 +1309,11 @@ describe("createSalesCustomerWithLead 企业客户", () => {
         expect.objectContaining({
           scope: "TX",
           entity: "Client",
+          action: "create",
+        }),
+        expect.objectContaining({
+          scope: "TX",
+          entity: "Contact",
           action: "create",
         }),
         expect.objectContaining({
@@ -1094,6 +1342,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       true,
     );
     expect(harness.committed.clients).toHaveLength(1);
+    expect(harness.committed.contacts).toHaveLength(1);
     expect(harness.committed.salesLeads).toHaveLength(1);
     expect(harness.committed.ownershipEvents).toHaveLength(1);
     expect(harness.committed.audits).toHaveLength(2);

@@ -1351,6 +1351,8 @@ Follow existing PostgreSQL integration-test guard patterns. Verify:
 6. Replayed operation returns the same IDs.
 7. A soft-deleted matching Client blocks a new customer.
 8. Two historical active Clients for one enterprise return `MULTIPLE_CLIENTS`.
+9. Enterprise Contact writes in the same transaction, is deduplicated, and
+   rolls back with a failed Client/SalesLead operation; replay does not duplicate it.
 
 **Step 2: Confirm failure**
 
@@ -1362,8 +1364,9 @@ Expected: missing service or failing assertions.
 
 **Step 3: Fix transaction ordering**
 
-- Keep enterprise-row lock -> client read/write -> lead insert order.
-- Do not hold contacts, roles or unrelated tables in the same transaction.
+- Keep enterprise-row lock -> client row lock/read/write -> contact/lead insert order.
+- Write Contact only after the Client is known, on the same transaction client;
+  do not lock roles, EnterprisePhone/Email, or other unrelated tables.
 - Keep source creation and audit on the same transaction client.
 
 **Step 4: Run green test**

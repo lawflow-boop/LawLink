@@ -25,6 +25,7 @@ import {
   type CustomerRelation,
 } from "@/server/crm/customer-entry/status";
 import { customerRelationClientSelect } from "@/server/crm/customer-entry/selectors";
+import { ensureEnterpriseContact } from "@/server/crm/customer-entry/contacts";
 
 type RelationClient = Prisma.ClientGetPayload<{
   select: typeof customerRelationClientSelect;
@@ -264,8 +265,20 @@ async function createEnterpriseInTransaction(
 
   let clientId: string;
   let createdClient: boolean;
+  let clientName: string;
   switch (relation.status) {
     case "OWN_OPEN": {
+      clientName =
+        clients.find((client) => client.id === relation.clientId)?.name ??
+        enterprise.name;
+      const contact = await ensureEnterpriseContact(tx, {
+        clientId: relation.clientId,
+        clientName,
+        enterpriseName: enterprise.name,
+        contactName: data.contactName,
+        contactPhone: data.contactPhone,
+        isPrimary: false,
+      });
       await auditTx(tx, {
         userId,
         action: "CRM_CUSTOMER_REUSE",
@@ -275,6 +288,8 @@ async function createEnterpriseInTransaction(
           enterpriseArchiveId: enterprise.id,
           createdClient: false,
           createdLead: false,
+          contactCreated: contact.contactCreated,
+          ...(contact.contactId ? { contactId: contact.contactId } : {}),
         },
       });
       const result: OperationResult = {
@@ -300,16 +315,9 @@ async function createEnterpriseInTransaction(
     case "REUSE":
       clientId = relation.clientId;
       createdClient = false;
-      await auditTx(tx, {
-        userId,
-        action: "CRM_CUSTOMER_REUSE",
-        targetType: "Client",
-        targetId: clientId,
-        detail: {
-          enterpriseArchiveId: enterprise.id,
-          createdClient: false,
-        },
-      });
+      clientName =
+        clients.find((client) => client.id === relation.clientId)?.name ??
+        enterprise.name;
       break;
     case "NEW": {
       const client = await tx.client.create({
@@ -326,23 +334,35 @@ async function createEnterpriseInTransaction(
           cooperationStatus: "POTENTIAL",
           internalCode,
         },
-        select: { id: true },
+        select: { id: true, name: true },
       });
       clientId = client.id;
       createdClient = true;
-      await auditTx(tx, {
-        userId,
-        action: "CRM_CUSTOMER_CREATE",
-        targetType: "Client",
-        targetId: clientId,
-        detail: {
-          enterpriseArchiveId: enterprise.id,
-          createdClient: true,
-        },
-      });
+      clientName = client.name;
       break;
     }
   }
+
+  const contact = await ensureEnterpriseContact(tx, {
+    clientId,
+    clientName,
+    enterpriseName: enterprise.name,
+    contactName: data.contactName,
+    contactPhone: data.contactPhone,
+    isPrimary: createdClient,
+  });
+  await auditTx(tx, {
+    userId,
+    action: createdClient ? "CRM_CUSTOMER_CREATE" : "CRM_CUSTOMER_REUSE",
+    targetType: "Client",
+    targetId: clientId,
+    detail: {
+      enterpriseArchiveId: enterprise.id,
+      createdClient,
+      contactCreated: contact.contactCreated,
+      ...(contact.contactId ? { contactId: contact.contactId } : {}),
+    },
+  });
 
   const source = data.lead.sourceName
     ? await ensureClientSource(data.lead.sourceName, userId, tx)

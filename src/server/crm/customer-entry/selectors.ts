@@ -12,6 +12,7 @@ export const openSalesLeadSelect = {
 
 export const customerRelationClientSelect = {
   id: true,
+  name: true,
   enterpriseArchiveId: true,
   idType: true,
   idNumberBlind: true,
