@@ -10,7 +10,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import { ChevronsUpDown, LogOut, ShieldCheck, Settings as SettingsIcon, LayoutGrid } from "lucide-react";
-import { customOrLegacy, hasCrmPermission, hasCustomPermission, roleDisplayName, type PermissionKey } from "@/lib/roles/catalog";
+import { customOrLegacy, hasCustomPermission, roleDisplayName, type PermissionKey } from "@/lib/roles/catalog";
 import { canEnterAdminWorkspace } from "@/lib/auth/system-role";
 import { getNavCounts, type NavCounts } from "@/server/layout/nav-counts";
 import {
@@ -23,9 +23,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import {
-  primaryNav,
   APP_ITEMS,
   canSeeEnterpriseNavigation,
+  canSeeCustomerWorkspace,
+  isCustomerWorkspacePath,
+  resolvePrimaryNav,
   type NavItem,
 } from "./nav-config";
 
@@ -91,8 +93,8 @@ export function NavContent({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools
   }, [user, pathname]);
 
   const visible = (item: NavItem) => {
-    if (item.href === "/crm") {
-      return Boolean(user && hasCrmPermission(user, "crm.read"));
+    if (item.workspace === "customer") {
+      return canSeeCustomerWorkspace(user);
     }
     if (item.href === "/enterprise") {
       return Boolean(user && canSeeEnterpriseNavigation(user));
@@ -114,7 +116,7 @@ export function NavContent({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools
   const roleLabel = user?.role ? roleDisplayName(user) : "";
   const systemLabel = user?.systemRole === "SUPER_ADMIN" ? "超级管理员" : "";
 
-  const navList = primaryNav.filter(visible);
+  const navList = resolvePrimaryNav(user).filter(visible);
 
   return (
     <div className="flex h-full w-full flex-col">
@@ -128,7 +130,16 @@ export function NavContent({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools
 
       <nav className="nav overflow-y-auto">
         {navList.map((item) => (
-          <NavLink key={item.href} item={item} active={isActive(pathname, item.href)} count={countOf(item)} />
+          <NavLink
+            key={item.workspace ?? item.href}
+            item={item}
+            active={
+              item.workspace === "customer"
+                ? isCustomerWorkspacePath(pathname)
+                : isActive(pathname, item.href)
+            }
+            count={countOf(item)}
+          />
         ))}
       </nav>
 

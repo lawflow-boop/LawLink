@@ -15,10 +15,11 @@ import {
   Megaphone,
   BookText,
   Building2,
-  PhoneCall,
 } from "lucide-react";
 import type { NavCounts } from "@/server/layout/nav-counts";
 import {
+  hasCrmPermission,
+  hasCustomPermission,
   enterpriseScopeFor,
   type RoleUser,
 } from "@/lib/roles/catalog";
@@ -28,6 +29,7 @@ export type NavItem = {
   href: string;
   icon: LucideIcon;
   countKey?: keyof NavCounts;
+  workspace?: "customer";
 };
 
 /**
@@ -40,12 +42,58 @@ export const primaryNav: NavItem[] = [
   { label: "案件", href: "/matters", icon: Folder, countKey: "matters" },
   { label: "审批", href: "/approvals", icon: SquareCheck, countKey: "approvals" },
   { label: "日程", href: "/schedule", icon: CalendarDays },
-  { label: "客户", href: "/clients", icon: Users, countKey: "clients" },
-  { label: "客户经营", href: "/crm", icon: PhoneCall },
+  {
+    label: "客户",
+    href: "/clients",
+    icon: Users,
+    countKey: "clients",
+    workspace: "customer",
+  },
   { label: "企业档案", href: "/enterprise", icon: Building2 },
   { label: "财务", href: "/finance", icon: CreditCard },
   { label: "报表", href: "/reports", icon: ChartColumn }
 ];
+
+export function customerWorkspaceHome(
+  user: RoleUser | null | undefined,
+): "/clients" | "/crm" | null {
+  if (!user) return null;
+  if (hasCustomPermission(user, "clients.read")) return "/clients";
+  if (hasCrmPermission(user, "crm.read")) return "/crm";
+  return null;
+}
+
+export function canSeeCustomerWorkspace(
+  user: RoleUser | null | undefined,
+) {
+  return customerWorkspaceHome(user) !== null;
+}
+
+export function isCustomerWorkspacePath(pathname: string) {
+  return (
+    pathname === "/clients" ||
+    pathname.startsWith("/clients/") ||
+    pathname === "/crm" ||
+    pathname.startsWith("/crm/")
+  );
+}
+
+export function resolvePrimaryNav(
+  user: RoleUser | null | undefined,
+): NavItem[] {
+  return primaryNav.flatMap((item) => {
+    if (item.workspace !== "customer") return [item];
+    const href = customerWorkspaceHome(user);
+    if (!href) return [];
+    return [
+      {
+        ...item,
+        href,
+        countKey: href === "/clients" ? item.countKey : undefined,
+      },
+    ];
+  });
+}
 
 export function canSeeEnterpriseNavigation(
   user: RoleUser | null | undefined,
