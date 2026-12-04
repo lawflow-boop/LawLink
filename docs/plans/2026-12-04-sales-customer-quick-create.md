@@ -1373,9 +1373,12 @@ git commit -m "feat: submit sales customer and lead together"
 
 **Files:**
 
-- Modify: `src/app/(app)/crm/customers/new/_components/*`
 - Modify: `src/components/patterns/moan.tsx` only to add an optional
   `backClassName` prop for the page-local back link; preserve default output.
+- Modify: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
+- Modify: `src/app/(app)/crm/customers/new/_components/enterprise-customer-picker.tsx`
+- Modify: `src/app/(app)/crm/customers/new/_components/individual-customer-form.tsx`
+- Modify: `src/app/(app)/crm/customers/new/_components/customer-lead-fields.tsx`
 - Test: `src/tests/app/crm-customer-create-accessibility.test.tsx`
 
 **Step 1: Write failing accessibility tests**
@@ -1421,9 +1424,19 @@ npx vitest run src/tests/app/crm-customer-create-accessibility.test.tsx
 **Step 5: Commit**
 
 ```powershell
-git add "src/app/(app)/crm/customers/new/_components" src/tests/app/crm-customer-create-accessibility.test.tsx
+git add -- `
+  "src/components/patterns/moan.tsx" `
+  "src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx" `
+  "src/app/(app)/crm/customers/new/_components/enterprise-customer-picker.tsx" `
+  "src/app/(app)/crm/customers/new/_components/individual-customer-form.tsx" `
+  "src/app/(app)/crm/customers/new/_components/customer-lead-fields.tsx" `
+  "src/tests/app/crm-customer-create-accessibility.test.tsx"
 git commit -m "fix: harden customer entry accessibility"
 ```
+
+Before committing, run `git status --short`. If Task14 actually modified any
+additional file, add that exact path to both the Files list above and this
+`git add` command.
 
 ---
 
@@ -1573,7 +1586,17 @@ git commit -m "docs: verify sales customer quick create"
 **Step 1: Run targeted suites**
 
 ```powershell
-npx vitest run src/tests/server/crm-customer-entry-schema.test.ts src/tests/server/crm-customer-entry-status.test.ts src/tests/server/crm-customer-entry-actions.test.ts src/tests/server/crm-customer-entry-search.test.ts src/tests/server/crm-customer-entry-create.test.ts src/tests/app/crm-customer-create-page.test.tsx src/tests/app/crm-customer-enterprise-picker.test.tsx src/tests/app/crm-customer-individual-form.test.tsx src/tests/app/crm-customer-create-submit.test.tsx
+npx vitest run `
+  src/tests/server/crm-customer-entry-schema.test.ts `
+  src/tests/server/crm-customer-entry-status.test.ts `
+  src/tests/server/crm-customer-entry-actions.test.ts `
+  src/tests/server/crm-customer-entry-search.test.ts `
+  src/tests/server/crm-customer-entry-create.test.ts `
+  src/tests/app/crm-customer-create-page.test.tsx `
+  src/tests/app/crm-customer-create-accessibility.test.tsx `
+  src/tests/app/crm-customer-enterprise-picker.test.tsx `
+  src/tests/app/crm-customer-individual-form.test.tsx `
+  src/tests/app/crm-customer-create-submit.test.tsx
 ```
 
 **Step 2: Run regression suites**
@@ -1594,9 +1617,9 @@ npm run lint
 - Confirm `/crm/customers/new` returns 200 for built-in sales roles and a
   custom role with both `crm.read` and `crm.write`; the entry from
   `/crm/leads` must navigate to that route and must not 404.
-- Confirm a write-only custom role is safely rejected or redirected by the
-  page guard even though `crm.write` passes. Confirm a read-only role is
-  rejected and does not render the create form.
+- 精确验证 write-only 双层边界：直接进入页面时由 page guard 拒绝；通过完整
+  路由进入时由父 CRM layout 先拒绝。两种情况均不得渲染客户页面壳。同时确认
+  read-only 角色被拒绝且不渲染创建表单。
 - Confirm a read+write user without `enterprise.read` can still use the
   personal path while enterprise is unavailable.
 - Require the routed tests to exercise the real `requireCrmSession` matrix and
