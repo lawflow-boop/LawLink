@@ -1,3 +1,4 @@
+import { CustomerWorkspaceNav } from "@/components/layout/customer-workspace-nav";
 import { requireCrmSession } from "@/lib/crm/session";
 
 export default async function CrmLayout({
@@ -6,5 +7,10 @@ export default async function CrmLayout({
   children: React.ReactNode;
 }) {
   await requireCrmSession("crm.read");
-  return <div className="min-h-dvh">{children}</div>;
+  return (
+    <div className="min-h-dvh">
+      <CustomerWorkspaceNav />
+      {children}
+    </div>
+  );
 }
