@@ -45,16 +45,6 @@ describe("企业档案 PostgreSQL 集成测试环境守卫", () => {
     });
   });
 
-  it("接受非测试库名中的隔离 test schema", () => {
-    const url =
-      "postgresql://localhost/hindsight?schema=crm_counter_test_abcdef1234567890";
-    expect(
-      resolveEnterpriseSchemaPostgresConfig({
-        ENTERPRISE_SCHEMA_TEST_DATABASE_URL: url,
-      }),
-    ).toEqual({ mode: "run", url });
-  });
-
   it("拒绝 production/live/shared 标记", () => {
     for (const hostname of ["production-db", "lawlink-live", "shared-db"]) {
       expect(
@@ -65,25 +55,11 @@ describe("企业档案 PostgreSQL 集成测试环境守卫", () => {
     }
   });
 
-  it("拒绝测试 schema 中的 production/live/shared 标记", () => {
-    for (const schema of ["production", "integration_live", "shared_test"]) {
-      expect(
-        resolveEnterpriseSchemaPostgresConfig({
-          ENTERPRISE_SCHEMA_TEST_DATABASE_URL: `postgresql://localhost/lawlink_test?schema=${schema}`,
-        }),
-      ).toMatchObject({ mode: "fail" });
-    }
-  });
-
   it("拒绝库名不含 test、ci 或 integration 的数据库", () => {
-    for (const target of [
-      "postgresql://localhost/lawlink",
-      "postgresql://localhost/contest",
-      "postgresql://localhost/hindsight?schema=public",
-    ]) {
+    for (const databaseName of ["lawlink", "contest"]) {
       expect(
         resolveEnterpriseSchemaPostgresConfig({
-          ENTERPRISE_SCHEMA_TEST_DATABASE_URL: target,
+          ENTERPRISE_SCHEMA_TEST_DATABASE_URL: `postgresql://localhost/${databaseName}`,
         }),
       ).toMatchObject({ mode: "fail" });
     }

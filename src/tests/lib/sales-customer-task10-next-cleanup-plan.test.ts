@@ -30,7 +30,7 @@ function blockContaining(fragment: string) {
 }
 
 describe("Task10 Next 生成目录清理计划", () => {
-  it("Task17 默认并行套件恰好包含 19 个现有相关测试", () => {
+  it("Task17 默认并行套件恰好包含 24 个现有相关测试", () => {
     const task17Start = plan.indexOf("## Task 17:");
     const task17 = plan.slice(task17Start);
     const task17Step1 = task17.slice(
@@ -42,8 +42,8 @@ describe("Task10 Next 生成目录清理计划", () => {
       [];
 
     expect(task17Step1).toContain("npx.cmd vitest run");
-    expect(testPaths).toHaveLength(19);
-    expect(new Set(testPaths).size).toBe(19);
+    expect(testPaths).toHaveLength(24);
+    expect(new Set(testPaths).size).toBe(24);
     for (const testPath of testPaths) {
       expect(existsSync(path.join(process.cwd(), testPath)), testPath).toBe(true);
     }

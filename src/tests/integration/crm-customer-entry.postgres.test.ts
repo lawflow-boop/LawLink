@@ -4,9 +4,9 @@ import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { nextSystemCounterWithClient } from "@/lib/system-counter";
-import { resolveEnterpriseSchemaPostgresConfig } from "@/tests/integration/enterprise-schema-postgres-config";
+import { resolveCounterPostgresConfig } from "@/tests/integration/counter-schema-postgres-config";
 
-const postgresConfig = resolveEnterpriseSchemaPostgresConfig(process.env);
+const postgresConfig = resolveCounterPostgresConfig(process.env);
 const testDatabaseUrl =
   postgresConfig.mode === "run" ? postgresConfig.url : undefined;
 
@@ -39,10 +39,17 @@ beforeAll(() => {
 
 afterAll(async () => {
   if (!prisma) return;
-  if (counterKeys.size > 0) {
+  const keys = [...counterKeys];
+  if (keys.length > 0) {
     await prisma.systemSetting.deleteMany({
-      where: { key: { in: [...counterKeys] } },
+      where: { key: { in: keys } },
     });
+    const remaining = await prisma.systemSetting.count({
+      where: { key: { in: keys } },
+    });
+    if (remaining !== 0) {
+      throw new Error(`计数器测试键清理失败：剩余 ${remaining} 条`);
+    }
   }
   await prisma.$disconnect();
 }, 120_000);

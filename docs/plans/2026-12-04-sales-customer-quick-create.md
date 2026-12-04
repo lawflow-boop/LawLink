@@ -1570,6 +1570,12 @@ additional file, add that exact path to both the Files list above and this
 **Files:**
 
 - Create: `src/tests/integration/crm-customer-entry.postgres.test.ts`
+- Create: `src/tests/integration/counter-schema-postgres-config.ts`,
+  `src/tests/lib/counter-schema-postgres-config.test.ts`
+- Create: `scripts/test-crm-counter-postgres.mjs`
+- Restore the existing enterprise policy without schema-based relaxation:
+  `src/tests/integration/enterprise-schema-postgres-config.ts`,
+  `src/tests/lib/enterprise-schema-postgres-config.test.ts`
 - Update verified transaction implementation:
   `src/lib/system-counter.ts`, `src/server/clients/code-generator.ts`
 - Update focused coverage:
@@ -1594,14 +1600,20 @@ relation branches.
 
 **Step 1: Add guarded integration tests**
 
-Follow existing PostgreSQL integration-test guard patterns. The test database
-URL comes only from `ENTERPRISE_SCHEMA_TEST_DATABASE_URL`; never fall back to
-`DATABASE_URL`. The URL must target either a test-named database or an isolated
-schema whose name contains `test`, `ci`, or `integration`; a non-test database
-with `schema=public` is rejected. Skip locally only when the dedicated URL is
-absent. In CI, a missing, invalid, non-PostgreSQL, production-looking, or
-unmarked database/schema URL is a hard failure. A skipped local run is not
-evidence that the tests pass.
+The counter integration has its own policy and reads only
+`CRM_COUNTER_TEST_DATABASE_URL`; it must never fall back to `DATABASE_URL`.
+That URL must explicitly contain a schema matching
+`^crm_counter_test_[a-z0-9_]+$`. Missing schema, `public`, `foo_test`,
+`integration_other`, uppercase names, and production/prod/live/shared markers
+in the host, database, or schema are hard failures. Skip locally only when the
+dedicated URL is absent; a missing URL under CI is a hard failure. The generic
+enterprise guard remains unchanged and continues to read only
+`ENTERPRISE_SCHEMA_TEST_DATABASE_URL` with its existing test-database policy.
+
+`scripts/test-crm-counter-postgres.mjs` accepts `DATABASE_URL` only as the admin
+connection. It creates an exact random counter schema and the minimal
+`SystemSetting` table, passes the generated `?schema=` URL to Vitest in a child
+process, then always drops the schema and asserts `pg_namespace` count zero.
 
 The remaining full CRM integration matrix must verify:
 
@@ -1657,13 +1669,14 @@ as a pass.
   threshold is validated under realistic client volume.
 
 ```powershell
-$env:ENTERPRISE_SCHEMA_TEST_DATABASE_URL = '<isolated integration database URL>'
-npx vitest run src/tests/integration/crm-customer-entry.postgres.test.ts
+$env:DATABASE_URL = '<existing PostgreSQL admin connection URL>'
+npm.cmd run test:crm-counter-postgres
 ```
 
-Expected: pass with PostgreSQL; skip with an explicit message when the guarded
-integration database is not configured. A skipped run is not evidence that the
-restricted-pool scenarios passed.
+Expected: the runner prints the generated schema, Vitest passes all four counter
+integration tests, then prints `CRM_COUNTER_SCHEMA_REMOVED=...` and exits zero.
+A skipped direct Vitest run without `CRM_COUNTER_TEST_DATABASE_URL` is not
+evidence that the restricted-pool scenarios passed.
 
 This task introduces no Prisma migration. It verifies the existing `SystemSetting`
 JSONB counter and caller-owned transaction behavior.
@@ -1671,16 +1684,29 @@ JSONB counter and caller-owned transaction behavior.
 **Step 4: Run green test**
 
 ```powershell
-npx vitest run src/tests/integration/crm-customer-entry.postgres.test.ts
+npm.cmd run test:crm-counter-postgres
 ```
+
+Actual verification evidence on 2026-12-05:
+
+- Runner generated `crm_counter_test_<random>`, executed Vitest, and removed it.
+- Result: `1 passed` file and `4 passed` counter integration tests.
+- Post-run read-only check: `crm_counter_test_%` schema count `0`.
+- Post-run read-only check: `public."SystemSetting"` does not exist.
 
 **Step 5: Commit**
 
 ```powershell
 git add `
   docs/plans/2026-12-04-sales-customer-quick-create.md `
+  package.json `
+  scripts/test-crm-counter-postgres.mjs `
   src/lib/system-counter.ts `
+  src/tests/integration/counter-schema-postgres-config.ts `
+  src/tests/integration/enterprise-schema-postgres-config.ts `
   src/tests/lib/system-counter-transaction.test.ts `
+  src/tests/lib/counter-schema-postgres-config.test.ts `
+  src/tests/lib/enterprise-schema-postgres-config.test.ts `
   src/tests/server/client-code-generator.test.ts `
   src/tests/server/crm-customer-entry-create.test.ts `
   src/tests/integration/crm-customer-entry.postgres.test.ts
@@ -1947,13 +1973,14 @@ git commit -m "docs: verify sales customer quick create"
 
 **Step 1: Run all related suites**
 
-Run these 22 files in one Vitest invocation with its default file
+Run these 24 files in one Vitest invocation with its default file
 parallelism. The counter/code-generator files are authoritative unit coverage;
 the PostgreSQL integration file is guarded and may explicitly skip only on a
 local machine without an isolated database. CI must set
-`ENTERPRISE_SCHEMA_TEST_DATABASE_URL`, and the integration file must not skip in
-CI. The URL may identify an isolated test schema through `?schema=`; missing or
-invalid CI configuration fails the guard test.
+`CRM_COUNTER_TEST_DATABASE_URL` or use the dedicated runner, and the integration
+file must not skip in CI. The URL must contain a schema matching
+`^crm_counter_test_[a-z0-9_]+$`; missing or invalid CI configuration fails the
+counter guard test.
 
 ```powershell
 npx.cmd vitest run `
@@ -1961,6 +1988,8 @@ npx.cmd vitest run `
   src/tests/lib/sales-customer-task10-env-restore.test.ts `
   src/tests/lib/sales-customer-task10-generated-dir-guard.test.ts `
   src/tests/lib/system-counter-transaction.test.ts `
+  src/tests/lib/counter-schema-postgres-config.test.ts `
+  src/tests/lib/enterprise-schema-postgres-config.test.ts `
   src/tests/server/crm-customer-entry-schema.test.ts `
   src/tests/server/client-code-generator.test.ts `
   src/tests/server/crm-customer-entry-status.test.ts `
@@ -1980,6 +2009,16 @@ npx.cmd vitest run `
   src/tests/server/enterprise-search-sql.test.ts `
   src/tests/server/enterprise-actions.test.ts
 ```
+
+The dedicated runner is the release evidence for the counter PostgreSQL slice:
+
+```powershell
+$env:DATABASE_URL = '<existing PostgreSQL admin connection URL>'
+npm.cmd run test:crm-counter-postgres
+```
+
+It must report `4 passed`, remove the exact generated schema, and leave zero
+`crm_counter_test_%` schemas before Task17 can be considered complete.
 
 **Step 2: Complete the Windows PowerShell cleanup gate**
 
