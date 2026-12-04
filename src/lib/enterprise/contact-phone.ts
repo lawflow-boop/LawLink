@@ -10,7 +10,10 @@ const EXTENSION_LENGTH = /^\d{1,6}$/;
 const CANONICAL_EXTENSION = /^(.*?);ext=(\d{1,6})$/iu;
 const LABELLED_EXTENSION =
   /^(.*?)(?:\s*(?:转|分机|ext\.?|x)\s*[:：]?\s*)(\d{1,6})$/iu;
+const PARENTHESIZED_EXTENSION = /^(.*?)\s*\((\d{1,6})\)\s*$/u;
 const HYPHEN_EXTENSION = /^(.*?)-\s*(\d{1,6})$/u;
+const WHITESPACE_EXTENSION = /^(.*?)\s+(\d{1,6})$/u;
+const CONTROL_OR_LINE_SEPARATOR = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
 function normalizedMain(value: string) {
   return normalizeEnterprisePhone(value.trim());
@@ -21,7 +24,9 @@ function parsedWithMain(
   extension?: string,
 ): ParsedContactPhone | null {
   if (extension && !EXTENSION_LENGTH.test(extension)) return null;
-  const main = normalizedMain(mainValue);
+  const mainText = mainValue.trim();
+  if (!mainText || !isCompleteMain(mainText)) return null;
+  const main = normalizedMain(mainText);
   if (!main) return null;
   return {
     main,
@@ -39,7 +44,7 @@ function parseContactPhone(
   value: string | null | undefined,
 ): ParsedContactPhone | null {
   const text = value?.normalize("NFKC").trim();
-  if (!text || /\p{Cc}/u.test(text)) return null;
+  if (!text || CONTROL_OR_LINE_SEPARATOR.test(text)) return null;
 
   const canonical = text.match(CANONICAL_EXTENSION);
   if (canonical) {
@@ -49,6 +54,14 @@ function parseContactPhone(
   const labelled = text.match(LABELLED_EXTENSION);
   if (labelled) {
     return parsedWithMain(labelled[1], labelled[2]);
+  }
+
+  const parenthesized = text.match(PARENTHESIZED_EXTENSION);
+  if (parenthesized) {
+    return parsedWithMain(
+      parenthesized[1],
+      parenthesized[2],
+    );
   }
 
   if (isCompleteMain(text)) {
@@ -64,7 +77,27 @@ function parseContactPhone(
     if (withExtension) return withExtension;
   }
 
-  return parsedWithMain(text);
+  const whitespaceSeparated = text.match(
+    WHITESPACE_EXTENSION,
+  );
+  if (whitespaceSeparated) {
+    return parsedWithMain(
+      whitespaceSeparated[1],
+      whitespaceSeparated[2],
+    );
+  }
+
+  return null;
+}
+
+/**
+ * 个人客户新输入：只接受完整主号码，任何扩展形式都 fail closed。
+ */
+export function normalizeIndividualInputPhone(
+  value: string | null | undefined,
+): string | null {
+  const parsed = parseContactPhone(value);
+  return parsed && !parsed.extension ? parsed.main : null;
 }
 
 /**

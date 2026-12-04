@@ -232,6 +232,46 @@ describe("个人客户录入与重复客户确认", () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each([
+    "13800000000 ext123",
+    "13800000000 转123",
+    "13800000000 (123)",
+    "13800000000-123",
+    "13800000000 123",
+  ])("个人手机号扩展形式显示内联错误且不发起查重：%s", async (phone) => {
+    render(<FormHarness />);
+
+    fireEvent.change(nameInput(), {
+      target: { value: "扩展号客户" },
+    });
+    fireEvent.change(phoneInput(), { target: { value: phone } });
+    fireEvent.blur(phoneInput());
+
+    expect(screen.getByText("请填写有效手机号")).toBeVisible();
+    expect(phoneInput()).toHaveAttribute("aria-invalid", "true");
+    expect(selectionValue().submissionState).toBe("INCOMPLETE");
+    await advance(300);
+    expect(mocks.searchIndividual).not.toHaveBeenCalled();
+  });
+
+  it("个人分组手机号以共享主号码规范值发起查重", async () => {
+    render(<FormHarness />);
+
+    fireEvent.change(nameInput(), {
+      target: { value: "分组手机号" },
+    });
+    fireEvent.change(phoneInput(), {
+      target: { value: "138 0000 0000" },
+    });
+    await advance(300);
+
+    expect(phoneInput()).toHaveAttribute("aria-invalid", "false");
+    expect(mocks.searchIndividual).toHaveBeenCalledWith({
+      name: "分组手机号",
+      phone: "13800000000",
+    });
+  });
+
   it("性别、地址与备注写入统一的 Task13 值契约", () => {
     render(<FormHarness />);
 

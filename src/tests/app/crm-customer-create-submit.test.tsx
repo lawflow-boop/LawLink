@@ -498,6 +498,34 @@ describe("Task13 新增客户与销售机会提交", () => {
     expect(crypto.randomUUID).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "13800000000 ext123",
+    "13800000000 转123",
+    "13800000000 (123)",
+    "13800000000-123",
+  ])("个人手机号扩展形式阻断提交并显示 aria 错误：%s", async (phone) => {
+    render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
+    fireEvent.change(
+      screen.getByRole("textbox", { name: /姓名/ }),
+      { target: { value: "扩展号客户" } },
+    );
+    const phoneInput = screen.getByRole("textbox", {
+      name: /手机号/,
+    });
+    fireEvent.change(phoneInput, { target: { value: phone } });
+    fireEvent.blur(phoneInput);
+
+    expect(screen.getByText("请填写有效手机号")).toBeVisible();
+    expect(phoneInput).toHaveAttribute("aria-invalid", "true");
+    expect(submitButton()).toBeDisabled();
+    await advanceTimers();
+    expect(mocks.searchIndividual).not.toHaveBeenCalled();
+    fireEvent.submit(pageForm());
+
+    expect(mocks.createCustomer).not.toHaveBeenCalled();
+    expect(crypto.randomUUID).not.toHaveBeenCalled();
+  });
+
   it("强重复客户在明确选择前阻断，选择 OWN_OPEN 后提交并跳转返回的已有机会", async () => {
     mocks.searchIndividual.mockResolvedValue({
       items: [

@@ -1896,6 +1896,10 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     "13800000000 转123",
     "13800000000 ext 123",
     "13800000000-123",
+    "13800000000 (123)",
+    "13800000000 123",
+    "13800000000\u0000",
+    "javascript:alert(1)",
   ])("个人手机号路径不把扩展号当作合法手机号：%s", async (phone) => {
     await expect(
       createSalesCustomerWithLead({

@@ -16,7 +16,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { actionErrorMessage } from "@/lib/action-error";
-import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
+import {
+  normalizeIndividualInputPhone,
+} from "@/lib/enterprise/contact-phone";
 import { searchSalesIndividualDuplicatesAction } from "@/server/crm/customer-entry/actions";
 import type { SalesIndividualDuplicate } from "@/server/crm/customer-entry/search";
 import type { CustomerRelation } from "@/server/crm/customer-entry/status";
@@ -188,18 +190,19 @@ function normalizedName(value: string) {
 }
 
 function identityKey(name: string, phone: string) {
-  return `${normalizedName(name)}\u0000${normalizeEnterprisePhone(phone) ?? ""}`;
+  return `${normalizedName(name)}\u0000${normalizeIndividualInputPhone(phone) ?? ""}`;
 }
 
 function duplicateSearchInput(
   value: IndividualCustomerFormValue,
 ): DuplicateSearchInput | null {
   const name = normalizedName(value.name);
-  const validPhone = normalizeEnterprisePhone(value.phone);
+  const validPhone = normalizeIndividualInputPhone(value.phone);
+  if (value.phone.trim() && !validPhone) return null;
   if (!name && !validPhone) return null;
   return {
     ...(name ? { name } : {}),
-    ...(validPhone ? { phone: value.phone.trim() } : {}),
+    ...(validPhone ? { phone: validPhone } : {}),
   };
 }
 
@@ -262,7 +265,10 @@ function deriveSubmissionState(
   value: IndividualCustomerFormValue,
   phase: DuplicatePhase,
 ): IndividualCustomerSubmissionState {
-  if (!normalizedName(value.name) || !normalizeEnterprisePhone(value.phone)) {
+  if (
+    !normalizedName(value.name) ||
+    !normalizeIndividualInputPhone(value.phone)
+  ) {
     return "INCOMPLETE";
   }
 
@@ -575,7 +581,7 @@ export function IndividualCustomerForm({
     ? null
     : !value.phone.trim()
       ? "请填写手机号"
-      : !normalizeEnterprisePhone(value.phone)
+      : !normalizeIndividualInputPhone(value.phone)
         ? "请填写有效手机号"
         : null;
   const nameErrorId = `${idPrefix}-name-error`;

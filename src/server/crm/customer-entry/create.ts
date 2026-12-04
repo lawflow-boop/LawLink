@@ -6,7 +6,7 @@ import { blindIdNumber, sealIdNumber } from "@/lib/clients/id-number-crypto";
 import { normalizeIdNumber } from "@/lib/clients/identity";
 import { requireCrmSession } from "@/lib/crm/session";
 import { decryptEnterpriseUscc } from "@/lib/enterprise/contact-crypto";
-import { normalizeDialableContactPhone } from "@/lib/enterprise/contact-phone";
+import { normalizeIndividualInputPhone } from "@/lib/enterprise/contact-phone";
 import { prisma } from "@/lib/prisma";
 import { auditTx } from "@/server/audit";
 import { generateClientCodeWithClient } from "@/server/clients/code-generator";
@@ -27,7 +27,6 @@ import {
   individualIdentityClientSelect,
   individualPhoneAliases,
   normalizeIndividualName,
-  normalizeIndividualPhone,
 } from "@/server/crm/customer-entry/individual-match";
 import {
   resolveCustomerRelation,
@@ -730,15 +729,10 @@ export async function createSalesCustomerWithLead(
   if (data.kind === "ENTERPRISE") {
     await requireEnterpriseSession("enterprise.read");
   } else {
-    if (
-      normalizeDialableContactPhone(data.phone)?.includes(
-        ";ext=",
-      )
-    ) {
-      throw new ActionError("请填写有效手机号");
-    }
     const normalizedName = normalizeIndividualName(data.name);
-    const normalizedPhone = normalizeIndividualPhone(data.phone);
+    const normalizedPhone = normalizeIndividualInputPhone(
+      data.phone,
+    );
     if (!normalizedName) {
       throw new ActionError("请填写客户姓名");
     }
