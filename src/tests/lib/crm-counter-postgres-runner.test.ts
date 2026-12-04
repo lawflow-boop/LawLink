@@ -15,6 +15,7 @@ const ADMIN_URL =
 const TEST_URL =
   `postgresql://counter_admin:${USER_PASSWORD}@db.internal:5432/hindsight` +
   `?schema=crm_counter_test_abc123&password=${QUERY_PASSWORD}`;
+const TEMPORARY_STORAGE_KEY = "temporary_integration_storage_key";
 
 describe("CRM 计数器 PostgreSQL runner", () => {
   it("完整 URL、userinfo 密码、query 密码和已知 secret 都脱敏", () => {
@@ -43,18 +44,21 @@ describe("CRM 计数器 PostgreSQL runner", () => {
       {
         DATABASE_URL: ADMIN_URL,
         CRM_COUNTER_TEST_DATABASE_URL: ADMIN_URL,
-        STORAGE_ENCRYPTION_KEY: "provided-test-key",
+        STORAGE_ENCRYPTION_KEY: "parent-storage-key-must-not-be-reused",
         PGPASSWORD: "unused-admin-password",
+        PGPASSFILE: "unused-admin-passfile",
         CI: "false",
       },
       TEST_URL,
+      TEMPORARY_STORAGE_KEY,
     );
 
     expect(env.DATABASE_URL).toBe(TEST_URL);
     expect(env.CRM_COUNTER_TEST_DATABASE_URL).toBe(TEST_URL);
     expect(env.CI).toBe("true");
-    expect(env.STORAGE_ENCRYPTION_KEY).toBe("provided-test-key");
+    expect(env.STORAGE_ENCRYPTION_KEY).toBe(TEMPORARY_STORAGE_KEY);
     expect(env.PGPASSWORD).toBeUndefined();
+    expect(env.PGPASSFILE).toBeUndefined();
   });
 
   it("模拟 child 输出中的连接凭据不会出现在最终日志", () => {

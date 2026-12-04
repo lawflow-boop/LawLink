@@ -1601,6 +1601,10 @@ additional file, add that exact path to both the Files list above and this
 - Create runner support:
   `scripts/support/counter-test-runner.mjs`,
   `scripts/support/redact-database-output.mjs`
+- Export transaction cores without changing the public authorization path:
+  `src/server/crm/customer-entry/create.ts`
+- Add the full-chain package script:
+  `package.json`
 - Restore the existing enterprise policy without schema-based relaxation:
   `src/tests/integration/enterprise-schema-postgres-config.ts`,
   `src/tests/lib/enterprise-schema-postgres-config.test.ts`
@@ -1611,7 +1615,8 @@ additional file, add that exact path to both the Files list above and this
   `src/tests/server/client-code-generator.test.ts`,
   `src/tests/server/crm-customer-entry-create.test.ts`
 
-Current implementation scope is the SystemSetting transactional-counter slice:
+The completed implementation covers the full CRM customer-entry transaction
+and concurrency matrix. It retains the original SystemSetting counter proofs:
 
 - Failed outer transactions roll the counter back and do not consume a number.
 - Two increments in one transaction return consecutive values and retain JSONB
@@ -1621,10 +1626,11 @@ Current implementation scope is the SystemSetting transactional-counter slice:
   acquiring a nested counter transaction connection.
 - The persisted `updatedAt` advances when the counter is upserted.
 
-The full end-to-end CRM concurrency matrix below remains required before Task15
-can be called complete. The focused counter integration file does not by itself
-prove Client/SalesLead atomicity, duplicate constraints, replay, or all customer
-relation branches.
+The same integration file also drives the exported enterprise and individual
+transaction cores against a real, fully migrated PostgreSQL schema. This proves
+Client/SalesLead atomicity, duplicate constraints, replay, contact snapshots and
+all customer-relation branches while keeping public Server Action authorization
+unchanged.
 
 **Step 1: Add guarded integration tests**
 
@@ -1639,14 +1645,22 @@ enterprise guard remains unchanged and continues to read only
 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL` with its existing test-database policy.
 
 `scripts/test-crm-counter-postgres.mjs` accepts `DATABASE_URL` only as the admin
-connection. It creates an exact random counter schema and the minimal
-`SystemSetting` table, passes the generated `?schema=` URL to Vitest in a child
-process, then always drops the schema and asserts `pg_namespace` count zero.
+connection. It creates an exact random `crm_counter_test_<hex>` schema, copies
+the full Prisma schema and all 11 migrations to a temporary migration project,
+and prepends a session-local `search_path` setting so migrations can read the
+database-global `pg_trgm` extension from `public` while every object creation
+still targets the isolated schema. It then runs `prisma migrate deploy`, passes
+the generated schema-only `?schema=` URL to Vitest in a child process, and always
+drops the exact schema after the child exits.
+
 The child receives both `DATABASE_URL` and `CRM_COUNTER_TEST_DATABASE_URL` set
-to the generated schema URL, while `PGPASSWORD` and `PGPASSFILE` are removed.
-Child stdout/stderr use pipes rather than inherited stdio; lines are accumulated
-and redacted before forwarding so full PostgreSQL URLs and password values are
-never printed.
+to the generated schema URL plus a newly generated, never-printed
+`STORAGE_ENCRYPTION_KEY`; `PGPASSWORD` and `PGPASSFILE` are removed. Child
+stdout/stderr use pipes rather than inherited stdio, and PostgreSQL URLs,
+passwords and the temporary encryption key are redacted before forwarding.
+Cleanup asserts the schema count is zero, every public table's row count and
+`xmin` fingerprint is unchanged, the temporary migration directory is gone,
+and the protected parent environment is restored.
 
 The remaining full CRM integration matrix must verify:
 
@@ -1720,12 +1734,22 @@ JSONB counter and caller-owned transaction behavior.
 npm.cmd run test:crm-counter-postgres
 ```
 
-Actual verification evidence on 2026-12-05:
+Actual full-chain verification evidence on 2026-12-05:
 
-- Runner generated `crm_counter_test_<random>`, executed Vitest, and removed it.
-- Result: `1 passed` file and `4 passed` counter integration tests.
+- Runner generated `crm_counter_test_ccae00709ff08ea3`, applied all 11
+  migrations, executed Vitest, and removed it.
+- Result: `1 passed` file and `20 passed` integration tests, including the
+  original four counter tests and the complete matrix.
 - Post-run read-only check: `crm_counter_test_%` schema count `0`.
-- Post-run read-only check: `public."SystemSetting"` does not exist.
+- Post-run read-only check: all 25 public tables retained an unchanged
+  count/`xmin` fingerprint; runner output also reported
+  `CRM_PUBLIC_BUSINESS_TABLES_UNCHANGED=true`.
+- Post-run checks: temporary migration directories `0`;
+  `CRM_COUNTER_SCHEMA_REMOVED`, `CRM_TEST_ENV_RESTORED` printed; no child
+  service process remained.
+- Full regression: `216 passed | 10 skipped` files and
+  `2284 passed | 87 skipped` tests with `--maxWorkers=4`; lint and typecheck
+  passed.
 
 **Step 5: Commit**
 
@@ -1745,8 +1769,9 @@ git add `
   src/tests/lib/enterprise-schema-postgres-config.test.ts `
   src/tests/server/client-code-generator.test.ts `
   src/tests/server/crm-customer-entry-create.test.ts `
-  src/tests/integration/crm-customer-entry.postgres.test.ts
-git commit -m "fix: verify transactional customer counters"
+  src/tests/integration/crm-customer-entry.postgres.test.ts `
+  src/server/crm/customer-entry/create.ts
+git commit -m "test: verify sales customer concurrency"
 ```
 
 ---

@@ -32,15 +32,20 @@ export function databaseUrlSecrets(inputUrls) {
   return [...secrets];
 }
 
-export function buildCounterChildEnv(parentEnv, testDatabaseUrl) {
+export function buildCounterChildEnv(
+  parentEnv,
+  testDatabaseUrl,
+  temporaryStorageEncryptionKey,
+) {
+  if (!temporaryStorageEncryptionKey) {
+    throw new Error("缺少临时 STORAGE_ENCRYPTION_KEY");
+  }
   const env = {
     ...parentEnv,
     CI: "true",
     DATABASE_URL: testDatabaseUrl,
     CRM_COUNTER_TEST_DATABASE_URL: testDatabaseUrl,
-    STORAGE_ENCRYPTION_KEY:
-      parentEnv.STORAGE_ENCRYPTION_KEY ||
-      Buffer.alloc(32, 1).toString("base64"),
+    STORAGE_ENCRYPTION_KEY: temporaryStorageEncryptionKey,
   };
   delete env.PGPASSWORD;
   delete env.PGPASSFILE;

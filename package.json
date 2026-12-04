@@ -17,6 +17,7 @@
     "prisma:migrate": "prisma migrate dev",
     "backfill:crm": "tsx scripts/backfill-crm.ts",
     "test:crm-counter-postgres": "node scripts/test-crm-counter-postgres.mjs",
+    "test:crm-customer-entry-postgres": "node scripts/test-crm-counter-postgres.mjs",
     "test": "vitest",
     "test:run": "vitest run"
   },

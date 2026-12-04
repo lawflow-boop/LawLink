@@ -52,7 +52,7 @@ type LockedEnterprise = {
   deletedAt: Date | null;
 };
 
-type OperationResult = {
+export type SalesCustomerCreationResult = {
   ok: true;
   createdClient: boolean;
   createdLead: boolean;
@@ -270,7 +270,9 @@ const operationResultSchema = z
   })
   .strict();
 
-function parseOperationResult(value: unknown): OperationResult {
+function parseOperationResult(
+  value: unknown,
+): SalesCustomerCreationResult {
   const parsed = operationResultSchema.safeParse(value);
   if (!parsed.success) {
     throw new ActionError("操作结果异常，请刷新后重试");
@@ -372,14 +374,18 @@ function retryableUniqueConflict(
   return null;
 }
 
-async function createEnterpriseInTransaction(
+/**
+ * 调用方持有事务的企业客户创建核心。
+ * 公共入口仍必须先完成会话与 enterprise.read 校验。
+ */
+export async function createEnterpriseInTransaction(
   tx: Prisma.TransactionClient,
   data: Extract<
     ReturnType<typeof salesCustomerCreateSchema.parse>,
     { kind: "ENTERPRISE" }
   >,
   userId: string,
-): Promise<OperationResult> {
+): Promise<SalesCustomerCreationResult> {
   const operation = await replayOrReserveOperation(tx, {
     operationId: data.operationId,
     actorId: userId,
@@ -460,7 +466,7 @@ async function createEnterpriseInTransaction(
           contactUpdatedFields: contactUpdate.fields,
         },
       });
-      const result: OperationResult = {
+      const result: SalesCustomerCreationResult = {
         ok: true,
         createdClient: false,
         createdLead: false,
@@ -536,7 +542,7 @@ async function createEnterpriseInTransaction(
     nextFollowUpAt: data.lead.nextFollowUpAt,
   });
 
-  const result: OperationResult = {
+  const result: SalesCustomerCreationResult = {
     ok: true,
     createdClient,
     createdLead: true,
@@ -552,13 +558,17 @@ type IndividualCreateData = Extract<
   { kind: "INDIVIDUAL" }
 >;
 
-async function createIndividualInTransaction(
+/**
+ * 调用方持有事务的个人客户创建核心。
+ * 公共入口仍必须先完成会话校验与输入规范化。
+ */
+export async function createIndividualInTransaction(
   tx: Prisma.TransactionClient,
   data: IndividualCreateData,
   userId: string,
   normalizedName: string,
   normalizedPhone: string,
-): Promise<OperationResult> {
+): Promise<SalesCustomerCreationResult> {
   const operation = await replayOrReserveOperation(tx, {
     operationId: data.operationId,
     actorId: userId,
@@ -606,7 +616,7 @@ async function createIndividualInTransaction(
           contactUpdatedFields: contactUpdate.fields,
         },
       });
-      const result: OperationResult = {
+      const result: SalesCustomerCreationResult = {
         ok: true,
         createdClient: false,
         createdLead: false,
@@ -707,7 +717,7 @@ async function createIndividualInTransaction(
     nextFollowUpAt: data.lead.nextFollowUpAt,
   });
 
-  const result: OperationResult = {
+  const result: SalesCustomerCreationResult = {
     ok: true,
     createdClient,
     createdLead: true,
@@ -720,7 +730,7 @@ async function createIndividualInTransaction(
 
 export async function createSalesCustomerWithLead(
   input: SalesCustomerCreateInput,
-): Promise<OperationResult> {
+): Promise<SalesCustomerCreationResult> {
   const { session } = await requireCrmSession("crm.write");
   const data = salesCustomerCreateSchema.parse(input);
   let normalizedIndividual:
@@ -745,7 +755,7 @@ export async function createSalesCustomerWithLead(
     };
   }
 
-  let result: OperationResult | undefined;
+  let result: SalesCustomerCreationResult | undefined;
   for (let attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt += 1) {
     try {
       result = await prisma.$transaction((tx) => {
