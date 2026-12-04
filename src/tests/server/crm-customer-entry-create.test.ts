@@ -1876,6 +1876,59 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "仅手机号",
+      individualClientRow({
+        name: "李四",
+        phone: INDIVIDUAL_PHONE,
+        salesLeads: [
+          {
+            id: "cmcrmlead0000000000000099",
+            ownerId: "other-owner",
+            closedAt: null,
+          },
+        ],
+      }),
+    ],
+    [
+      "仅姓名",
+      individualClientRow({
+        name: INDIVIDUAL_NAME,
+        phone: "13900000000",
+        salesLeads: [
+          {
+            id: "cmcrmlead0000000000000098",
+            ownerId: "other-owner",
+            closedAt: null,
+          },
+        ],
+      }),
+    ],
+  ])(
+    "%s弱重复命中他人开放机会时即使确认也不能新建",
+    async (_label, row) => {
+      installIndividualRows([row]);
+
+      const failure = createSalesCustomerWithLead({
+        ...individualInput,
+        confirmPossibleDuplicate: true,
+      }).catch((error) => error);
+
+      await expect(failure).resolves.toBeInstanceOf(ActionError);
+      const error = (await failure) as ActionError;
+      expect(error.message).toBe(
+        "发现可能重复的客户已有其他销售跟进，请联系销售负责人处理",
+      );
+      expect(error.message).not.toContain("other-owner");
+      expect(mocks.tx.client.create).not.toHaveBeenCalled();
+      expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+      expect(mocks.finishOperation).not.toHaveBeenCalled();
+      expect(mocks.auditTx).not.toHaveBeenCalled();
+      expect(mocks.revalidatePath).not.toHaveBeenCalled();
+    },
+  );
+
   it("弱重复确认后创建新的个人客户和销售机会", async () => {
     installIndividualRows([
       individualClientRow({ phone: "13900000000" }),

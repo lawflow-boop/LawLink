@@ -21,7 +21,7 @@ import { searchSalesIndividualDuplicatesAction } from "@/server/crm/customer-ent
 import type { SalesIndividualDuplicate } from "@/server/crm/customer-entry/search";
 import type { CustomerRelation } from "@/server/crm/customer-entry/status";
 
-const SEARCH_DEBOUNCE_MS = 450;
+const SEARCH_DEBOUNCE_MS = 300;
 const NAME_MAX_LENGTH = 120;
 const PHONE_MAX_LENGTH = 30;
 const ADDRESS_MAX_LENGTH = 200;
@@ -29,6 +29,8 @@ const NOTES_MAX_LENGTH = 1000;
 const DUPLICATE_SEARCH_FALLBACK =
   "个人客户查重失败，请稍后重试";
 const ACTION_ERROR_PREFIX = "ACTION_ERROR:";
+const UNUSABLE_STRONG_DUPLICATE_MESSAGE =
+  "匹配到已有客户，但当前状态无法继续，请联系管理员/销售负责人";
 
 export type IndividualCustomerGender = "" | "MALE" | "FEMALE";
 
@@ -70,10 +72,22 @@ export type IndividualCustomerFormProps = {
   submitError?: string | null;
 };
 
+export type IndividualCustomerSubmitFields = Pick<
+  IndividualCustomerFormValue,
+  | "name"
+  | "phone"
+  | "address"
+  | "gender"
+  | "notes"
+  | "existingClientId"
+  | "confirmPossibleDuplicate"
+>;
+
 type DuplicatePhase =
   | { kind: "idle" }
   | { kind: "debouncing" }
   | { kind: "searching" }
+  | { kind: "retrying" }
   | {
       kind: "results";
       items: SalesIndividualDuplicate[];
@@ -93,6 +107,9 @@ const RELATION_META: Record<
     creatable: boolean;
   }
 > = {
+  // The current individual search reads only active clients and emits
+  // REUSE/OWN_OPEN/OTHER_OPEN. NEW/INACTIVE/MULTIPLE_CLIENTS remain closed
+  // fallbacks so a future DTO widening cannot turn them into submit actions.
   NEW: {
     label: "系统未返回可用客户标识，请重新检索",
     creatable: false,
@@ -130,6 +147,35 @@ export function createEmptyIndividualCustomerSelection(): IndividualCustomerForm
     confirmPossibleDuplicate: false,
     selectedRelation: null,
     submissionState: "INCOMPLETE",
+  };
+}
+
+export function toIndividualCustomerSubmitFields(
+  value: IndividualCustomerFormValue,
+): IndividualCustomerSubmitFields {
+  const selectedRelationIsSafe =
+    value.selectedRelation?.status === "REUSE" ||
+    value.selectedRelation?.status === "OWN_OPEN";
+  const hasMatchingExistingSelection =
+    Boolean(value.existingClientId) &&
+    selectedRelationIsSafe &&
+    value.selectedRelation?.clientId === value.existingClientId;
+  const existingClientId = hasMatchingExistingSelection
+    ? value.existingClientId
+    : null;
+
+  return {
+    name: value.name,
+    phone: value.phone,
+    address: value.address,
+    gender: value.gender,
+    notes: value.notes,
+    existingClientId,
+    confirmPossibleDuplicate: existingClientId
+      ? false
+      : value.selectedRelation
+        ? false
+        : value.confirmPossibleDuplicate,
   };
 }
 
@@ -220,7 +266,13 @@ function deriveSubmissionState(
     return "INCOMPLETE";
   }
 
-  if (value.existingClientId && value.selectedRelation) {
+  if (
+    value.existingClientId &&
+    value.selectedRelation &&
+    (value.selectedRelation.status === "REUSE" ||
+      value.selectedRelation.status === "OWN_OPEN") &&
+    value.selectedRelation.clientId === value.existingClientId
+  ) {
     return "READY_EXISTING";
   }
 
@@ -233,10 +285,13 @@ function deriveSubmissionState(
   }
 
   if (phase.kind === "results") {
-    if (
-      phase.items.some((item) => item.matchStrength === "STRONG")
-    ) {
-      return "STRONG_DUPLICATE";
+    const strongItems = phase.items.filter(
+      (item) => item.matchStrength === "STRONG",
+    );
+    if (strongItems.length > 0) {
+      return strongItems.some((item) => selectedRelationFor(item))
+        ? "STRONG_DUPLICATE"
+        : "BLOCKED";
     }
     if (phase.items.some(isCreationBlocked)) {
       return "BLOCKED";
@@ -252,7 +307,8 @@ function deriveSubmissionState(
   if (
     phase.kind === "idle" ||
     phase.kind === "debouncing" ||
-    phase.kind === "searching"
+    phase.kind === "searching" ||
+    phase.kind === "retrying"
   ) {
     return "CHECKING";
   }
@@ -268,15 +324,20 @@ function phaseAnnouncement(phase: DuplicatePhase) {
       return "等待输入停顿后检查重复客户";
     case "searching":
       return "正在检查重复客户";
+    case "retrying":
+      return "正在重试重复客户查重";
     case "empty":
       return "未发现匹配客户，可继续填写客户信息";
     case "error":
       return phase.message;
     case "results": {
-      if (
-        phase.items.some((item) => item.matchStrength === "STRONG")
-      ) {
-        return "发现姓名和手机号均匹配的已有客户，请选择已有客户";
+      const strongItems = phase.items.filter(
+        (item) => item.matchStrength === "STRONG",
+      );
+      if (strongItems.length > 0) {
+        return strongItems.some((item) => selectedRelationFor(item))
+          ? "发现姓名和手机号均匹配的已有客户，请选择已有客户"
+          : UNUSABLE_STRONG_DUPLICATE_MESSAGE;
       }
       if (phase.items.some(isCreationBlocked)) {
         return "发现当前不可用的客户档案，请按提示处理";
@@ -322,6 +383,8 @@ export function IndividualCustomerForm({
     hasSelection(value) ? identityKey(value.name, value.phone) : null,
   );
   const submitErrorRef = useRef<HTMLDivElement | null>(null);
+  const nameRef = useRef<HTMLInputElement | null>(null);
+  const phoneRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     valueRef.current = value;
@@ -354,10 +417,15 @@ export function IndividualCustomerForm({
   }, []);
 
   const runSearch = useCallback(
-    async (input: DuplicateSearchInput) => {
+    async (
+      input: DuplicateSearchInput,
+      mode: "normal" | "retry" = "normal",
+    ) => {
       clearDebounce();
       const sequence = ++requestSequence.current;
-      setPhase({ kind: "searching" });
+      setPhase({
+        kind: mode === "retry" ? "retrying" : "searching",
+      });
       try {
         const response =
           await searchSalesIndividualDuplicatesAction(input);
@@ -490,6 +558,17 @@ export function IndividualCustomerForm({
     });
   };
 
+  const retrySearch = () => {
+    const input = duplicateSearchInput(valueRef.current);
+    if (!input) return;
+    if (normalizedName(valueRef.current.name)) {
+      nameRef.current?.focus();
+    } else {
+      phoneRef.current?.focus();
+    }
+    void runSearch(input, "retry");
+  };
+
   const nameError =
     touched.name && !normalizedName(value.name) ? "请填写姓名" : null;
   const phoneError = !touched.phone
@@ -506,6 +585,10 @@ export function IndividualCustomerForm({
   const resultItems = phase.kind === "results" ? phase.items : [];
   const hasStrongDuplicate = resultItems.some(
     (item) => item.matchStrength === "STRONG",
+  );
+  const hasSelectableStrongDuplicate = resultItems.some(
+    (item) =>
+      item.matchStrength === "STRONG" && Boolean(selectedRelationFor(item)),
   );
   const hasWeakDuplicate = resultItems.some(
     (item) => item.matchStrength === "WEAK",
@@ -547,6 +630,7 @@ export function IndividualCustomerForm({
               <span aria-hidden="true">*</span>
             </Label>
             <Input
+              ref={nameRef}
               id={`${idPrefix}-name`}
               name="individual-name"
               value={value.name}
@@ -577,6 +661,7 @@ export function IndividualCustomerForm({
               <span aria-hidden="true">*</span>
             </Label>
             <Input
+              ref={phoneRef}
               id={`${idPrefix}-phone`}
               name="individual-phone"
               type="tel"
@@ -685,13 +770,15 @@ export function IndividualCustomerForm({
         {phaseAnnouncement(phase)}
       </p>
 
-      {phase.kind === "searching" ? (
+      {phase.kind === "searching" || phase.kind === "retrying" ? (
         <div className="flex min-h-11 items-center gap-2 rounded-[10px] border border-[var(--bd-subtle)] bg-[var(--bg-sunken)] px-3 text-[13px] text-[var(--t-secondary)]">
           <LoaderCircle
             aria-hidden="true"
             className="size-4 animate-spin motion-reduce:animate-none"
           />
-          正在检查重复客户
+          {phase.kind === "retrying"
+            ? "正在重试重复客户查重"
+            : "正在检查重复客户"}
         </div>
       ) : null}
 
@@ -708,7 +795,17 @@ export function IndividualCustomerForm({
               aria-hidden="true"
               className="mt-0.5 size-4 shrink-0"
             />
-            <p>{phase.message}</p>
+            <div className="min-w-0 flex-1">
+              <p id={`${idPrefix}-search-error`}>{phase.message}</p>
+              <button
+                type="button"
+                aria-describedby={`${idPrefix}-search-error`}
+                onClick={retrySearch}
+                className="mt-2 inline-flex min-h-11 items-center rounded-[8px] border border-[var(--red-line)] bg-card px-3 text-[13px] font-medium text-[var(--red)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red)] focus-visible:ring-offset-2"
+              >
+                重试查重
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
@@ -720,7 +817,9 @@ export function IndividualCustomerForm({
           </legend>
           <p className="text-[12.5px] leading-5 text-[var(--t-secondary)]">
             {hasStrongDuplicate
-              ? "姓名和手机号均匹配已有客户，必须选择一个已有客户继续。"
+              ? hasSelectableStrongDuplicate
+                ? "姓名和手机号均匹配已有客户，必须选择一个可用的已有客户继续。"
+                : UNUSABLE_STRONG_DUPLICATE_MESSAGE
               : hasBlockedCreation
                 ? "发现当前不可用的客户档案，请按候选原因处理。"
                 : "发现可能重复，仅作为查重提示；请确认是否仍按新客户创建。"}

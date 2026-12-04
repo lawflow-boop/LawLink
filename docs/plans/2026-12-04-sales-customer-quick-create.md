@@ -1394,6 +1394,8 @@ git commit -m "feat: add individual customer entry form"
 
 - Create: `src/app/(app)/crm/customers/new/_components/customer-lead-fields.tsx`
 - Modify: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
+- Consume from: `src/app/(app)/crm/customers/new/_components/individual-customer-form.tsx`
+  (`toIndividualCustomerSubmitFields`; do not duplicate its projection in the page)
 - Modify: `src/app/(app)/crm/leads/page.tsx`
 - Modify: `src/app/(app)/crm/leads/[id]/page.tsx`
 - Modify: `src/app/(app)/crm/_components/lead-card.tsx`
@@ -1413,6 +1415,15 @@ Cover:
 - Double click reuses one `operationId`.
 - Success routes to `/crm/leads/{leadId}`.
 - `OWN_OPEN` routes to the existing lead.
+- Import and use `toIndividualCustomerSubmitFields` from the individual form
+  module. Assert the captured individual action payload has exactly the schema
+  fields `name`, `phone`, `address`, `gender`, `notes`, nullable
+  `existingClientId`, and `confirmPossibleDuplicate`; it must not contain
+  `selectedRelation`, `submissionState`, or `leadId`.
+- A selected existing customer is submitted only when `existingClientId` and
+  `selectedRelation.clientId` are identical and the relation is `REUSE` or
+  `OWN_OPEN`; otherwise submission is blocked and the existing selection is
+  omitted from the action payload.
 - Server `ActionError` is displayed without a false success toast.
 - In `src/tests/app/crm-customer-create-submit.test.tsx`, keep an executable
   test named “生产 Flight digest 错误显示中文且无虚假成功”: reject the mocked
@@ -1440,6 +1451,14 @@ npx vitest run src/tests/app/crm-customer-create-submit.test.tsx
 
 - Generate `operationId` once with `crypto.randomUUID()` when the user first submits and retain it for retries.
 - Submit both enterprise/individual discriminated inputs to the server action.
+- For individuals, build the action input from
+  `toIndividualCustomerSubmitFields(individualValue)` and then add only
+  `kind`, `operationId`, and `lead`. Never spread `individualValue`,
+  `selectedRelation`, `submissionState`, or `leadId` into the action payload.
+  Map the projection's nullable `existingClientId` to `undefined` when absent.
+- Use `selectedRelation` only in UI state for routing/navigation decisions;
+  the server action revalidates the selected client by exact normalized
+  identity.
 - For visible owned Leads, list/detail/dialer contact display prefers the
   Lead contact snapshot phone and falls back to `client.phone`; pre-claim pool Leads
   never show contact name or phone.
@@ -1469,6 +1488,9 @@ npx vitest run src/tests/app/crm-customer-create-submit.test.tsx src/tests/app/c
 git add "src/app/(app)/crm/customers/new/_components" "src/app/(app)/crm/leads/page.tsx" "src/app/(app)/crm/leads/[id]/page.tsx" "src/app/(app)/crm/_components/lead-card.tsx" src/server/crm/leads.ts src/tests/app/crm-customer-create-submit.test.tsx src/tests/app/crm-leads-page.test.tsx src/tests/app/crm-lead-detail-contact.test.tsx src/tests/app/crm-lead-card-contact.test.tsx src/tests/server/crm-leads.test.ts
 git commit -m "feat: submit sales customer and lead together"
 ```
+
+The `_components` path intentionally covers the projection import source; do
+not add a second submit-field type or spread UI-only state into the action.
 
 ---
 

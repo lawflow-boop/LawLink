@@ -32,7 +32,9 @@ vi.mock("@/server/crm/customer-entry/actions", () => ({
 import {
   IndividualCustomerForm,
   createEmptyIndividualCustomerSelection,
+  toIndividualCustomerSubmitFields,
   type IndividualCustomerFormValue,
+  type IndividualCustomerSubmitFields,
 } from "@/app/(app)/crm/customers/new/_components/individual-customer-form";
 import { SalesCustomerCreatePage } from "@/app/(app)/crm/customers/new/_components/sales-customer-create-page";
 
@@ -159,7 +161,7 @@ function liveStatus() {
 async function enterIdentity(name: string, phone = "13800000000") {
   fireEvent.change(nameInput(), { target: { value: name } });
   fireEvent.change(phoneInput(), { target: { value: phone } });
-  await advance(450);
+  await advance(300);
 }
 
 beforeEach(() => {
@@ -249,6 +251,98 @@ describe("个人客户录入与重复客户确认", () => {
     });
   });
 
+  it("Task13 提交投影只返回 schema 字段，不携带 UI 状态或 leadId", () => {
+    const fields: IndividualCustomerSubmitFields =
+      toIndividualCustomerSubmitFields({
+        ...createEmptyIndividualCustomerSelection(),
+        name: "张三",
+        phone: "13800000000",
+        address: "深圳市南山区",
+        gender: "FEMALE",
+        notes: "希望工作日联系",
+        confirmPossibleDuplicate: true,
+      });
+
+    expect(Object.keys(fields).sort()).toEqual(
+      [
+        "name",
+        "phone",
+        "address",
+        "gender",
+        "notes",
+        "existingClientId",
+        "confirmPossibleDuplicate",
+      ].sort(),
+    );
+    expect(fields).not.toHaveProperty("selectedRelation");
+    expect(fields).not.toHaveProperty("submissionState");
+    expect(fields).not.toHaveProperty("leadId");
+    expect(JSON.stringify(fields)).not.toContain(
+      "cmcrmlead000000000001",
+    );
+  });
+
+  it("Task13 投影保留 ID 一致的已有客户且不携带关系对象", () => {
+    const fields = toIndividualCustomerSubmitFields({
+      ...createEmptyIndividualCustomerSelection(),
+      name: "王五",
+      phone: "13800000000",
+      existingClientId: "cmcrmclient000000000002",
+      selectedRelation: {
+        status: "OWN_OPEN",
+        clientId: "cmcrmclient000000000002",
+        leadId: "cmcrmlead000000000001",
+      },
+      submissionState: "READY_EXISTING",
+    });
+
+    expect(fields).toMatchObject({
+      existingClientId: "cmcrmclient000000000002",
+      confirmPossibleDuplicate: false,
+    });
+    expect(Object.keys(fields)).not.toContain("selectedRelation");
+    expect(Object.keys(fields)).not.toContain("leadId");
+  });
+
+  it("Task13 投影遇到 ID 不一致时不提交已有客户或陈旧确认", () => {
+    const fields = toIndividualCustomerSubmitFields({
+      ...createEmptyIndividualCustomerSelection(),
+      name: "李雷",
+      phone: "13800000000",
+      existingClientId: "cmcrmclient000000000001",
+      confirmPossibleDuplicate: true,
+      selectedRelation: {
+        status: "REUSE",
+        clientId: "cmcrmclient000000000099",
+      },
+      submissionState: "BLOCKED",
+    });
+
+    expect(fields.existingClientId).toBeNull();
+    expect(fields.confirmPossibleDuplicate).toBe(false);
+    expect(JSON.stringify(fields)).not.toContain(
+      "cmcrmclient000000000099",
+    );
+  });
+
+  it("Task13 投影拒绝运行时漂移出的不安全关系状态", () => {
+    const fields = toIndividualCustomerSubmitFields({
+      ...createEmptyIndividualCustomerSelection(),
+      name: "赵六",
+      phone: "13800000000",
+      existingClientId: "cmcrmclient000000000003",
+      confirmPossibleDuplicate: true,
+      selectedRelation: {
+        status: "OTHER_OPEN",
+        clientId: "cmcrmclient000000000003",
+      } as unknown as IndividualCustomerFormValue["selectedRelation"],
+      submissionState: "BLOCKED",
+    });
+
+    expect(fields.existingClientId).toBeNull();
+    expect(fields.confirmPossibleDuplicate).toBe(false);
+  });
+
   it("必填错误显示在字段下方并建立 aria-invalid 与描述关联", () => {
     render(<FormHarness />);
 
@@ -279,7 +373,7 @@ describe("个人客户录入与重复客户确认", () => {
     expect(screen.queryByText("请填写手机号")).not.toBeInTheDocument();
   });
 
-  it("姓名或手机号输入停顿 450ms 后才查重，并显示加载与空结果状态", async () => {
+  it("姓名或手机号输入停顿 300ms 后才查重，并显示加载与空结果状态", async () => {
     const pending = deferred<IndividualSearchResult>();
     mocks.searchIndividual.mockReturnValueOnce(pending.promise);
     render(<FormHarness />);
@@ -293,7 +387,7 @@ describe("个人客户录入与重复客户确认", () => {
       ),
     ).toHaveLength(1);
 
-    await advance(449);
+    await advance(299);
     expect(mocks.searchIndividual).not.toHaveBeenCalled();
     await advance(1);
     await flushMicrotasks();
@@ -330,9 +424,9 @@ describe("个人客户录入与重复客户确认", () => {
     render(<FormHarness />);
 
     fireEvent.change(nameInput(), { target: { value: "旧查询" } });
-    await advance(450);
+    await advance(300);
     fireEvent.change(nameInput(), { target: { value: "新查询" } });
-    await advance(450);
+    await advance(300);
     expect(mocks.searchIndividual).toHaveBeenCalledTimes(2);
 
     await act(async () => {
@@ -400,6 +494,67 @@ describe("个人客户录入与重复客户确认", () => {
       expect(selectionValue().submissionState).toBe("BLOCKED");
     },
   );
+
+  it("搜索失败提供重试查重并复用有效条件", async () => {
+    const retry = deferred<IndividualSearchResult>();
+    mocks.searchIndividual
+      .mockRejectedValueOnce(flightError("查重服务暂不可用"))
+      .mockReturnValueOnce(retry.promise);
+    render(<FormHarness />);
+
+    await enterIdentity("张三");
+    await flushMicrotasks();
+
+    const retryButton = screen.getByRole("button", {
+      name: "重试查重",
+    });
+    expect(retryButton).toHaveAttribute("type", "button");
+    expect(retryButton.className).toContain("min-h-11");
+
+    fireEvent.click(retryButton);
+    await flushMicrotasks();
+
+    expect(mocks.searchIndividual).toHaveBeenCalledTimes(2);
+    expect(mocks.searchIndividual).toHaveBeenLastCalledWith({
+      name: "张三",
+      phone: "13800000000",
+    });
+    expect(nameInput()).toHaveFocus();
+    expect(liveStatus()).toHaveTextContent("正在重试重复客户查重");
+
+    await act(async () => {
+      retry.resolve(result([]));
+    });
+    expect(liveStatus()).toHaveTextContent(
+      "未发现匹配客户，可继续填写客户信息",
+    );
+    expect(
+      screen.queryByRole("button", { name: "重试查重" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("仅手机号有效时重试查重聚焦手机号", async () => {
+    mocks.searchIndividual.mockRejectedValueOnce(
+      flightError("查重服务暂不可用"),
+    );
+    render(<FormHarness />);
+
+    fireEvent.change(phoneInput(), {
+      target: { value: "13800000000" },
+    });
+    await advance(300);
+    await flushMicrotasks();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "重试查重" }),
+    );
+    await flushMicrotasks();
+
+    expect(mocks.searchIndividual).toHaveBeenLastCalledWith({
+      phone: "13800000000",
+    });
+    expect(phoneInput()).toHaveFocus();
+  });
 
   it("强重复必须选择已有客户，不能通过仍按新客户创建绕过", async () => {
     mocks.searchIndividual.mockResolvedValueOnce(
@@ -508,7 +663,7 @@ describe("个人客户录入与重复客户确认", () => {
     });
   });
 
-  it("候选 ID 决定 existingClientId，关系对象独立保存服务端结果", async () => {
+  it("候选 ID 与关系 clientId 不一致时阻断提交状态", async () => {
     mocks.searchIndividual.mockResolvedValueOnce(
       result([
         duplicate(
@@ -530,7 +685,7 @@ describe("个人客户录入与重复客户确认", () => {
       existingClientId: "candidate-dto-id",
       confirmPossibleDuplicate: false,
       selectedRelation: RELATIONS.REUSE,
-      submissionState: "READY_EXISTING",
+      submissionState: "BLOCKED",
     });
   });
 
@@ -588,6 +743,19 @@ describe("个人客户录入与重复客户确认", () => {
       existingClientId: null,
       selectedRelation: null,
       submissionState: "WEAK_DUPLICATE",
+    });
+    expect(JSON.stringify(selectionValue())).not.toContain(
+      "cmcrmlead000000000001",
+    );
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "仍按新客户创建" }),
+    );
+    expect(selectionValue()).toMatchObject({
+      existingClientId: null,
+      confirmPossibleDuplicate: true,
+      selectedRelation: null,
+      submissionState: "READY_NEW",
     });
     expect(JSON.stringify(selectionValue())).not.toContain(
       "cmcrmlead000000000001",
@@ -666,7 +834,7 @@ describe("个人客户录入与重复客户确认", () => {
       />,
     );
 
-    await advance(450);
+    await advance(300);
     await flushMicrotasks();
 
     expect(
@@ -679,7 +847,7 @@ describe("个人客户录入与重复客户确认", () => {
     expect(selectionValue().confirmPossibleDuplicate).toBe(false);
   });
 
-  it("强 OPEN_OTHER 候选不可选择，保持强重复待处理状态", async () => {
+  it("强 OPEN_OTHER 候选不可选择时进入 BLOCKED", async () => {
     mocks.searchIndividual.mockResolvedValueOnce(
       result([
         duplicate(
@@ -700,9 +868,104 @@ describe("个人客户录入与重复客户确认", () => {
     expect(
       screen.queryByRole("checkbox", { name: "仍按新客户创建" }),
     ).not.toBeInTheDocument();
-    expect(selectionValue().submissionState).toBe(
-      "STRONG_DUPLICATE",
+    expect(
+      screen.getByText(
+        "匹配到已有客户，但当前状态无法继续，请联系管理员/销售负责人",
+        { selector: "p:not(.sr-only)" },
+      ),
+    ).toBeVisible();
+    expect(selectionValue().submissionState).toBe("BLOCKED");
+  });
+
+  it.each(["INACTIVE", "MULTIPLE_CLIENTS"] as const)(
+    "强 %s 候选不可选择时进入 BLOCKED",
+    async (status) => {
+      mocks.searchIndividual.mockResolvedValueOnce(
+        result([
+          duplicate(
+            `strong-${status.toLowerCase()}`,
+            "孙*",
+            "STRONG",
+            RELATIONS[status],
+          ),
+        ]),
+      );
+      render(<FormHarness />);
+
+      await enterIdentity("孙十");
+
+      expect(
+        screen.getByText(
+          "匹配到已有客户，但当前状态无法继续，请联系管理员/销售负责人",
+          { selector: "p:not(.sr-only)" },
+        ),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("radio", { name: /孙\*/ }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("checkbox", { name: "仍按新客户创建" }),
+      ).not.toBeInTheDocument();
+      expect(selectionValue().submissionState).toBe("BLOCKED");
+    },
+  );
+
+  it("混合可选与不可选强候选时仍要求选择可用的强候选", async () => {
+    mocks.searchIndividual.mockResolvedValueOnce(
+      result([
+        duplicate(
+          "cmcrmclient000000000001",
+          "陈*",
+          "STRONG",
+          RELATIONS.REUSE,
+        ),
+        duplicate(
+          "strong-other-mixed",
+          "赵*",
+          "STRONG",
+          RELATIONS.OTHER_OPEN,
+        ),
+      ]),
     );
+    render(<FormHarness />);
+
+    await enterIdentity("陈晨");
+
+    expect(
+      screen.getByRole("radio", { name: /陈\*/ }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("radio", { name: /赵\*/ }),
+    ).not.toBeInTheDocument();
+    expect(selectionValue().submissionState).toBe("STRONG_DUPLICATE");
+  });
+
+  it("弱候选与不可用强候选混合时不显示弱确认路径", async () => {
+    mocks.searchIndividual.mockResolvedValueOnce(
+      result([
+        duplicate(
+          "strong-other-with-weak",
+          "赵*",
+          "STRONG",
+          RELATIONS.OTHER_OPEN,
+        ),
+        duplicate("weak-with-strong", "张*", "WEAK", RELATIONS.REUSE),
+      ]),
+    );
+    render(<FormHarness />);
+
+    await enterIdentity("赵六");
+
+    expect(
+      screen.getByText(
+        "匹配到已有客户，但当前状态无法继续，请联系管理员/销售负责人",
+        { selector: "p:not(.sr-only)" },
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("checkbox", { name: "仍按新客户创建" }),
+    ).not.toBeInTheDocument();
+    expect(selectionValue().submissionState).toBe("BLOCKED");
   });
 
   it("他人开放机会不可选、不可新建且不显示负责人或额外 PII", async () => {
@@ -844,7 +1107,7 @@ describe("个人客户录入与重复客户确认", () => {
     const { unmount } = render(<FormHarness />);
 
     fireEvent.change(nameInput(), { target: { value: "卸载搜索" } });
-    await advance(450);
+    await advance(300);
     expect(mocks.searchIndividual).toHaveBeenCalledOnce();
     unmount();
 
@@ -892,7 +1155,7 @@ describe("企业/个人客户类型切换", () => {
 
     expect(nameInput()).toHaveValue("孙八");
     expect(phoneInput()).toHaveValue("13800000000");
-    await advance(450);
+    await advance(300);
     expect(
       screen.getByRole("radio", { name: /孙\*.*已有客户档案/ }),
     ).not.toBeChecked();
@@ -922,7 +1185,7 @@ describe("企业/个人客户类型切换", () => {
     await switchToEnterprise();
     await switchToIndividual();
     expect(nameInput()).toHaveValue("周九");
-    await advance(450);
+    await advance(300);
     expect(
       screen.getByRole("checkbox", { name: "仍按新客户创建" }),
     ).not.toBeChecked();

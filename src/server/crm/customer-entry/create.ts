@@ -110,6 +110,12 @@ function weakIndividualDuplicateError() {
   );
 }
 
+function weakIndividualOtherOpenError() {
+  return new ActionError(
+    "发现可能重复的客户已有其他销售跟进，请联系销售负责人处理",
+  );
+}
+
 function individualSelectionError() {
   return new ActionError("所选客户不可用，请重新选择");
 }
@@ -633,11 +639,24 @@ async function createIndividualInTransaction(
       normalizedName,
       phoneAliases,
     );
-    const matches = candidates
-      .map((client) => matcher(client))
-      .filter((match) => match.matchStrength !== null);
+    const matches = candidates.flatMap((client) => {
+      const match = matcher(client);
+      return match.matchStrength
+        ? [{ client, matchStrength: match.matchStrength }]
+        : [];
+    });
     if (matches.some((match) => match.matchStrength === "STRONG")) {
       throw strongIndividualDuplicateError();
+    }
+    if (
+      matches.some(
+        ({ client, matchStrength }) =>
+          matchStrength === "WEAK" &&
+          resolveCustomerRelation([client], userId).status ===
+            "OTHER_OPEN",
+      )
+    ) {
+      throw weakIndividualOtherOpenError();
     }
     if (matches.length > 0 && !data.confirmPossibleDuplicate) {
       throw weakIndividualDuplicateError();
