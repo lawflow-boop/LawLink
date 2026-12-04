@@ -75,6 +75,23 @@ function session(scope: "OWN" | "ALL" = "OWN") {
   };
 }
 
+function customCrmSession(readScope: "OWN" | "ALL", writeScope: "OWN" | "ALL") {
+  return {
+    session: {
+      user: {
+        id: USER_ID,
+        role: "CUSTOM",
+        rolePermissions: [
+          { permissionKey: "crm.read", scope: readScope },
+          { permissionKey: "crm.write", scope: writeScope },
+        ],
+        managerAuthorized: false,
+      },
+    },
+    scope: readScope,
+  };
+}
+
 describe("SalesLead 输入校验", () => {
   it("新销售机会必须有客户和标题", () => {
     expect(
@@ -268,7 +285,7 @@ describe("SalesLead 服务端行为", () => {
     );
   });
 
-  it("普通详情列表保留现有 UI 字段但不暴露联系人快照", async () => {
+  it("本人已领取列表返回现有 UI 字段和联系人快照", async () => {
     mocks.prisma.salesLead.findMany.mockResolvedValue([
       {
         id: "lead-owned",
@@ -302,6 +319,8 @@ describe("SalesLead 服务端行为", () => {
       ownerId: USER_ID,
       stage: "CONTACTED",
       poolStatus: "OWNED",
+      contactName: "敏感联系人",
+      contactPhone: "13900000000",
       client: {
         id: CLIENT_ID,
         name: "某企业",
@@ -310,8 +329,6 @@ describe("SalesLead 服务端行为", () => {
       },
       source: { name: "老客户介绍" },
     });
-    expect(item).not.toHaveProperty("contactName");
-    expect(item).not.toHaveProperty("contactPhone");
     expect(item).not.toHaveProperty("futureSensitiveScalar");
   });
 
@@ -365,11 +382,145 @@ describe("SalesLead 服务端行为", () => {
       "phone",
       "13800000000",
     );
+    expect(result.items[0]).toMatchObject({
+      contactName: "敏感联系人",
+      contactPhone: "13900000000",
+    });
     expect(result.items[1].client).not.toHaveProperty("phone");
     expect(result.items[1]).not.toHaveProperty("contactName");
     expect(result.items[1]).not.toHaveProperty("contactPhone");
     expect(JSON.stringify(result.items[1])).not.toMatch(
       /公海联系人|13700000000|13600000000/,
+    );
+  });
+
+  it("read=ALL/write=OWN 时他人已领取 Lead 的联系信息全部隐藏", async () => {
+    mocks.requireCrmSession.mockResolvedValue(session("ALL"));
+    mocks.prisma.salesLead.findMany.mockResolvedValue([
+      {
+        id: "lead-other",
+        title: "他人咨询",
+        contactName: "他人联系人",
+        contactPhone: "13900000000",
+        ownerId: "cmcrmuser0000000000000002",
+        stage: "NEW",
+        intentLevel: null,
+        nextFollowUpAt: null,
+        lastEffectiveFollowUpAt: null,
+        poolStatus: "OWNED",
+        client: {
+          id: CLIENT_ID,
+          name: "某企业",
+          type: "COMPANY",
+          phone: "13800000000",
+        },
+        source: null,
+      },
+    ]);
+    mocks.prisma.salesLead.count.mockResolvedValue(1);
+
+    const result = await listSalesLeads({ scope: "all" });
+    const [item] = result.items;
+
+    expect(item).not.toHaveProperty("contactName");
+    expect(item).not.toHaveProperty("contactPhone");
+    expect(item.client).not.toHaveProperty("phone");
+    expect(JSON.stringify(item)).not.toMatch(
+      /他人联系人|13900000000|13800000000/,
+    );
+  });
+
+  it("write=ALL 时他人已领取 Lead 返回联系人快照和客户电话", async () => {
+    mocks.requireCrmSession.mockResolvedValue(
+      customCrmSession("ALL", "ALL"),
+    );
+    mocks.prisma.salesLead.findMany.mockResolvedValue([
+      {
+        id: "lead-other",
+        title: "他人咨询",
+        contactName: "他人联系人",
+        contactPhone: "13900000000",
+        ownerId: "cmcrmuser0000000000000002",
+        stage: "NEW",
+        intentLevel: null,
+        nextFollowUpAt: null,
+        lastEffectiveFollowUpAt: null,
+        poolStatus: "OWNED",
+        client: {
+          id: CLIENT_ID,
+          name: "某企业",
+          type: "COMPANY",
+          phone: "13800000000",
+        },
+        source: null,
+      },
+    ]);
+    mocks.prisma.salesLead.count.mockResolvedValue(1);
+
+    const result = await listSalesLeads({ scope: "all" });
+
+    expect(result.items[0]).toMatchObject({
+      contactName: "他人联系人",
+      contactPhone: "13900000000",
+      client: {
+        phone: "13800000000",
+      },
+    });
+  });
+
+  it("pool 搜索 WHERE 完全不包含 phone 或 contactPhone predicate", async () => {
+    mocks.prisma.salesLead.findMany.mockResolvedValue([]);
+    mocks.prisma.salesLead.count.mockResolvedValue(0);
+
+    await listSalesLeads({
+      scope: "pool",
+      search: "13800000000",
+    });
+
+    const query = mocks.prisma.salesLead.findMany.mock.calls[0][0];
+    const where = JSON.stringify(query.where);
+    expect(where).not.toContain('"phone"');
+    expect(where).not.toContain('"contactPhone"');
+    expect(where).toContain('"title"');
+    expect(where).toContain('"name"');
+  });
+
+  it("all 混合范围的 phone predicate 受已领取和本人可见性双重守卫", async () => {
+    mocks.requireCrmSession.mockResolvedValue(session("ALL"));
+    mocks.prisma.salesLead.findMany.mockResolvedValue([]);
+    mocks.prisma.salesLead.count.mockResolvedValue(0);
+
+    await listSalesLeads({
+      scope: "all",
+      search: "13800000000",
+    });
+
+    const query = mocks.prisma.salesLead.findMany.mock.calls[0][0];
+    const where = JSON.stringify(query.where);
+    expect(where).toContain('"poolStatus":{"not":"POOL"}');
+    expect(where).toContain(`"ownerId":"${USER_ID}"`);
+    expect(where).toContain('"phone":{"contains":"13800000000"');
+    expect(where).toContain(
+      '"contactPhone":{"contains":"13800000000"',
+    );
+  });
+
+  it("本人已领取 Lead 可继续按 client.phone 和 contactPhone 搜索", async () => {
+    mocks.prisma.salesLead.findMany.mockResolvedValue([]);
+    mocks.prisma.salesLead.count.mockResolvedValue(0);
+
+    await listSalesLeads({
+      scope: "mine",
+      search: "13800000000",
+    });
+
+    const query = mocks.prisma.salesLead.findMany.mock.calls[0][0];
+    const where = JSON.stringify(query.where);
+    expect(where).toContain('"poolStatus":{"not":"POOL"}');
+    expect(where).toContain(`"ownerId":"${USER_ID}"`);
+    expect(where).toContain('"phone":{"contains":"13800000000"');
+    expect(where).toContain(
+      '"contactPhone":{"contains":"13800000000"',
     );
   });
 });

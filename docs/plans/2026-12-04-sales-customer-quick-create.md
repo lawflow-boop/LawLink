@@ -1234,6 +1234,8 @@ git commit -m "feat: add individual customer entry form"
 
 - Create: `src/app/(app)/crm/customers/new/_components/customer-lead-fields.tsx`
 - Modify: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
+- Modify: `src/server/crm/leads.ts`
+- Modify: `src/tests/server/crm-leads.test.ts`
 - Test: `src/tests/app/crm-customer-create-submit.test.tsx`
 
 **Step 1: Write failing tests**

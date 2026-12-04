@@ -23,6 +23,8 @@ import { ensureClientSource } from "./sources";
 const salesLeadListSelect = {
   id: true,
   title: true,
+  contactName: true,
+  contactPhone: true,
   ownerId: true,
   stage: true,
   intentLevel: true,
@@ -45,6 +47,55 @@ const salesLeadListSelect = {
 type SalesLeadListRow = Prisma.SalesLeadGetPayload<{
   select: typeof salesLeadListSelect;
 }>;
+
+function salesLeadListSearchWhere(
+  search: string,
+  queryScope: SalesLeadListQuery["scope"],
+  userId: string,
+  writeScope: ReturnType<typeof crmScopeFor>,
+): Prisma.SalesLeadWhereInput {
+  const textPredicates: Prisma.SalesLeadWhereInput[] = [
+    {
+      title: {
+        contains: search,
+        mode: "insensitive",
+      },
+    },
+    {
+      client: {
+        name: {
+          contains: search,
+          mode: "insensitive",
+        },
+      },
+    },
+  ];
+  if (queryScope === "pool") {
+    return { OR: textPredicates };
+  }
+
+  const ownerGuard =
+    queryScope === "mine" || writeScope !== "ALL"
+      ? { ownerId: userId }
+      : { ownerId: { not: null } };
+  return {
+    OR: [
+      ...textPredicates,
+      {
+        AND: [
+          { poolStatus: { not: "POOL" } },
+          ownerGuard,
+          {
+            OR: [
+              { client: { phone: { contains: search } } },
+              { contactPhone: { contains: search } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
 
 export async function listSalesLeads(
   input: Partial<SalesLeadListQuery> = {},
@@ -73,25 +124,12 @@ export async function listSalesLeads(
       query.ownerId ? { ownerId: query.ownerId } : {},
       query.poolStatus ? { poolStatus: query.poolStatus } : {},
       query.search
-        ? {
-            OR: [
-              {
-                title: {
-                  contains: query.search,
-                  mode: "insensitive",
-                },
-              },
-              {
-                client: {
-                  name: {
-                    contains: query.search,
-                    mode: "insensitive",
-                  },
-                },
-              },
-              { client: { phone: { contains: query.search } } },
-            ],
-          }
+        ? salesLeadListSearchWhere(
+            query.search,
+            query.scope,
+            session.user.id,
+            writeScope,
+          )
         : {},
     ],
   };
@@ -111,7 +149,7 @@ export async function listSalesLeads(
   ]);
 
   const safeItems = (items as SalesLeadListRow[]).map((lead) => {
-    const canViewContactPhone =
+    const canViewContact =
       query.scope !== "pool" &&
       lead.poolStatus !== "POOL" &&
       lead.ownerId !== null &&
@@ -119,6 +157,12 @@ export async function listSalesLeads(
     return {
       id: lead.id,
       title: lead.title,
+      ...(canViewContact
+        ? {
+            contactName: lead.contactName,
+            contactPhone: lead.contactPhone,
+          }
+        : {}),
       ownerId: lead.ownerId,
       stage: lead.stage,
       intentLevel: lead.intentLevel,
@@ -129,7 +173,7 @@ export async function listSalesLeads(
         id: lead.client.id,
         name: lead.client.name,
         type: lead.client.type,
-        ...(canViewContactPhone ? { phone: lead.client.phone } : {}),
+        ...(canViewContact ? { phone: lead.client.phone } : {}),
       },
       source: lead.source ? { name: lead.source.name } : null,
     };

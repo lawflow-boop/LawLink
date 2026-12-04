@@ -935,6 +935,36 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     expect(mocks.finishOperation).not.toHaveBeenCalled();
   });
 
+  it("无联系人字段时 Lead 在锁定时不存在则安全拒绝", async () => {
+    mocks.tx.client.findMany.mockResolvedValue([
+      {
+        id: CLIENT_ID,
+        deletedAt: null,
+        salesLeads: [
+          {
+            id: LEAD_ID,
+            ownerId: USER_ID,
+            closedAt: null,
+          },
+        ],
+      },
+    ]);
+    mocks.tx.$queryRaw
+      .mockResolvedValueOnce([enterpriseRow()])
+      .mockResolvedValueOnce([{ id: CLIENT_ID }])
+      .mockResolvedValueOnce([]);
+
+    await expect(
+      createSalesCustomerWithLead({
+        ...enterpriseInput,
+        contactName: undefined,
+        contactPhone: undefined,
+      }),
+    ).rejects.toThrow("该客户已有其他销售正在跟进，请刷新后重试");
+    expect(mocks.tx.salesLead.update).not.toHaveBeenCalled();
+    expect(mocks.finishOperation).not.toHaveBeenCalled();
+  });
+
   it("已有他人机会拒绝且不泄露负责人", async () => {
     const otherOwnerId = "another-owner-sensitive-id";
     mocks.tx.client.findMany.mockResolvedValue([
