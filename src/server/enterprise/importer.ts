@@ -66,7 +66,7 @@ const XLSX_MIME_TYPE =
 const STORED_FILE_NAME = /^[0-9a-f]{64}\.xlsx$/;
 const MAX_PERSISTED_ISSUES = 500;
 const MAX_RETURNED_ISSUES = 100;
-const PROCESS_BATCH_SIZE = 500;
+const PROCESS_BATCH_SIZE = 1_000;
 const DEFAULT_LEASE_DURATION_MS = 5 * 60_000;
 const WORK_DIRECTORY = ".work";
 const WORK_LEASE_DURATION_MS = 30 * 60_000;
@@ -1748,6 +1748,52 @@ type RowWriteResult = {
   conflicts: SafeImportConflict[];
 };
 
+type ExistingEnterpriseArchive = {
+  id: string;
+  name: string;
+  unifiedSocialCreditCodeBlind: string;
+};
+
+export async function findEnterpriseArchivesByBlindIndexes(
+  tx: Prisma.TransactionClient,
+  blindIndexes: readonly string[],
+): Promise<Map<string, ExistingEnterpriseArchive>> {
+  const uniqueBlindIndexes = [...new Set(blindIndexes)];
+  if (uniqueBlindIndexes.length === 0) return new Map();
+  const rows = await tx.enterpriseArchive.findMany({
+    where: {
+      unifiedSocialCreditCodeBlind: { in: uniqueBlindIndexes },
+    },
+    select: {
+      id: true,
+      name: true,
+      unifiedSocialCreditCodeBlind: true,
+    },
+  });
+  return new Map(
+    rows.map((row) => [row.unifiedSocialCreditCodeBlind, row]),
+  );
+}
+
+type EnterpriseImportRowResultWrite = {
+  batchId: string;
+  rowNumber: number;
+  rowHash: string;
+  status: EnterpriseImportRowStatus;
+  enterpriseId?: string | null;
+  errorCode?: string | null;
+};
+
+export async function createEnterpriseImportRowResults(
+  tx: Prisma.TransactionClient,
+  rows: readonly EnterpriseImportRowResultWrite[],
+): Promise<void> {
+  if (rows.length === 0) return;
+  await tx.enterpriseImportRowResult.createMany({
+    data: rows.map((row) => ({ ...row })),
+  });
+}
+
 async function writeParsedRow(
   tx: Prisma.TransactionClient,
   input: {
@@ -1755,15 +1801,13 @@ async function writeParsedRow(
     batchId: string;
     fileSha256: string;
     now: Date;
+    existing: ExistingEnterpriseArchive | null;
   },
 ): Promise<RowWriteResult> {
   const uscc = input.row.unifiedSocialCreditCode!;
   const blindUscc = blindEnterpriseUscc(uscc);
   const sealedUscc = sealEnterpriseUscc(uscc);
-  const existing = await tx.enterpriseArchive.findUnique({
-    where: { unifiedSocialCreditCodeBlind: blindUscc },
-    select: { id: true, name: true },
-  });
+  const existing = input.existing;
   const archiveData = {
     name: input.row.name!,
     normalizedName: input.row.normalizedName!,
@@ -1978,6 +2022,10 @@ async function processParsedPlans(
   );
   const issues: SafeImportIssue[] = [];
   const conflicts: SafeImportConflict[] = [];
+  const pendingPlans: Array<
+    Extract<ParsedRowPlan, { kind: "CANDIDATE" }>
+  > = [];
+  const rowResults: EnterpriseImportRowResultWrite[] = [];
 
   for (const plan of input.plans) {
     const existing = existingByRow.get(plan.row.sourceRow);
@@ -1989,37 +2037,47 @@ async function processParsedPlans(
       }
       continue;
     }
-    if (plan.kind === "FAILED" || plan.kind === "SKIPPED") {
-      await tx.enterpriseImportRowResult.create({
-        data: {
-          batchId: input.batchId,
-          rowNumber: plan.row.sourceRow,
-          rowHash: plan.rowHash,
-          status: plan.kind,
-          errorCode: plan.errorCode,
-        },
+    if (plan.kind !== "CANDIDATE") {
+      rowResults.push({
+        batchId: input.batchId,
+        rowNumber: plan.row.sourceRow,
+        rowHash: plan.rowHash,
+        status: plan.kind,
+        errorCode: plan.errorCode,
       });
       issues.push(...plan.issues);
       continue;
     }
+    pendingPlans.push(plan);
+  }
 
+  const existingArchives = await findEnterpriseArchivesByBlindIndexes(
+    tx,
+    pendingPlans.map((plan) =>
+      blindEnterpriseUscc(plan.row.unifiedSocialCreditCode!),
+    ),
+  );
+  for (const plan of pendingPlans) {
+    const blindIndex = blindEnterpriseUscc(
+      plan.row.unifiedSocialCreditCode!,
+    );
     const result = await writeParsedRow(tx, {
       row: plan.row,
       batchId: input.batchId,
       fileSha256: input.fileSha256,
       now: input.now,
+      existing: existingArchives.get(blindIndex) ?? null,
     });
-    await tx.enterpriseImportRowResult.create({
-      data: {
-        batchId: input.batchId,
-        rowNumber: plan.row.sourceRow,
-        rowHash: plan.rowHash,
-        status: result.outcome === "INSERT" ? "INSERTED" : "UPDATED",
-        enterpriseId: result.enterpriseId,
-      },
+    rowResults.push({
+      batchId: input.batchId,
+      rowNumber: plan.row.sourceRow,
+      rowHash: plan.rowHash,
+      status: result.outcome === "INSERT" ? "INSERTED" : "UPDATED",
+      enterpriseId: result.enterpriseId,
     });
     conflicts.push(...result.conflicts);
   }
+  await createEnterpriseImportRowResults(tx, rowResults);
 
   return {
     progress: await countBatchProgress(tx, input.batchId),
