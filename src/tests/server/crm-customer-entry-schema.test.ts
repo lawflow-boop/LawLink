@@ -138,6 +138,14 @@ describe("销售快捷建档输入", () => {
       "13800000000 (123)",
       "13800000000;ext=123",
     ],
+    [
+      "138 000 0000 123",
+      "1380000000;ext=123",
+    ],
+    [
+      "+86 138 000 0000 ext 123",
+      "+861380000000;ext=123",
+    ],
   ])(
     "企业联系人扩展号不被静默丢弃：%s",
     (contactPhone, expected) => {
@@ -394,8 +402,13 @@ describe("销售快捷建档输入", () => {
 
     expect(parsedName).toEqual({ name: "张三" });
     expect(parsedPhone).toEqual({
-      phone: "+86 (138) 0000-0000",
+      phone: "+8613800000000",
     });
+    expect(
+      salesIndividualDuplicateSearchSchema.parse({
+        phone: "138 000 0000",
+      }),
+    ).toEqual({ phone: "1380000000" });
 
     expect(
       salesIndividualDuplicateSearchSchema.parse({
@@ -429,6 +442,26 @@ describe("销售快捷建档输入", () => {
     {
       label: "非法手机号",
       input: { name: "张三", phone: "not-a-phone" },
+    },
+    {
+      label: "ext 扩展号",
+      input: { name: "张三", phone: "13800000000 ext123" },
+    },
+    {
+      label: "转扩展号",
+      input: { name: "张三", phone: "13800000000 转123" },
+    },
+    {
+      label: "括号扩展号",
+      input: { name: "张三", phone: "13800000000 (123)" },
+    },
+    {
+      label: "空格扩展号",
+      input: { name: "张三", phone: "13800000000 123" },
+    },
+    {
+      label: "连字符扩展号",
+      input: { name: "张三", phone: "13800000000-123" },
     },
     {
       label: "不可见姓名",

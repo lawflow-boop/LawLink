@@ -34,7 +34,7 @@ export async function searchSalesIndividualDuplicatesAction(
   if (!parsed.success) {
     throw new ActionError(INDIVIDUAL_DUPLICATE_INPUT_INVALID);
   }
-  return searchSalesIndividualDuplicates(input);
+  return searchSalesIndividualDuplicates(parsed.data);
 }
 
 export async function createSalesCustomerWithLeadAction(

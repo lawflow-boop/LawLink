@@ -1,5 +1,4 @@
 import { parsePhoneNumberFromString } from "libphonenumber-js";
-import { normalizeEnterprisePhone } from "./normalize";
 
 type ParsedContactPhone = {
   main: string;
@@ -14,9 +13,11 @@ const PARENTHESIZED_EXTENSION = /^(.*?)\s*\((\d{1,6})\)\s*$/u;
 const HYPHEN_EXTENSION = /^(.*?)-\s*(\d{1,6})$/u;
 const WHITESPACE_EXTENSION = /^(.*?)\s+(\d{1,6})$/u;
 const CONTROL_OR_LINE_SEPARATOR = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+const URI_SCHEME = /^[a-z][a-z0-9+.-]*:/iu;
+const COMPACT_MAIN = /^\+?\d+$/u;
 
-function normalizedMain(value: string) {
-  return normalizeEnterprisePhone(value.trim());
+function compactMain(value: string) {
+  return value.replace(/[\s()\-－—–.]/g, "");
 }
 
 function parsedWithMain(
@@ -25,26 +26,33 @@ function parsedWithMain(
 ): ParsedContactPhone | null {
   if (extension && !EXTENSION_LENGTH.test(extension)) return null;
   const mainText = mainValue.trim();
-  if (!mainText || !isCompleteMain(mainText)) return null;
-  const main = normalizedMain(mainText);
-  if (!main) return null;
+  const compact = compactMain(mainText);
+  if (!COMPACT_MAIN.test(compact)) return null;
+  const parsed = parsePhoneNumberFromString(compact, "CN");
+  if (!parsed?.isValid()) return null;
+  const main =
+    compact.startsWith("+") ||
+    compact.startsWith("0086") ||
+    parsed.countryCallingCode !== "86"
+      ? parsed.number
+      : compact;
   return {
     main,
     ...(extension ? { extension } : {}),
   };
 }
 
-function isCompleteMain(value: string) {
-  return (
-    parsePhoneNumberFromString(value, "CN")?.isValid() === true
-  );
-}
-
 function parseContactPhone(
   value: string | null | undefined,
 ): ParsedContactPhone | null {
   const text = value?.normalize("NFKC").trim();
-  if (!text || CONTROL_OR_LINE_SEPARATOR.test(text)) return null;
+  if (
+    !text ||
+    CONTROL_OR_LINE_SEPARATOR.test(text) ||
+    URI_SCHEME.test(text)
+  ) {
+    return null;
+  }
 
   const canonical = text.match(CANONICAL_EXTENSION);
   if (canonical) {
@@ -64,9 +72,8 @@ function parseContactPhone(
     );
   }
 
-  if (isCompleteMain(text)) {
-    return parsedWithMain(text);
-  }
+  const completeMain = parsedWithMain(text);
+  if (completeMain) return completeMain;
 
   const hyphenated = text.match(HYPHEN_EXTENSION);
   if (hyphenated) {

@@ -172,6 +172,22 @@ const invalidIndividualSearchCalls: Array<{
     args: [{ name: "张三", phone: "not-a-phone" }],
   },
   {
+    label: "ext 扩展号",
+    args: [{ name: "张三", phone: "13800000000 ext123" }],
+  },
+  {
+    label: "转扩展号",
+    args: [{ name: "张三", phone: "13800000000 转123" }],
+  },
+  {
+    label: "括号扩展号",
+    args: [{ name: "张三", phone: "13800000000 (123)" }],
+  },
+  {
+    label: "连字符扩展号",
+    args: [{ name: "张三", phone: "13800000000-123" }],
+  },
+  {
     label: "NFKC 扩张后超长姓名",
     args: [{ name: "ﬃ".repeat(60) }],
   },
@@ -272,6 +288,24 @@ describe("销售快捷建档 Server Actions", () => {
       mocks.searchSalesIndividualDuplicates,
     ).toHaveBeenNthCalledWith(1, individualSearchInput);
     expect(result).toBe(individualSearchResult);
+  });
+
+  it("个人疑似重复检索在委托前归一化分组主号码", async () => {
+    mocks.searchSalesIndividualDuplicates.mockResolvedValueOnce(
+      individualSearchResult,
+    );
+
+    await actions.searchSalesIndividualDuplicatesAction({
+      name: "张三",
+      phone: "138 000 0000",
+    });
+
+    expect(
+      mocks.searchSalesIndividualDuplicates,
+    ).toHaveBeenCalledWith({
+      name: "张三",
+      phone: "1380000000",
+    });
   });
 
   it.each(invalidIndividualSearchCalls)(

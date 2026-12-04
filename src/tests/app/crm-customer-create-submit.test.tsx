@@ -503,6 +503,7 @@ describe("Task13 新增客户与销售机会提交", () => {
     "13800000000 转123",
     "13800000000 (123)",
     "13800000000-123",
+    "138 000 0000 123",
   ])("个人手机号扩展形式阻断提交并显示 aria 错误：%s", async (phone) => {
     render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
     fireEvent.change(
@@ -693,6 +694,32 @@ describe("Task13 新增客户与销售机会提交", () => {
     expect(mocks.push).not.toHaveBeenCalled();
     expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("组件卸载后晚到失败不更新状态、不导航且不产生警告", async () => {
+    const pending = deferred<ReturnType<typeof successResult>>();
+    mocks.createCustomer.mockReturnValue(pending.promise);
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const view = render(
+      <SalesCustomerCreatePage canSearchEnterprise={false} />,
+    );
+    await fillReadyIndividual();
+
+    fireEvent.click(submitButton());
+    view.unmount();
+
+    await act(async () => {
+      pending.reject(new Error("Failed to fetch"));
+      await pending.promise.catch(() => undefined);
+    });
+    await flushMicrotasks();
+
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
     expect(consoleError).not.toHaveBeenCalled();
   });
 

@@ -500,6 +500,22 @@ describe("销售个人客户疑似重复检索", () => {
       input: { name: "张三", phone: "not-a-phone" },
     },
     {
+      label: "ext 扩展号",
+      input: { name: "张三", phone: "13800000000 ext123" },
+    },
+    {
+      label: "转扩展号",
+      input: { name: "张三", phone: "13800000000 转123" },
+    },
+    {
+      label: "括号扩展号",
+      input: { name: "张三", phone: "13800000000 (123)" },
+    },
+    {
+      label: "连字符扩展号",
+      input: { name: "张三", phone: "13800000000-123" },
+    },
+    {
       label: "NFKC 扩张后超长姓名",
       input: { name: "ﬃ".repeat(60) },
     },
@@ -837,6 +853,24 @@ describe("销售个人客户疑似重复检索", () => {
       matchType: "NAME_AND_PHONE",
       resultCount: 1,
     });
+  });
+
+  it("个人查重 schema 归一化 3-3-4 分组主号码", async () => {
+    const harness = createHarness();
+    harness.queryRaw.mockResolvedValue([]);
+
+    await expect(
+      searchSalesIndividualDuplicates(
+        { name: "张三", phone: "138 000 0000" },
+        harness.deps,
+      ),
+    ).resolves.toEqual({ items: [] });
+
+    expect(harness.individualPhoneAliases).toHaveBeenCalledWith(
+      "1380000000",
+    );
+    expect(harness.rateLimitStore.size).toBe(1);
+    expect(harness.queryRaw).toHaveBeenCalledOnce();
   });
 
   it("只有姓名命中时标记弱疑似并显示真实候选姓名", async () => {

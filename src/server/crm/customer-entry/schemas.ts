@@ -1,6 +1,8 @@
 import { salesLeadFieldsSchema } from "@/server/crm/schemas";
-import { normalizeDialableContactPhone } from "@/lib/enterprise/contact-phone";
-import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
+import {
+  normalizeDialableContactPhone,
+  normalizeIndividualInputPhone,
+} from "@/lib/enterprise/contact-phone";
 import { z } from "zod";
 
 export const INDIVIDUAL_DUPLICATE_INPUT_INVALID =
@@ -192,7 +194,7 @@ export const salesIndividualDuplicateSearchSchema =
     .transform((data, ctx) => {
       const normalizedName = inspectIndividualName(data.name);
       const normalizedPhone = data.phone
-        ? normalizeEnterprisePhone(data.phone)
+        ? normalizeIndividualInputPhone(data.phone)
         : null;
 
       if (normalizedName.tooLong) {
@@ -227,7 +229,7 @@ export const salesIndividualDuplicateSearchSchema =
         ...(normalizedName.value
           ? { name: normalizedName.value }
           : {}),
-        ...(data.phone ? { phone: data.phone } : {}),
+        ...(normalizedPhone ? { phone: normalizedPhone } : {}),
       };
     });
 

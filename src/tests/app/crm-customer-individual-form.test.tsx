@@ -238,6 +238,7 @@ describe("个人客户录入与重复客户确认", () => {
     "13800000000 (123)",
     "13800000000-123",
     "13800000000 123",
+    "138 000 0000 123",
   ])("个人手机号扩展形式显示内联错误且不发起查重：%s", async (phone) => {
     render(<FormHarness />);
 
@@ -269,6 +270,24 @@ describe("个人客户录入与重复客户确认", () => {
     expect(mocks.searchIndividual).toHaveBeenCalledWith({
       name: "分组手机号",
       phone: "13800000000",
+    });
+  });
+
+  it("3-3-4 分组主号码按紧凑号码校验并通过查重", async () => {
+    render(<FormHarness />);
+
+    fireEvent.change(nameInput(), {
+      target: { value: "短分组客户" },
+    });
+    fireEvent.change(phoneInput(), {
+      target: { value: "138 000 0000" },
+    });
+    await advance(300);
+
+    expect(phoneInput()).toHaveAttribute("aria-invalid", "false");
+    expect(mocks.searchIndividual).toHaveBeenCalledWith({
+      name: "短分组客户",
+      phone: "1380000000",
     });
   });
 
