@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Prisma, PrismaClient } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
 import { prisma } from "@/lib/prisma";
 import {
@@ -8,9 +8,7 @@ import {
   normalizeSourceName,
 } from "@/lib/crm/source";
 
-type ClientSourceDb =
-  | Pick<PrismaClient, "clientSource">
-  | Pick<Prisma.TransactionClient, "clientSource">;
+type ClientSourceDb = Pick<Prisma.TransactionClient, "clientSource">;
 
 export async function ensureClientSource(
   name: string,
