@@ -39,19 +39,24 @@ export function resolveEnterpriseSchemaPostgresConfig(
   const databaseName = decodeURIComponent(
     parsed.pathname.replace(/^\/+/, "").split("/")[0] ?? "",
   );
+  const schemaName = parsed.searchParams.get("schema")?.trim();
   if (
     productionMarker.test(parsed.hostname) ||
-    productionMarker.test(databaseName)
+    productionMarker.test(databaseName) ||
+    (schemaName !== undefined && productionMarker.test(schemaName))
   ) {
     return {
       mode: "fail",
       reason: "测试数据库 URL 含明显的 production/live/shared 标记",
     };
   }
-  if (!testDatabaseName.test(databaseName)) {
+  if (
+    !testDatabaseName.test(databaseName) &&
+    !(schemaName && testDatabaseName.test(schemaName))
+  ) {
     return {
       mode: "fail",
-      reason: "测试数据库名必须包含 test、ci 或 integration",
+      reason: "测试数据库名或隔离 schema 必须包含 test、ci 或 integration",
     };
   }
 

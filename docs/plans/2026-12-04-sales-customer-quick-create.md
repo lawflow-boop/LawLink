@@ -1596,9 +1596,12 @@ relation branches.
 
 Follow existing PostgreSQL integration-test guard patterns. The test database
 URL comes only from `ENTERPRISE_SCHEMA_TEST_DATABASE_URL`; never fall back to
-`DATABASE_URL`. Skip locally only when the dedicated URL is absent. In CI, a
-missing, invalid, non-PostgreSQL, production-looking, or non-test-named database
-URL is a hard failure. A skipped local run is not evidence that the tests pass.
+`DATABASE_URL`. The URL must target either a test-named database or an isolated
+schema whose name contains `test`, `ci`, or `integration`; a non-test database
+with `schema=public` is rejected. Skip locally only when the dedicated URL is
+absent. In CI, a missing, invalid, non-PostgreSQL, production-looking, or
+unmarked database/schema URL is a hard failure. A skipped local run is not
+evidence that the tests pass.
 
 The remaining full CRM integration matrix must verify:
 
@@ -1949,7 +1952,8 @@ parallelism. The counter/code-generator files are authoritative unit coverage;
 the PostgreSQL integration file is guarded and may explicitly skip only on a
 local machine without an isolated database. CI must set
 `ENTERPRISE_SCHEMA_TEST_DATABASE_URL`, and the integration file must not skip in
-CI. Missing or invalid CI configuration fails the guard test.
+CI. The URL may identify an isolated test schema through `?schema=`; missing or
+invalid CI configuration fails the guard test.
 
 ```powershell
 npx.cmd vitest run `
