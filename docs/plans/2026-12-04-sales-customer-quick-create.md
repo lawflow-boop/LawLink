@@ -1,0 +1,1462 @@
+# Sales Quick Customer Creation Implementation Plan
+
+> **For implementer:** Use TDD throughout. Write the failing test first. Run it and confirm the expected failure before writing production code. Do not expand permissions outside `crm.write` plus the existing `enterprise.read` check.
+
+**Goal:** Let a salesperson create or reuse a company/individual customer and atomically create their own sales opportunity from one desktop-and-mobile-compatible flow.
+
+**Architecture:** Add a dedicated `/crm/customers/new` page and CRM-scoped server actions, then compose them from three server services: candidate search, trusted enterprise preview, and transactional create-or-reuse. Reuse `EnterpriseArchive`, `Client`, `SalesLead`, existing enterprise search, USCC blind indexes, CRM operation receipts, and current audit primitives. Do not add a database table or grant `clients.read` / `clients.write` to `CLIENT_ADVISOR`.
+
+**Tech Stack:** Next.js 16 App Router, React 19, TypeScript, Zod, Prisma 5/PostgreSQL, Vitest, Testing Library, Tailwind and LawLink design tokens.
+
+---
+
+## Execution Rules
+
+- Every task starts with a failing test and ends with a focused green test.
+- Commit after each green task.
+- Use `apply_patch` for edits.
+- Run commands from `D:\CODEX数据库\AI法律\.tmp\lawlink-upstream`.
+- Do not stage `.tmp/` or `100')`.
+- No production deployment in this plan.
+
+## Task 1: Define Input and Output Contracts
+
+**Files:**
+
+- Create: `src/server/crm/customer-entry/schemas.ts`
+- Test: `src/tests/server/crm-customer-entry-schema.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+import { describe, expect, it } from "vitest";
+import {
+  enterpriseCustomerCreateSchema,
+  individualCustomerCreateSchema,
+  salesCustomerSearchSchema,
+} from "@/server/crm/customer-entry/schemas";
+
+const lead = {
+  title: "法律咨询",
+  intentLevel: "A",
+};
+
+describe("销售快捷建档输入", () => {
+  it("企业输入只信任 enterpriseArchiveId，不接受客户端企业字段", () => {
+    const parsed = enterpriseCustomerCreateSchema.parse({
+      kind: "ENTERPRISE",
+      enterpriseArchiveId: "cmcrmcustomer000000000001",
+      contactName: "王经理",
+      contactPhone: "13800000000",
+      operationId: "11111111-1111-4111-8111-111111111111",
+      lead,
+    });
+    expect(parsed.enterpriseArchiveId).toBe(
+      "cmcrmcustomer000000000001",
+    );
+    expect(parsed).not.toHaveProperty("name");
+  });
+
+  it("个人输入必须有姓名和手机号", () => {
+    expect(
+      individualCustomerCreateSchema.safeParse({
+        kind: "INDIVIDUAL",
+        name: "张三",
+        phone: "13800000000",
+        operationId: "22222222-2222-4222-8222-222222222222",
+        lead,
+      }).success,
+    ).toBe(true);
+    expect(
+      individualCustomerCreateSchema.safeParse({
+        kind: "INDIVIDUAL",
+        name: "",
+        phone: "",
+        operationId: "22222222-2222-4222-8222-222222222222",
+        lead,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("检索类型限定为企业或个人", () => {
+    expect(
+      salesCustomerSearchSchema.safeParse({
+        type: "ENTERPRISE",
+        query: "测试企业",
+      }).success,
+    ).toBe(true);
+    expect(
+      salesCustomerSearchSchema.safeParse({
+        type: "OTHER",
+        query: "测试企业",
+      }).success,
+    ).toBe(false);
+  });
+});
+```
+
+**Step 2: Run test and confirm failure**
+
+Command:
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-schema.test.ts
+```
+
+Expected: module not found.
+
+**Step 3: Implement schemas**
+
+Create a discriminated union with:
+
+```ts
+export const customerEntryLeadSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  summary: z.string().trim().max(2000).optional().or(z.literal("")),
+  sourceName: z.string().trim().max(80).optional().or(z.literal("")),
+  intentLevel: z.enum(["A", "B", "C"]).optional().nullable(),
+  nextFollowUpAt: z.coerce.date().optional().nullable(),
+});
+
+export const enterpriseCustomerCreateSchema = z.object({
+  kind: z.literal("ENTERPRISE"),
+  enterpriseArchiveId: z.string().cuid(),
+  contactName: z.string().trim().max(40).optional().or(z.literal("")),
+  contactPhone: z.string().trim().max(30).optional().or(z.literal("")),
+  operationId: z.string().uuid(),
+  lead: customerEntryLeadSchema,
+}).strict();
+
+export const individualCustomerCreateSchema = z.object({
+  kind: z.literal("INDIVIDUAL"),
+  name: z.string().trim().min(1).max(120),
+  phone: z.string().trim().min(1).max(30),
+  address: z.string().trim().max(200).optional().or(z.literal("")),
+  gender: z.enum(["MALE", "FEMALE"]).optional().or(z.literal("")),
+  notes: z.string().trim().max(1000).optional().or(z.literal("")),
+  existingClientId: z.string().cuid().optional(),
+  confirmPossibleDuplicate: z.boolean().default(false),
+  operationId: z.string().uuid(),
+  lead: customerEntryLeadSchema,
+}).strict();
+
+export const salesCustomerCreateSchema = z.discriminatedUnion("kind", [
+  enterpriseCustomerCreateSchema,
+  individualCustomerCreateSchema,
+]);
+
+export const salesCustomerSearchSchema = z.object({
+  type: z.enum(["ENTERPRISE", "INDIVIDUAL"]),
+  query: z.string().trim().max(100).default(""),
+  name: z.string().trim().max(120).optional(),
+  phone: z.string().trim().max(30).optional(),
+}).strict();
+```
+
+Export inferred input types.
+
+**Step 4: Run green test**
+
+Command:
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-schema.test.ts
+```
+
+Expected: PASS.
+
+**Step 5: Commit**
+
+```powershell
+git add src/server/crm/customer-entry/schemas.ts src/tests/server/crm-customer-entry-schema.test.ts
+git commit -m "feat: define sales customer entry contracts"
+```
+
+---
+
+## Task 2: Resolve Safe Customer Relationship Status
+
+**Files:**
+
+- Create: `src/server/crm/customer-entry/status.ts`
+- Test: `src/tests/server/crm-customer-entry-status.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+import { describe, expect, it } from "vitest";
+import { resolveCustomerRelation } from "@/server/crm/customer-entry/status";
+
+const userId = "cmcrmuser0000000000000001";
+const lead = (ownerId: string) => ({
+  id: "cmcrmlead0000000000000001",
+  ownerId,
+  closedAt: null,
+});
+
+describe("销售客户关系状态", () => {
+  it("区分本人机会、他人机会、可复用、无档案、停用和多档案", () => {
+    expect(
+      resolveCustomerRelation([
+        { id: "c1", deletedAt: null, salesLeads: [lead(userId)] },
+      ], userId),
+    ).toMatchObject({ status: "OWN_OPEN" });
+
+    expect(
+      resolveCustomerRelation([
+        { id: "c1", deletedAt: null, salesLeads: [lead("other")] },
+      ], userId),
+    ).toEqual({ status: "OTHER_OPEN" });
+
+    expect(
+      resolveCustomerRelation([
+        { id: "c1", deletedAt: null, salesLeads: [] },
+      ], userId),
+    ).toEqual({ status: "REUSE", clientId: "c1" });
+
+    expect(resolveCustomerRelation([], userId)).toEqual({ status: "NEW" });
+
+    expect(
+      resolveCustomerRelation([
+        { id: "c1", deletedAt: new Date(), salesLeads: [] },
+      ], userId),
+    ).toEqual({ status: "INACTIVE" });
+
+    expect(
+      resolveCustomerRelation([
+        { id: "c1", deletedAt: null, salesLeads: [] },
+        { id: "c2", deletedAt: null, salesLeads: [] },
+      ], userId),
+    ).toEqual({ status: "MULTIPLE_CLIENTS" });
+  });
+});
+```
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-status.test.ts
+```
+
+Expected: module not found.
+
+**Step 3: Implement the pure status resolver**
+
+Contract:
+
+```ts
+export type CustomerRelation =
+  | { status: "NEW" }
+  | { status: "REUSE"; clientId: string }
+  | { status: "OWN_OPEN"; clientId: string; leadId: string }
+  | { status: "OTHER_OPEN" }
+  | { status: "INACTIVE" }
+  | { status: "MULTIPLE_CLIENTS" };
+```
+
+Rules:
+
+- Deduplicate rows by client ID.
+- If more than one active client exists, return `MULTIPLE_CLIENTS`.
+- If no active client and at least one deleted client exists, return `INACTIVE`.
+- If one active client has a matching owner's open lead, return `OWN_OPEN`.
+- If one active client has any other open lead, return `OTHER_OPEN`.
+- Otherwise return `REUSE`.
+- Never include the other owner's ID in the return value.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-status.test.ts
+```
+
+Expected: PASS.
+
+**Step 5: Commit**
+
+```powershell
+git add src/server/crm/customer-entry/status.ts src/tests/server/crm-customer-entry-status.test.ts
+git commit -m "feat: classify sales customer relations safely"
+```
+
+---
+
+## Task 3: Add CRM-Scoped Enterprise Candidate Search
+
+**Files:**
+
+- Create: `src/server/crm/customer-entry/search.ts`
+- Test: `src/tests/server/crm-customer-entry-search.test.ts`
+
+**Step 1: Write failing service tests**
+
+Use dependency injection like `src/server/enterprise/actions.ts`. Cover:
+
+```ts
+it("检索企业时要求 crm.write 和 enterprise.read", async () => {
+  await searchSalesEnterpriseCandidates(
+    { query: "测试企业" },
+    harness.deps,
+  );
+  expect(harness.requireCrmSession).toHaveBeenCalledWith("crm.write");
+  expect(harness.requireEnterpriseSession).toHaveBeenCalledWith(
+    "enterprise.read",
+  );
+});
+
+it("只向页面返回安全关系状态", async () => {
+  harness.searchEnterprises.mockResolvedValue({
+    items: [{
+      id: "e1",
+      name: "测试企业有限公司",
+      unifiedSocialCreditCode: "91440300MA5T000001",
+      legalRepresentative: "张三",
+      registrationStatus: "存续",
+      province: "广东省",
+      city: "深圳市",
+      district: "南山区",
+      industry: "软件",
+      maskedPrimaryPhone: "***0000",
+      rank: 1000,
+      updatedAt: new Date(),
+    }],
+    total: 1,
+  });
+  harness.findClients.mockResolvedValue([
+    { id: "c1", deletedAt: null, salesLeads: [] },
+  ]);
+  const result = await searchSalesEnterpriseCandidates(
+    { query: "测试企业有限公司" },
+    harness.deps,
+  );
+  expect(result.items[0]).toMatchObject({
+    relation: { status: "REUSE", clientId: "c1" },
+  });
+  expect(JSON.stringify(result)).not.toContain("ownerId");
+});
+```
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-search.test.ts
+```
+
+Expected: module not found.
+
+**Step 3: Implement enterprise candidate search**
+
+Service signature:
+
+```ts
+export async function searchSalesEnterpriseCandidates(
+  input: { query: string },
+  deps: SalesCustomerSearchDeps = {},
+)
+```
+
+Implementation:
+
+1. Call `requireCrmSession("crm.write")`.
+2. Call `requireEnterpriseSession("enterprise.read")`.
+3. Parse and trim input.
+4. Delegate to existing `searchEnterprises({ query, page: 1 })`.
+5. Batch-load active/deleted client rows matching either:
+   - `enterpriseArchiveId in enterpriseIds`
+   - `idType = "USCC"` and `idNumberBlind in USCC blind indexes`
+6. Include only open sales leads:
+   ```ts
+   salesLeads: {
+     where: { closedAt: null },
+     select: { id: true, ownerId: true, closedAt: true },
+     take: 1,
+   }
+   ```
+7. Use `resolveCustomerRelation`.
+8. Return safe enterprise fields plus `relation`.
+
+Add a second service:
+
+```ts
+export async function previewSalesEnterpriseCandidate(
+  enterpriseId: string,
+  deps: SalesCustomerSearchDeps = {},
+)
+```
+
+This second service rechecks permissions and reads only:
+
+- `id`
+- `name`
+- encrypted USCC
+- `legalRepresentative`
+- `registrationStatus`
+- `province/city/district`
+- `registeredAddress`
+- `industry`
+- primary phone `last4`
+- related client IDs/deleted flags/open leads
+
+It must never return `notes`, contacts, matters, linked-client internals, or any other salesperson's `ownerId`.
+
+**Step 4: Add input and audit tests**
+
+Cover:
+
+- Single-character queries return an empty result without hitting enterprise search.
+- A deleted enterprise throws `企业档案不存在`.
+- Multiple related clients return `MULTIPLE_CLIENTS`.
+- No exact owner ID or other owner's lead ID is returned.
+
+**Step 5: Run green tests**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-search.test.ts
+```
+
+Expected: PASS.
+
+**Step 6: Commit**
+
+```powershell
+git add src/server/crm/customer-entry/search.ts src/tests/server/crm-customer-entry-search.test.ts
+git commit -m "feat: search enterprise candidates for sales"
+```
+
+---
+
+## Task 4: Add Individual Duplicate Search
+
+**Files:**
+
+- Modify: `src/server/crm/customer-entry/search.ts`
+- Modify: `src/tests/server/crm-customer-entry-search.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+it("姓名和手机号完全一致时返回强疑似重复", async () => {
+  harness.findIndividualCandidates.mockResolvedValue([{
+    id: "c1",
+    name: "张三",
+    phone: "138-0000-0000",
+    deletedAt: null,
+    salesLeads: [],
+  }]);
+  const result = await searchSalesIndividualDuplicates(
+    { name: "张三", phone: "13800000000" },
+    harness.deps,
+  );
+  expect(result.items[0]).toMatchObject({
+    id: "c1",
+    matchStrength: "STRONG",
+    displayName: "张三",
+    relation: { status: "REUSE", clientId: "c1" },
+  });
+});
+
+it("只有手机号一致时遮罩姓名并标记弱疑似", async () => {
+  harness.findIndividualCandidates.mockResolvedValue([{
+    id: "c1",
+    name: "李四",
+    phone: "13800000000",
+    deletedAt: null,
+    salesLeads: [],
+  }]);
+  const result = await searchSalesIndividualDuplicates(
+    { name: "张三", phone: "13800000000" },
+    harness.deps,
+  );
+  expect(result.items[0]).toMatchObject({
+    matchStrength: "WEAK",
+    displayName: "李*",
+  });
+});
+```
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-search.test.ts
+```
+
+Expected: function not exported.
+
+**Step 3: Implement**
+
+1. Require `crm.write`.
+2. Normalize phone with `normalizeEnterprisePhone`.
+3. Require at least a name or valid phone.
+4. Query at most 10 active `INDIVIDUAL` clients by exact name or phone containment.
+5. Compare normalized name and phone in memory.
+6. Return only:
+   ```ts
+   {
+     id,
+     displayName,
+     matchStrength,
+     relation,
+   }
+   ```
+7. Mask display name for weak phone-only matches.
+8. Reuse `resolveCustomerRelation`.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-search.test.ts
+```
+
+Expected: PASS.
+
+**Step 5: Commit**
+
+```powershell
+git add src/server/crm/customer-entry/search.ts src/tests/server/crm-customer-entry-search.test.ts
+git commit -m "feat: detect individual customer duplicates"
+```
+
+---
+
+## Task 5: Make Customer Source Creation Transaction-Aware
+
+**Files:**
+
+- Modify: `src/server/crm/sources.ts`
+- Test: `src/tests/server/crm-sources.test.ts`
+
+**Step 1: Write a failing test**
+
+```ts
+it("可在创建事务内复用 Prisma 事务客户端", async () => {
+  const tx = {
+    clientSource: {
+      upsert: vi.fn(async () => ({ id: "source-1" })),
+    },
+  };
+  await ensureClientSource("老客户介绍", "user-1", tx as never);
+  expect(tx.clientSource.upsert).toHaveBeenCalledOnce();
+});
+```
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/server/crm-sources.test.ts
+```
+
+Expected: function accepts only two arguments or uses global Prisma.
+
+**Step 3: Implement optional database parameter**
+
+Change:
+
+```ts
+export async function ensureClientSource(
+  name: string,
+  userId: string,
+  db: Pick<PrismaClient, "clientSource"> = prisma,
+) {
+  // existing validation
+  return db.clientSource.upsert(...);
+}
+```
+
+Use a compatible type for both `PrismaClient` and `Prisma.TransactionClient`.
+
+**Step 4: Run regression tests**
+
+```powershell
+npx vitest run src/tests/server/crm-sources.test.ts src/tests/server/crm-leads.test.ts
+```
+
+Expected: PASS.
+
+**Step 5: Commit**
+
+```powershell
+git add src/server/crm/sources.ts src/tests/server/crm-sources.test.ts
+git commit -m "refactor: allow CRM sources inside transactions"
+```
+
+---
+
+## Task 6: Create or Reuse an Enterprise Customer and Sales Lead
+
+**Files:**
+
+- Create: `src/server/crm/customer-entry/create.ts`
+- Test: `src/tests/server/crm-customer-entry-create.test.ts`
+
+**Step 1: Build the test harness**
+
+Mock:
+
+- `requireCrmSession`
+- `requireEnterpriseSession`
+- `prisma.$transaction`
+- `tx.$queryRaw`
+- `tx.enterpriseArchive`
+- `tx.client`
+- `tx.salesLead`
+- `tx.salesLeadOwnershipEvent`
+- `generateClientCode`
+- `decryptEnterpriseUscc`
+- `sealIdNumber`
+- `blindIdNumber`
+- `ensureClientSource`
+- `replayOrReserveOperation`
+- `finishOperation`
+- `auditTx`
+
+Write failing tests:
+
+```ts
+it("新企业创建客户、销售机会、归属事件和审计", async () => {
+  const result = await createSalesCustomerWithLead({
+    kind: "ENTERPRISE",
+    enterpriseArchiveId: ENTERPRISE_ID,
+    contactName: "王经理",
+    contactPhone: "13800000000",
+    operationId: OPERATION_ID,
+    lead: { title: "合同纠纷咨询" },
+  });
+  expect(result).toMatchObject({
+    ok: true,
+    createdClient: true,
+    leadId: "lead-1",
+  });
+  expect(tx.client.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({
+        type: "COMPANY",
+        cooperationStatus: "POTENTIAL",
+        enterpriseArchiveId: ENTERPRISE_ID,
+      }),
+    }),
+  );
+});
+
+it("已有可用客户只创建销售机会", async () => {
+  tx.client.findMany.mockResolvedValue([
+    { id: "client-1", deletedAt: null, salesLeads: [] },
+  ]);
+  const result = await createSalesCustomerWithLead(enterpriseInput);
+  expect(result).toMatchObject({
+    createdClient: false,
+    clientId: "client-1",
+  });
+  expect(tx.client.create).not.toHaveBeenCalled();
+});
+
+it("已有本人机会直接返回已有机会", async () => {
+  tx.client.findMany.mockResolvedValue([
+    {
+      id: "client-1",
+      deletedAt: null,
+      salesLeads: [{ id: "lead-existing", ownerId: USER_ID }],
+    },
+  ]);
+  await expect(createSalesCustomerWithLead(enterpriseInput)).resolves.toEqual({
+    ok: true,
+    createdClient: false,
+    createdLead: false,
+    clientId: "client-1",
+    leadId: "lead-existing",
+  });
+  expect(tx.salesLead.create).not.toHaveBeenCalled();
+});
+
+it("已有他人机会拒绝且不泄露负责人", async () => {
+  tx.client.findMany.mockResolvedValue([
+    {
+      id: "client-1",
+      deletedAt: null,
+      salesLeads: [{ id: "lead-other", ownerId: "other" }],
+    },
+  ]);
+  const failure = createSalesCustomerWithLead(enterpriseInput).catch(
+    (error) => error,
+  );
+  await expect(failure).resolves.toBeInstanceOf(ActionError);
+  await expect(failure).resolves.not.toHaveProperty("message", expect.stringContaining("other"));
+});
+```
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-create.test.ts
+```
+
+Expected: module not found.
+
+**Step 3: Implement the enterprise path**
+
+Required order:
+
+1. `requireCrmSession("crm.write")`.
+2. Parse with `salesCustomerCreateSchema`.
+3. For `ENTERPRISE`, call `requireEnterpriseSession("enterprise.read")`.
+4. Generate one customer code before the create transaction. Gaps are acceptable on reuse/conflict; duplicate codes are not.
+5. Open an interactive transaction.
+6. Call `replayOrReserveOperation` with:
+   ```ts
+   {
+     operationId,
+     actorId: session.user.id,
+     action: "CRM_CUSTOMER_CREATE",
+     targetId: operationId,
+     payload: data,
+   }
+   ```
+7. If replay, parse `resultJson` with the result schema and return it.
+8. Lock the enterprise:
+   ```sql
+   SELECT "id", "name", "unifiedSocialCreditCodeEncrypted",
+          "legalRepresentative", "registeredAddress", "industry",
+          "deletedAt"
+   FROM "EnterpriseArchive"
+   WHERE "id" = $1
+   FOR UPDATE
+   ```
+9. Reject missing/deleted enterprise.
+10. Decrypt USCC, normalize it, compute its blind index.
+11. Find all matching clients, including soft-deleted:
+    ```ts
+    OR: [
+      { enterpriseArchiveId: enterpriseId },
+      { idType: "USCC", idNumberBlind: usccBlind },
+    ]
+    ```
+    Include one open sales lead per client.
+12. Resolve safe relation.
+13. Handle `OWN_OPEN`, `OTHER_OPEN`, `INACTIVE`, `MULTIPLE_CLIENTS`.
+14. Create the Client only for `NEW`:
+    ```ts
+    {
+      name: enterprise.name,
+      type: "COMPANY",
+      idType: "USCC",
+      ...sealIdNumber(uscc),
+      enterpriseArchiveId: enterprise.id,
+      legalRep: enterprise.legalRepresentative,
+      address: enterprise.registeredAddress,
+      industry: enterprise.industry,
+      phone: contactPhone || null,
+      cooperationStatus: "POTENTIAL",
+      internalCode,
+    }
+    ```
+15. Ensure source inside the same transaction when `sourceName` exists.
+16. Create `SalesLead`, ownership event and audit using the same behavior as `createSalesLead`.
+17. Finish the operation with:
+    ```ts
+    {
+      ok: true,
+      createdClient,
+      createdLead,
+      clientId,
+      leadId,
+    }
+    ```
+18. Revalidate `/crm`, `/crm/leads` and `/clients` after commit.
+
+Use strict audit actions:
+
+- `CRM_CUSTOMER_CREATE` for a new client.
+- `CRM_CUSTOMER_REUSE` for an existing client.
+- `CRM_SALES_LEAD_CREATE` for a new lead.
+
+**Step 4: Add concurrency/result tests**
+
+Cover:
+
+- Replayed `operationId` returns the stored result and does not create again.
+- P2002 from the open-lead index is reconciled by reading the existing lead.
+- P2002 from Client USCC uniqueness is reconciled by re-reading the Client.
+- No partial Client remains if SalesLead creation fails.
+
+**Step 5: Run green test**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-create.test.ts
+```
+
+Expected: PASS.
+
+**Step 6: Commit**
+
+```powershell
+git add src/server/crm/customer-entry/create.ts src/tests/server/crm-customer-entry-create.test.ts
+git commit -m "feat: create enterprise customer and sales lead atomically"
+```
+
+---
+
+## Task 7: Create or Reuse an Individual Customer and Sales Lead
+
+**Files:**
+
+- Modify: `src/server/crm/customer-entry/create.ts`
+- Modify: `src/tests/server/crm-customer-entry-create.test.ts`
+
+**Step 1: Write failing tests**
+
+Cover:
+
+```ts
+it("姓名和手机号强重复且未选择已有客户时要求复用", async () => {
+  tx.client.findMany.mockResolvedValue([
+    {
+      id: "client-1",
+      name: "张三",
+      phone: "13800000000",
+      type: "INDIVIDUAL",
+      deletedAt: null,
+      salesLeads: [],
+    },
+  ]);
+  await expect(createSalesCustomerWithLead(individualInput)).rejects.toThrow(
+    "已有疑似客户，请选择已有客户或确认新建",
+  );
+});
+
+it("确认后创建个人客户和销售机会", async () => {
+  tx.client.findMany.mockResolvedValue([]);
+  const result = await createSalesCustomerWithLead({
+    ...individualInput,
+    confirmPossibleDuplicate: true,
+  });
+  expect(result).toMatchObject({ ok: true, createdClient: true });
+  expect(tx.client.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({
+        type: "INDIVIDUAL",
+        cooperationStatus: "POTENTIAL",
+      }),
+    }),
+  );
+});
+```
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-create.test.ts
+```
+
+Expected: new tests fail.
+
+**Step 3: Implement individual path**
+
+Rules:
+
+1. Require `crm.write`; no enterprise permission required.
+2. Normalize phone.
+3. Load at most 10 active `INDIVIDUAL` candidates by exact name or phone.
+4. If `existingClientId` is supplied:
+   - Re-read that active Client.
+   - Require `type = INDIVIDUAL`.
+   - Require normalized name and phone exact match.
+   - Reuse it and create a lead if no open lead exists.
+5. Without `existingClientId`:
+   - Strong duplicate requires an explicit existing-client choice.
+   - Weak duplicate requires `confirmPossibleDuplicate = true`.
+6. For a new Client write:
+   ```ts
+   {
+     name,
+     type: "INDIVIDUAL",
+     phone,
+     address: address || null,
+     gender: gender || null,
+     notes: notes || null,
+     cooperationStatus: "POTENTIAL",
+     internalCode,
+   }
+   ```
+7. Create the lead through the same shared helper used by the enterprise path.
+
+**Step 4: Run green tests**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-create.test.ts
+```
+
+Expected: PASS.
+
+**Step 5: Commit**
+
+```powershell
+git add src/server/crm/customer-entry/create.ts src/tests/server/crm-customer-entry-create.test.ts
+git commit -m "feat: create individual customers from sales CRM"
+```
+
+---
+
+## Task 8: Expose Server Actions
+
+**Files:**
+
+- Create: `src/server/crm/customer-entry/actions.ts`
+- Test: `src/tests/server/crm-customer-entry-actions.test.ts`
+
+**Step 1: Write failing export-contract test**
+
+```ts
+import * as actions from "@/server/crm/customer-entry/actions";
+
+it("只导出快捷建档需要的动作", () => {
+  expect(actions).toEqual(
+    expect.objectContaining({
+      searchSalesEnterpriseCandidatesAction: expect.any(Function),
+      previewSalesEnterpriseCandidateAction: expect.any(Function),
+      searchSalesIndividualDuplicatesAction: expect.any(Function),
+      createSalesCustomerWithLeadAction: expect.any(Function),
+    }),
+  );
+});
+```
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-actions.test.ts
+```
+
+**Step 3: Implement thin wrappers**
+
+Every exported action must:
+
+- Be marked `"use server"`.
+- Accept only the validated action input.
+- Delegate to the service.
+- Return serializable primitives/dates accepted by React Server Actions.
+- Never expose dependencies or database clients.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-actions.test.ts
+```
+
+**Step 5: Commit**
+
+```powershell
+git add src/server/crm/customer-entry/actions.ts src/tests/server/crm-customer-entry-actions.test.ts
+git commit -m "feat: expose sales customer entry actions"
+```
+
+---
+
+## Task 9: Add the Sales Opportunity Entry Button
+
+**Files:**
+
+- Modify: `src/app/(app)/crm/leads/page.tsx`
+- Modify: `src/tests/app/crm-leads-page.test.tsx`
+
+**Step 1: Write failing tests**
+
+```ts
+it("有 crm.write 时显示新增客户入口", async () => {
+  // session: CLIENT_ADVISOR
+  render(await CrmLeadsPage({ searchParams: Promise.resolve({}) }));
+  expect(screen.getByRole("link", { name: "新增客户" })).toHaveAttribute(
+    "href",
+    "/crm/customers/new",
+  );
+});
+
+it("没有 crm.write 时不显示新增客户入口", async () => {
+  // session: role without crm.write
+  render(await CrmLeadsPage({ searchParams: Promise.resolve({}) }));
+  expect(
+    screen.queryByRole("link", { name: "新增客户" }),
+  ).not.toBeInTheDocument();
+});
+```
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/app/crm-leads-page.test.tsx
+```
+
+**Step 3: Implement**
+
+- Use `crmScopeFor(session.user, "crm.write")`.
+- Render a minimum-44px primary link.
+- Use the `UserPlus` or `Plus` Lucide icon.
+- Keep the mobile layout full-width and the desktop layout aligned to the existing header.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/app/crm-leads-page.test.tsx
+```
+
+**Step 5: Commit**
+
+```powershell
+git add "src/app/(app)/crm/leads/page.tsx" src/tests/app/crm-leads-page.test.tsx
+git commit -m "feat: add sales customer entry point"
+```
+
+---
+
+## Task 10: Build the Responsive Page Shell
+
+**Files:**
+
+- Create: `src/app/(app)/crm/customers/new/page.tsx`
+- Create: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
+- Test: `src/tests/app/crm-customer-create-page.test.tsx`
+
+**Step 1: Write failing tests**
+
+Cover:
+
+- `crm.write` is required on the server page.
+- No `enterprise.read` disables only the enterprise type; personal remains available.
+- Page heading is “新增客户”.
+- Back link returns to `/crm/leads`.
+- The same client component renders at both breakpoints without separate business logic.
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-create-page.test.tsx
+```
+
+**Step 3: Implement route**
+
+Server page:
+
+```ts
+const { session } = await requireCrmSession("crm.write");
+const canSearchEnterprise = Boolean(
+  enterpriseScopeFor(session.user, "enterprise.read"),
+);
+return (
+  <SalesCustomerCreatePage
+    canSearchEnterprise={canSearchEnterprise}
+  />
+);
+```
+
+Client shell:
+
+- `PageHeader` with back link.
+- Type switch.
+- Single-column mobile layout.
+- Two-column desktop layout:
+  ```text
+  grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]
+  ```
+- `pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8`.
+- Maximum width `max-w-6xl`.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-create-page.test.tsx
+```
+
+**Step 5: Commit**
+
+```powershell
+git add "src/app/(app)/crm/customers/new" src/tests/app/crm-customer-create-page.test.tsx
+git commit -m "feat: add responsive sales customer page shell"
+```
+
+---
+
+## Task 11: Add Enterprise Search and Preview UI
+
+**Files:**
+
+- Create: `src/app/(app)/crm/customers/new/_components/enterprise-customer-picker.tsx`
+- Modify: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
+- Test: `src/tests/app/crm-customer-enterprise-picker.test.tsx`
+
+**Step 1: Write failing component tests**
+
+Cover:
+
+```ts
+it("企业名称、USCC 和完整电话使用同一个搜索框", () => {
+  render(<EnterpriseCustomerPicker {...props} />);
+  expect(
+    screen.getByRole("searchbox", { name: "搜索企业" }),
+  ).toHaveAttribute(
+    "placeholder",
+    "输入企业名称、统一社会信用代码或完整电话",
+  );
+});
+
+it("新查询不会覆盖旧查询的过期结果", async () => {
+  // resolve query B before query A and assert A never replaces B
+});
+
+it("他人跟进中的企业不可提交且不显示负责人", async () => {
+  // assert disabled card and text
+});
+```
+
+Additional cases:
+
+- 250–350ms debounce.
+- Clear button resets candidates and selected enterprise.
+- `NEW`, `REUSE`, `OWN_OPEN`, `OTHER_OPEN`, `INACTIVE`, `MULTIPLE_CLIENTS`.
+- `OWN_OPEN` renders “继续跟进”.
+- Selected enterprise fetches trusted preview.
+- Loading spinner has text for screen readers.
+- Empty result gives “未找到匹配企业” and preserves personal-customer option.
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-enterprise-picker.test.tsx
+```
+
+**Step 3: Implement**
+
+- Use `useDeferredValue` or an abortable debounce guarded by request sequence.
+- Do not use hover-only actions.
+- Each result is a `<button type="button">` with at least 44px height.
+- After selection, render a read-only `FieldGrid` or definition list:
+  - 企业名称
+  - 统一社会信用代码
+  - 法定代表人
+  - 注册地址
+  - 行业
+  - 登记状态
+  - 企业主电话掩码
+- Keep `contactName` and `contactPhone` editable.
+- On network failure, show inline retry and retain only in-memory query.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-enterprise-picker.test.tsx
+```
+
+**Step 5: Commit**
+
+```powershell
+git add "src/app/(app)/crm/customers/new/_components" src/tests/app/crm-customer-enterprise-picker.test.tsx
+git commit -m "feat: add enterprise customer picker"
+```
+
+---
+
+## Task 12: Add Individual Customer and Duplicate Confirmation UI
+
+**Files:**
+
+- Create: `src/app/(app)/crm/customers/new/_components/individual-customer-form.tsx`
+- Modify: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
+- Test: `src/tests/app/crm-customer-individual-form.test.tsx`
+
+**Step 1: Write failing tests**
+
+Cover:
+
+- Name and phone are required.
+- `inputMode="tel"` and `autoComplete="tel"` are used for phone.
+- Strong duplicate requires selecting the existing customer.
+- Weak duplicate shows “可能重复” and an explicit “仍按新客户创建” checkbox.
+- `OWN_OPEN` offers “继续跟进”.
+- `OTHER_OPEN` blocks creation without exposing another salesperson.
+- Switching between enterprise and personal clears the other type's selected state.
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-individual-form.test.tsx
+```
+
+**Step 3: Implement**
+
+Personal fields:
+
+```text
+姓名* | 手机号*
+性别 | 地址
+备注
+疑似重复提示
+```
+
+Use visible labels. Inline errors appear under the relevant field. On submit failure, focus the error summary container.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-individual-form.test.tsx
+```
+
+**Step 5: Commit**
+
+```powershell
+git add "src/app/(app)/crm/customers/new/_components" src/tests/app/crm-customer-individual-form.test.tsx
+git commit -m "feat: add individual customer entry form"
+```
+
+---
+
+## Task 13: Add Shared Sales Opportunity Fields and Submission
+
+**Files:**
+
+- Create: `src/app/(app)/crm/customers/new/_components/customer-lead-fields.tsx`
+- Modify: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
+- Test: `src/tests/app/crm-customer-create-submit.test.tsx`
+
+**Step 1: Write failing tests**
+
+Cover:
+
+- Title is required and defaults to “法律咨询”.
+- Intent A/B/C and next follow-up are optional.
+- Double click reuses one `operationId`.
+- Success routes to `/crm/leads/{leadId}`.
+- `OWN_OPEN` routes to the existing lead.
+- Server `ActionError` is displayed without a false success toast.
+- Offline submit shows “新增客户需要联网完成” and does not call `queueCrmActivity`.
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-create-submit.test.tsx
+```
+
+**Step 3: Implement**
+
+- Generate `operationId` once with `crypto.randomUUID()` when the user first submits and retain it for retries.
+- Submit both enterprise/individual discriminated inputs to the server action.
+- Render a sticky mobile submit bar above mobile navigation:
+  ```tsx
+  <div className="fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 border-t bg-card p-3 md:static md:border-0 md:bg-transparent md:p-0">
+  ```
+- On desktop, render the submit action inside the right form panel.
+- Disable the submit action while pending and show text feedback.
+- Use `router.push` for the returned lead ID and `router.refresh`.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-create-submit.test.tsx
+```
+
+**Step 5: Commit**
+
+```powershell
+git add "src/app/(app)/crm/customers/new/_components" src/tests/app/crm-customer-create-submit.test.tsx
+git commit -m "feat: submit sales customer and lead together"
+```
+
+---
+
+## Task 14: Accessibility and Responsive Regression
+
+**Files:**
+
+- Modify: `src/app/(app)/crm/customers/new/_components/*`
+- Test: `src/tests/app/crm-customer-create-accessibility.test.tsx`
+
+**Step 1: Write failing accessibility tests**
+
+Cover:
+
+- All form controls have accessible names.
+- Type switch uses tab semantics.
+- Search result list has a label and result count.
+- Errors are associated with fields.
+- Error summary receives focus on failed submit.
+- Buttons have accessible names and no hover-only discovery.
+- Touch target classes include `min-h-11` on mobile actions.
+- The page uses `dvh`, not a fixed `vh`-only height.
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-create-accessibility.test.tsx
+```
+
+**Step 3: Implement fixes**
+
+- Add `aria-describedby`.
+- Use `role="alert"` for submit failures and `tabIndex={-1}`.
+- Add `aria-live="polite"` for loading and result count.
+- Ensure tab order follows visual order.
+- Confirm `prefers-reduced-motion` behavior.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/app/crm-customer-create-accessibility.test.tsx
+```
+
+**Step 5: Commit**
+
+```powershell
+git add "src/app/(app)/crm/customers/new/_components" src/tests/app/crm-customer-create-accessibility.test.tsx
+git commit -m "fix: harden customer entry accessibility"
+```
+
+---
+
+## Task 15: PostgreSQL Concurrency and Transaction Integration Tests
+
+**Files:**
+
+- Create: `src/tests/integration/crm-customer-entry.postgres.test.ts`
+
+**Step 1: Add guarded integration tests**
+
+Follow existing PostgreSQL integration-test guard patterns. Verify:
+
+1. Two concurrent enterprise creates for the same enterprise produce:
+   - one active Client
+   - one open SalesLead
+   - one success or one safe conflict result
+2. USCC partial uniqueness remains intact.
+3. Open-lead partial uniqueness remains intact.
+4. Failed lead creation rolls back Client creation.
+5. Failed strict audit rolls back Client and lead creation.
+6. Replayed operation returns the same IDs.
+7. A soft-deleted matching Client blocks a new customer.
+8. Two historical active Clients for one enterprise return `MULTIPLE_CLIENTS`.
+
+**Step 2: Confirm failure**
+
+```powershell
+npx vitest run src/tests/integration/crm-customer-entry.postgres.test.ts
+```
+
+Expected: missing service or failing assertions.
+
+**Step 3: Fix transaction ordering**
+
+- Keep enterprise-row lock -> client read/write -> lead insert order.
+- Do not hold contacts, roles or unrelated tables in the same transaction.
+- Keep source creation and audit on the same transaction client.
+
+**Step 4: Run green test**
+
+```powershell
+npx vitest run src/tests/integration/crm-customer-entry.postgres.test.ts
+```
+
+**Step 5: Commit**
+
+```powershell
+git add src/tests/integration/crm-customer-entry.postgres.test.ts src/server/crm/customer-entry
+git commit -m "test: verify sales customer create concurrency"
+```
+
+---
+
+## Task 16: Browser Verification on Desktop and Mobile
+
+**Files:**
+
+- Create: `docs/verification/2026-12-04-sales-customer-quick-create.md`
+
+**Step 1: Run the app**
+
+```powershell
+npm run dev
+```
+
+**Step 2: Use GEO browser**
+
+Verify with fictitious data only:
+
+1. 1440px desktop:
+   - Enterprise search by name.
+   - Enterprise search by full phone.
+   - Enterprise search by USCC.
+   - Existing customer reuse.
+   - Own-open lead redirect.
+   - Other-owner block.
+2. 390px mobile:
+   - Touch all controls.
+   - Open and close soft keyboard.
+   - Scroll long registered address.
+   - Submit sticky action above mobile bottom navigation.
+   - Personal duplicate confirmation.
+3. Permission checks:
+   - `crm.read` without `crm.write`: no entry button and direct route denied.
+   - No `enterprise.read`: personal path remains usable.
+4. Offline:
+   - Disable network.
+   - Confirm submit explains that network is required.
+   - Confirm no new customer data is saved to IndexedDB.
+
+**Step 3: Record evidence**
+
+Write:
+
+- viewport sizes
+- test identities/roles
+- actions performed
+- result
+- screenshots or artifact references
+- any residual risks
+
+**Step 4: Commit**
+
+```powershell
+git add docs/verification/2026-12-04-sales-customer-quick-create.md
+git commit -m "docs: verify sales customer quick create"
+```
+
+---
+
+## Task 17: Full Verification and Release Handoff
+
+**Files:**
+
+- Update only verification documentation if commands reveal issues.
+
+**Step 1: Run targeted suites**
+
+```powershell
+npx vitest run src/tests/server/crm-customer-entry-schema.test.ts src/tests/server/crm-customer-entry-status.test.ts src/tests/server/crm-customer-entry-search.test.ts src/tests/server/crm-customer-entry-create.test.ts src/tests/app/crm-customer-enterprise-picker.test.tsx src/tests/app/crm-customer-individual-form.test.tsx src/tests/app/crm-customer-create-submit.test.tsx
+```
+
+**Step 2: Run regression suites**
+
+```powershell
+npx vitest run src/tests/server/crm-leads.test.ts src/tests/app/crm-leads-page.test.tsx src/tests/app/crm-mobile-nav.test.tsx src/tests/server/enterprise-search-sql.test.ts src/tests/server/enterprise-actions.test.ts
+```
+
+**Step 3: Run static checks**
+
+```powershell
+npm run typecheck
+npm run lint
+```
+
+**Step 4: Run production build**
+
+```powershell
+npm run build
+```
+
+**Step 5: Report**
+
+Report:
+
+- files changed
+- test counts
+- build result
+- browser verification result
+- known limitations
+- deployment status
+
+Do not deploy without a new explicit user instruction containing “部署”.
+
