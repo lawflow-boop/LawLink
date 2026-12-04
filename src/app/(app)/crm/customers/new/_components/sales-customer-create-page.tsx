@@ -8,6 +8,11 @@ import {
 } from "lucide-react";
 import { PageHeader } from "@/components/patterns/moan";
 import { cn } from "@/lib/utils";
+import {
+  EnterpriseCustomerPicker,
+  createEmptyEnterpriseCustomerSelection,
+  type EnterpriseCustomerPickerValue,
+} from "./enterprise-customer-picker";
 
 type CustomerType = "ENTERPRISE" | "INDIVIDUAL";
 
@@ -24,7 +29,18 @@ export function SalesCustomerCreatePage({
   const [customerType, setCustomerType] = useState<CustomerType>(
     canSearchEnterprise ? "ENTERPRISE" : "INDIVIDUAL",
   );
+  const [enterpriseValue, setEnterpriseValue] =
+    useState<EnterpriseCustomerPickerValue>(
+      createEmptyEnterpriseCustomerSelection,
+    );
   const enterpriseSelected = customerType === "ENTERPRISE";
+
+  const selectCustomerType = (nextType: CustomerType) => {
+    if (nextType === "INDIVIDUAL") {
+      setEnterpriseValue(createEmptyEnterpriseCustomerSelection());
+    }
+    setCustomerType(nextType);
+  };
 
   return (
     <div
@@ -65,7 +81,7 @@ export function SalesCustomerCreatePage({
                     ? undefined
                     : "enterprise-permission-note"
                 }
-                onChange={() => setCustomerType("ENTERPRISE")}
+                onChange={() => selectCustomerType("ENTERPRISE")}
                 className="size-4 shrink-0 accent-[var(--teal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2"
               />
               <Building2
@@ -104,7 +120,7 @@ export function SalesCustomerCreatePage({
                 value="INDIVIDUAL"
                 checked={!enterpriseSelected}
                 aria-label="个人客户"
-                onChange={() => setCustomerType("INDIVIDUAL")}
+                onChange={() => selectCustomerType("INDIVIDUAL")}
                 className="size-4 shrink-0 accent-[var(--teal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2"
               />
               <UserRound
@@ -156,11 +172,25 @@ export function SalesCustomerCreatePage({
               </h2>
             </div>
           </div>
-          <div className="mt-4 rounded-[10px] border border-dashed border-[var(--bd-default)] bg-[var(--bg-sunken)] px-4 py-6 text-sm text-[var(--t-muted)]">
-            {enterpriseSelected
-              ? "企业检索与候选选择将在此处接入。"
-              : "个人客户姓名、手机号与重复校验将在此处接入。"}
-          </div>
+          {enterpriseSelected ? (
+            canSearchEnterprise ? (
+              <div className="mt-4">
+                <EnterpriseCustomerPicker
+                  canSearchEnterprise={canSearchEnterprise}
+                  value={enterpriseValue}
+                  onValueChange={setEnterpriseValue}
+                />
+              </div>
+            ) : (
+              <div className="mt-4 rounded-[10px] border border-dashed border-[var(--bd-default)] bg-[var(--bg-sunken)] px-4 py-6 text-sm text-[var(--t-secondary)]">
+                当前账号无企业档案检索权限，请选择个人客户。
+              </div>
+            )
+          ) : (
+            <div className="mt-4 rounded-[10px] border border-dashed border-[var(--bd-default)] bg-[var(--bg-sunken)] px-4 py-6 text-sm text-[var(--t-muted)]">
+              个人客户姓名、手机号与重复校验将在此处接入。
+            </div>
+          )}
         </section>
 
         <section

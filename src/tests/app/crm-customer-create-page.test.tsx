@@ -13,7 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   forbidden: vi.fn(),
+  previewEnterprise: vi.fn(),
   requireSession: vi.fn(),
+  searchEnterprise: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -24,6 +26,11 @@ vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/auth/session", () => ({
   requireSession: mocks.requireSession,
+}));
+
+vi.mock("@/server/crm/customer-entry/actions", () => ({
+  previewSalesEnterpriseCandidateAction: mocks.previewEnterprise,
+  searchSalesEnterpriseCandidatesAction: mocks.searchEnterprise,
 }));
 
 vi.mock("@/components/layout/customer-workspace-nav", () => ({
@@ -220,6 +227,9 @@ describe("新增客户真实访问权限", () => {
       screen.getByRole("radio", { name: "个人客户" }),
     ).toBeChecked();
     expect(screen.getByText("无企业档案权限")).toBeVisible();
+    expect(
+      screen.queryByRole("searchbox", { name: "搜索企业" }),
+    ).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(
       "当前选择：个人客户",
     );
@@ -252,6 +262,12 @@ describe("新增客户真实访问权限", () => {
       screen.getByRole("radio", { name: "企业客户" }),
     ).toBeChecked();
     expect(screen.getByRole("heading", { name: "查找企业客户" })).toBeVisible();
+    expect(
+      screen.getByRole("searchbox", { name: "搜索企业" }),
+    ).toHaveAttribute(
+      "placeholder",
+      "输入企业名称、统一社会信用代码或完整电话",
+    );
 
     fireEvent.click(screen.getByRole("radio", { name: "个人客户" }));
 
@@ -264,6 +280,9 @@ describe("新增客户真实访问权限", () => {
     expect(
       screen.getByRole("heading", { name: "填写个人客户信息" }),
     ).toBeVisible();
+    expect(
+      screen.queryByRole("searchbox", { name: "搜索企业" }),
+    ).not.toBeInTheDocument();
 
     const layout = screen.getByTestId("sales-customer-layout");
     expect(layout.className).toContain("max-w-6xl");
