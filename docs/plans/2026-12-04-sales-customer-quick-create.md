@@ -1068,7 +1068,15 @@ git commit -m "feat: add sales customer entry point"
 
 - Create: `src/app/(app)/crm/customers/new/page.tsx`
 - Create: `src/app/(app)/crm/customers/new/_components/sales-customer-create-page.tsx`
-- Test: `src/tests/app/crm-customer-create-page.test.tsx`
+- Create: `src/lib/crm/page-session.ts`
+- Create: `src/app/(app)/crm/forbidden.tsx`
+- Modify: `src/lib/crm/session.ts`
+- Modify: `src/app/(app)/crm/layout.tsx`
+- Modify: `src/components/layout/customer-workspace-nav.tsx`
+- Create: `src/tests/lib/crm-page-session.test.ts`
+- Create: `src/tests/app/crm-forbidden.test.tsx`
+- Create: `src/tests/app/crm-customer-create-page.test.tsx`
+- Modify: `src/tests/app/customer-workspace-nav.test.tsx`
 
 **Step 1: Write failing tests**
 
@@ -1085,6 +1093,15 @@ Cover:
 - A read-only custom role is rejected because `crm.write` is also required.
 - A user without `crm.write` is safely rejected or redirected by the server
   page's existing CRM permission gate; the create form must not render.
+- Authenticated CRM permission denial must call `forbidden()` and render the
+  nearest CRM 403 boundary, not leak an uncaught `ActionError` or return 500.
+- Unauthenticated `requireSession` redirects must propagate unchanged and must
+  not be converted to `forbidden()`. Other `ActionError` or session failures
+  must also propagate unchanged.
+- The CRM 403 boundary must expose a Chinese heading plus accessible links back
+  to `/crm/leads` and `/`.
+- `/crm/customers/new` must mark the “销售机会” workspace tab active for both
+  `/crm/leads` and `/crm/customers` flows.
 - No `enterprise.read` disables only the enterprise type; personal remains available.
 - Page heading is “新增客户”.
 - Back link returns to `/crm/leads`.
@@ -1098,7 +1115,11 @@ Cover:
 **Step 2: Confirm failure**
 
 ```powershell
-npx vitest run src/tests/app/crm-customer-create-page.test.tsx
+npx vitest run `
+  src/tests/lib/crm-page-session.test.ts `
+  src/tests/app/crm-forbidden.test.tsx `
+  src/tests/app/crm-customer-create-page.test.tsx `
+  src/tests/app/customer-workspace-nav.test.tsx
 ```
 
 **Step 3: Implement route**
@@ -1106,10 +1127,9 @@ npx vitest run src/tests/app/crm-customer-create-page.test.tsx
 Server page:
 
 ```ts
-const { session } = await requireCrmSession("crm.write");
-if (!crmScopeFor(session.user, "crm.read")) {
-  throw new ActionError("当前岗位无权执行客户经营操作");
-}
+const { session } = await requireCrmPageSession("crm.write", [
+  "crm.read",
+]);
 const canSearchEnterprise = Boolean(
   enterpriseScopeFor(session.user, "enterprise.read"),
 );
@@ -1120,10 +1140,24 @@ return (
 );
 ```
 
-The page checks `crm.write` first to preserve the write-specific denial message,
-then checks `crm.read` because the real CRM parent layout also requires it. The
-second check must use `crmScopeFor`, not a role-name allowlist, so built-in and
-custom roles follow the same permission matrix.
+- `src/lib/crm/page-session.ts` is the Server Component-only CRM page guard.
+  It calls `requireCrmSession`, then checks any additional required CRM
+  permission via `crmScopeFor`.
+- `requireCrmSession` throws a dedicated `CrmPermissionDeniedError` subclass of
+  `ActionError` only for CRM permission denial. The page guard catches that
+  exact class and calls `forbidden()` outside the `try/catch`.
+- Redirects from `requireSession`, authentication/session failures, and other
+  `ActionError` instances must rethrow unchanged. Do not classify permission
+  errors by message or catch every `ActionError`.
+- `CrmLayout` uses `requireCrmPageSession("crm.read")`; the new-customer page
+  uses `requireCrmPageSession("crm.write", ["crm.read"])`.
+- Add `src/app/(app)/crm/forbidden.tsx` as the nearest authenticated 403
+  boundary. It must use the existing card, button, token and typography
+  patterns and return no customer data.
+- Keep service and Server Action permission failures on `ActionError`; do not
+  call `forbidden()` outside Server Component page/layout guards.
+- Mark the “销售机会” workspace tab active for `/crm/leads` and
+  `/crm/customers` paths.
 
 Client shell:
 
@@ -1140,13 +1174,27 @@ Client shell:
 **Step 4: Run green test**
 
 ```powershell
-npx vitest run src/tests/app/crm-customer-create-page.test.tsx
+npx vitest run `
+  src/tests/lib/crm-page-session.test.ts `
+  src/tests/app/crm-forbidden.test.tsx `
+  src/tests/app/crm-customer-create-page.test.tsx `
+  src/tests/app/customer-workspace-nav.test.tsx
 ```
 
 **Step 5: Commit**
 
 ```powershell
-git add "src/app/(app)/crm/customers/new" src/tests/app/crm-customer-create-page.test.tsx
+git add -- `
+  "src/app/(app)/crm/customers/new" `
+  "src/app/(app)/crm/forbidden.tsx" `
+  "src/app/(app)/crm/layout.tsx" `
+  "src/components/layout/customer-workspace-nav.tsx" `
+  "src/lib/crm/page-session.ts" `
+  "src/lib/crm/session.ts" `
+  "src/tests/lib/crm-page-session.test.ts" `
+  "src/tests/app/crm-forbidden.test.tsx" `
+  "src/tests/app/crm-customer-create-page.test.tsx" `
+  "src/tests/app/customer-workspace-nav.test.tsx"
 git commit -m "feat: add responsive sales customer page shell"
 ```
 
@@ -1512,7 +1560,8 @@ git commit -m "test: verify sales customer create concurrency"
 **Step 1: Run the app**
 
 ```powershell
-npm run dev
+$env:NEXT_DIST_DIR='.next-dev'
+npx.cmd next dev
 ```
 
 **Step 2: Use GEO browser**
@@ -1540,11 +1589,14 @@ Verify with fictitious data only:
      target route returns 200 with the “新增客户” heading.
    - Custom `crm.read + crm.write`: the target route returns 200 with the
      “新增客户” heading.
-   - Custom write-only (`crm.write = OWN`, no `crm.read`): no valid create page
-     is returned; record the redirect or safe rejection status and verify the
-     response does not contain the create shell.
-   - Custom read-only (`crm.read`, no `crm.write`): no entry button and direct
-     navigation does not render the create page.
+   - Custom write-only (`crm.write = OWN`, no `crm.read`): the complete route
+     is rejected first by the parent CRM layout, returns HTTP 403, and renders
+     the CRM forbidden boundary instead of the create shell.
+   - Custom read-only (`crm.read`, no `crm.write`): no entry button; direct
+     navigation reaches the page guard, returns HTTP 403, and renders the CRM
+     forbidden boundary.
+   - Unauthenticated direct navigation redirects to `/login` and must not render
+     the CRM 403 boundary.
    - Custom `crm.read + crm.write` without `enterprise.read`: personal path
      remains usable and enterprise is explicitly unavailable.
 4. Offline:
@@ -1553,9 +1605,10 @@ Verify with fictitious data only:
    - Confirm no new customer data is saved to IndexedDB.
 
 Use GEO browser for this access matrix. Capture the actual navigation status
-for each identity; this browser/HTTP matrix is the Task 16 release gate and
-cannot be replaced by a page test that directly mocks the CRM permission
-function.
+for each identity, including the 200 sales page, authenticated 403 CRM
+forbidden boundary, and unauthenticated redirect to `/login`. This
+browser/HTTP matrix is the Task 16 release gate and cannot be replaced by a
+page test that directly mocks the CRM permission function.
 
 **Step 3: Record evidence**
 
@@ -1563,6 +1616,8 @@ Write:
 
 - viewport sizes
 - test identities/roles
+- HTTP status for allowed 200, authenticated 403 and unauthenticated redirect
+  cases
 - actions performed
 - result
 - screenshots or artifact references
@@ -1594,6 +1649,8 @@ npx vitest run `
   src/tests/server/crm-customer-entry-create.test.ts `
   src/tests/app/crm-customer-create-page.test.tsx `
   src/tests/app/crm-customer-create-accessibility.test.tsx `
+  src/tests/lib/crm-page-session.test.ts `
+  src/tests/app/crm-forbidden.test.tsx `
   src/tests/app/crm-customer-enterprise-picker.test.tsx `
   src/tests/app/crm-customer-individual-form.test.tsx `
   src/tests/app/crm-customer-create-submit.test.tsx
@@ -1602,13 +1659,22 @@ npx vitest run `
 **Step 2: Run regression suites**
 
 ```powershell
-npx vitest run src/tests/server/crm-leads.test.ts src/tests/app/crm-leads-page.test.tsx src/tests/app/crm-mobile-nav.test.tsx src/tests/server/enterprise-search-sql.test.ts src/tests/server/enterprise-actions.test.ts
+npx vitest run `
+  src/tests/server/crm-leads.test.ts `
+  src/tests/app/crm-leads-page.test.tsx `
+  src/tests/app/crm-mobile-nav.test.tsx `
+  src/tests/app/customer-workspace-nav.test.tsx `
+  src/tests/server/enterprise-search-sql.test.ts `
+  src/tests/server/enterprise-actions.test.ts
 ```
 
 **Step 3: Run static checks**
 
 ```powershell
-npm run typecheck
+$env:NEXT_DIST_DIR='.next-dev'
+npx.cmd next typegen
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+npx.cmd tsc --noEmit
 npm run lint
 ```
 
@@ -1617,15 +1683,22 @@ npm run lint
 - Confirm `/crm/customers/new` returns 200 for built-in sales roles and a
   custom role with both `crm.read` and `crm.write`; the entry from
   `/crm/leads` must navigate to that route and must not 404.
-- 精确验证 write-only 双层边界：直接进入页面时由 page guard 拒绝；通过完整
-  路由进入时由父 CRM layout 先拒绝。两种情况均不得渲染客户页面壳。同时确认
-  read-only 角色被拒绝且不渲染创建表单。
+- 精确验证 write-only 双层边界：直接进入页面时由 page guard 转换为
+  `forbidden()`；通过完整路由进入时由父 CRM layout 先转换为 `forbidden()`。
+  read-only 角色通过完整路由时由 page guard 转换为 `forbidden()`。这些
+  authenticated denial 均须返回 HTTP 403、渲染 CRM forbidden boundary，且
+  不得渲染客户页面壳或创建表单。
+- 未登录直接访问必须保留 `requireSession` 的 `/login` redirect，不得被误转为
+  CRM 403；验证 transport/session 的 redirect 错误原样传播。
 - Confirm a read+write user without `enterprise.read` can still use the
   personal path while enterprise is unavailable.
 - Require the routed tests to exercise the real `requireCrmSession` matrix and
   parent `CrmLayout`; mocking the CRM permission gate itself does not satisfy
-  this release gate.
-- Require the Task 16 GEO browser/HTTP evidence for the same access matrix.
+  this release gate. Direct page-guard behavior and complete-route behavior
+  must agree.
+- Require the Task 16 GEO browser/HTTP evidence for 200 sales access,
+  authenticated 403 CRM forbidden boundaries, and unauthenticated `/login`
+  redirects.
 - Do not approve release if the route is missing, the entry 404s, the task
   tests mock away the gate dependency, or any read/write/enterprise permission
   branch fails.
@@ -1633,7 +1706,10 @@ npm run lint
 **Step 5: Run production build**
 
 ```powershell
-npm run build
+$env:STORAGE_ENCRYPTION_KEY = [Convert]::ToBase64String([byte[]]::new(32))
+$env:NEXT_TELEMETRY_DISABLED = '1'
+$env:NEXT_DIST_DIR = '.next-build'
+npx.cmd next build --webpack
 ```
 
 **Step 6: Report**
@@ -1642,6 +1718,7 @@ Report:
 
 - files changed
 - test counts
+- HTTP status matrix: allowed 200, authenticated 403, unauthenticated redirect
 - build result
 - browser verification result
 - known limitations
