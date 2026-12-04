@@ -9,6 +9,8 @@ export type CreateSalesLeadCoreInput = {
   clientId: string;
   title: string;
   summary?: string | null;
+  contactName?: string | null;
+  contactPhone?: string | null;
   sourceId?: string | null;
   ownerId: string;
   createdById: string;
@@ -16,6 +18,11 @@ export type CreateSalesLeadCoreInput = {
   intentLevel?: LeadIntentLevel | null;
   nextFollowUpAt?: Date | null;
 };
+
+function trimmedNullable(value: string | null | undefined) {
+  const trimmed = value?.trim() ?? "";
+  return trimmed || null;
+}
 
 export async function createSalesLeadCore(
   tx: Prisma.TransactionClient,
@@ -26,6 +33,8 @@ export async function createSalesLeadCore(
       clientId: input.clientId,
       title: input.title,
       summary: input.summary || null,
+      contactName: trimmedNullable(input.contactName),
+      contactPhone: trimmedNullable(input.contactPhone),
       sourceId: input.sourceId ?? null,
       ownerId: input.ownerId,
       createdById: input.createdById,

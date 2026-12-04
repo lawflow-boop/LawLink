@@ -25,7 +25,6 @@ import {
   type CustomerRelation,
 } from "@/server/crm/customer-entry/status";
 import { customerRelationClientSelect } from "@/server/crm/customer-entry/selectors";
-import { ensureEnterpriseContact } from "@/server/crm/customer-entry/contacts";
 
 type RelationClient = Prisma.ClientGetPayload<{
   select: typeof customerRelationClientSelect;
@@ -85,6 +84,68 @@ function retryExhaustedError() {
     "CRM_CUSTOMER_CREATE_RETRY_EXHAUSTED",
     "客户或销售机会正在并发创建，请稍后重试",
   );
+}
+
+type LeadContactUpdateData = {
+  contactName?: string;
+  contactPhone?: string;
+};
+
+function leadContactUpdateData(
+  contactName: string | undefined,
+  contactPhone: string | undefined,
+) {
+  const data: LeadContactUpdateData = {};
+  const fields: Array<keyof LeadContactUpdateData> = [];
+  const name = contactName?.trim() ?? "";
+  const phone = contactPhone?.trim() ?? "";
+  if (name) {
+    data.contactName = name;
+    fields.push("contactName");
+  }
+  if (phone) {
+    data.contactPhone = phone;
+    fields.push("contactPhone");
+  }
+  return { data, fields };
+}
+
+async function updateOwnedOpenLeadContactSnapshot(
+  tx: Prisma.TransactionClient,
+  leadId: string,
+  userId: string,
+  contactName: string | undefined,
+  contactPhone: string | undefined,
+) {
+  const update = leadContactUpdateData(contactName, contactPhone);
+  if (update.fields.length === 0) {
+    return { updated: false, fields: update.fields };
+  }
+
+  const leads = await tx.$queryRaw<
+    Array<{
+      id: string;
+      ownerId: string | null;
+      closedAt: Date | null;
+    }>
+  >(Prisma.sql`
+    SELECT "id", "ownerId", "closedAt"
+    FROM "SalesLead"
+    WHERE "id" = ${leadId}
+    FOR UPDATE
+  `);
+  const lead = leads[0];
+  if (!lead || lead.closedAt !== null || lead.ownerId !== userId) {
+    throw new ActionError(
+      "该客户已有其他销售正在跟进，请刷新后重试",
+    );
+  }
+
+  await tx.salesLead.update({
+    where: { id: leadId },
+    data: update.data,
+  });
+  return { updated: true, fields: update.fields };
 }
 
 const operationResultSchema = z
@@ -265,20 +326,15 @@ async function createEnterpriseInTransaction(
 
   let clientId: string;
   let createdClient: boolean;
-  let clientName: string;
   switch (relation.status) {
     case "OWN_OPEN": {
-      clientName =
-        clients.find((client) => client.id === relation.clientId)?.name ??
-        enterprise.name;
-      const contact = await ensureEnterpriseContact(tx, {
-        clientId: relation.clientId,
-        clientName,
-        enterpriseName: enterprise.name,
-        contactName: data.contactName,
-        contactPhone: data.contactPhone,
-        isPrimary: false,
-      });
+      const contactUpdate = await updateOwnedOpenLeadContactSnapshot(
+        tx,
+        relation.leadId,
+        userId,
+        data.contactName,
+        data.contactPhone,
+      );
       await auditTx(tx, {
         userId,
         action: "CRM_CUSTOMER_REUSE",
@@ -288,8 +344,8 @@ async function createEnterpriseInTransaction(
           enterpriseArchiveId: enterprise.id,
           createdClient: false,
           createdLead: false,
-          contactCreated: contact.contactCreated,
-          ...(contact.contactId ? { contactId: contact.contactId } : {}),
+          leadContactUpdated: contactUpdate.updated,
+          contactUpdatedFields: contactUpdate.fields,
         },
       });
       const result: OperationResult = {
@@ -315,9 +371,6 @@ async function createEnterpriseInTransaction(
     case "REUSE":
       clientId = relation.clientId;
       createdClient = false;
-      clientName =
-        clients.find((client) => client.id === relation.clientId)?.name ??
-        enterprise.name;
       break;
     case "NEW": {
       const client = await tx.client.create({
@@ -334,23 +387,14 @@ async function createEnterpriseInTransaction(
           cooperationStatus: "POTENTIAL",
           internalCode,
         },
-        select: { id: true, name: true },
+        select: { id: true },
       });
       clientId = client.id;
       createdClient = true;
-      clientName = client.name;
       break;
     }
   }
 
-  const contact = await ensureEnterpriseContact(tx, {
-    clientId,
-    clientName,
-    enterpriseName: enterprise.name,
-    contactName: data.contactName,
-    contactPhone: data.contactPhone,
-    isPrimary: createdClient,
-  });
   await auditTx(tx, {
     userId,
     action: createdClient ? "CRM_CUSTOMER_CREATE" : "CRM_CUSTOMER_REUSE",
@@ -359,8 +403,6 @@ async function createEnterpriseInTransaction(
     detail: {
       enterpriseArchiveId: enterprise.id,
       createdClient,
-      contactCreated: contact.contactCreated,
-      ...(contact.contactId ? { contactId: contact.contactId } : {}),
     },
   });
 
@@ -371,6 +413,8 @@ async function createEnterpriseInTransaction(
     clientId,
     title: data.lead.title,
     summary: data.lead.summary,
+    contactName: data.contactName,
+    contactPhone: data.contactPhone,
     sourceId: source?.id,
     ownerId: userId,
     createdById: userId,

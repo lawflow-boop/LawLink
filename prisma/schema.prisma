@@ -802,6 +802,8 @@ model SalesLead {
   client                  Client                  @relation(fields: [clientId], references: [id], onDelete: Restrict)
   title                   String
   summary                 String?
+  contactName             String?
+  contactPhone            String?
   ownerId                 String?
   owner                   User?                   @relation("SalesLeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   createdById             String

@@ -144,6 +144,8 @@ describe("SalesLead 服务端行为", () => {
           clientId: CLIENT_ID,
           title: "劳动争议咨询",
           summary: "首次沟通",
+          contactName: null,
+          contactPhone: null,
           sourceId: "source-1",
           ownerId: USER_ID,
           createdById: USER_ID,

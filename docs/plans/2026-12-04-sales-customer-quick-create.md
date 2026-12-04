@@ -1351,8 +1351,9 @@ Follow existing PostgreSQL integration-test guard patterns. Verify:
 6. Replayed operation returns the same IDs.
 7. A soft-deleted matching Client blocks a new customer.
 8. Two historical active Clients for one enterprise return `MULTIPLE_CLIENTS`.
-9. Enterprise Contact writes in the same transaction, is deduplicated, and
-   rolls back with a failed Client/SalesLead operation; replay does not duplicate it.
+9. SalesLead contact snapshots (`contactName` / `contactPhone`) are written in
+   the same transaction; OWN_OPEN updates the locked owned Lead, and replay or
+   a failed operation does not create an extra Lead or duplicate an update.
 
 **Step 2: Confirm failure**
 
@@ -1364,9 +1365,9 @@ Expected: missing service or failing assertions.
 
 **Step 3: Fix transaction ordering**
 
-- Keep enterprise-row lock -> client row lock/read/write -> contact/lead insert order.
-- Write Contact only after the Client is known, on the same transaction client;
-  do not lock roles, EnterprisePhone/Email, or other unrelated tables.
+- Keep enterprise-row lock -> client row lock/read/write -> lead insert order.
+- For OWN_OPEN, lock and re-check the open Lead before updating only its contact
+  snapshot; never change owner/stage, and do not lock unrelated tables.
 - Keep source creation and audit on the same transaction client.
 
 **Step 4: Run green test**
