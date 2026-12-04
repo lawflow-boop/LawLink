@@ -1,3 +1,6 @@
+import { ActionError } from "@/lib/action-error";
+import { civilFromKey } from "@/lib/ui/sh-time";
+
 export type WorkflowStageDisplayStatus =
   | "done"
   | "active"
@@ -41,4 +44,30 @@ export function resolveCurrentStageIndex(
   if (todo >= 0) return todo;
 
   return Math.max(0, statuses.length - 1);
+}
+
+export function stageProgressDates(input: {
+  status: "PENDING" | "IN_PROGRESS" | "COMPLETED";
+  startedAt?: string;
+  completedAt?: string;
+}) {
+  if (input.status === "PENDING") {
+    return { startedAt: null, completedAt: null };
+  }
+
+  const startedAt = input.startedAt ? civilFromKey(input.startedAt) : null;
+  const completedAt =
+    input.status === "COMPLETED" && input.completedAt
+      ? civilFromKey(input.completedAt)
+      : null;
+
+  if (!startedAt) throw new ActionError("请填写开始日期");
+  if (input.status === "COMPLETED" && !completedAt) {
+    throw new ActionError("请填写完成日期");
+  }
+  if (completedAt && completedAt < startedAt) {
+    throw new ActionError("完成日期不能早于开始日期");
+  }
+
+  return { startedAt, completedAt };
 }

@@ -114,9 +114,26 @@ export const procedureStageRemoveSchema = z.object({
   id: z.string().cuid()
 });
 
+const stageProgressDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式无效")
+  .optional()
+  .or(z.literal(""));
+
+export const procedureStageProgressSchema = z.object({
+  procedureId: z.string().cuid(),
+  stageId: z.string().cuid().optional().or(z.literal("")),
+  stageName: z.string().trim().min(1).max(40),
+  status: z.enum(["PENDING", "IN_PROGRESS", "COMPLETED"]),
+  startedAt: stageProgressDateSchema,
+  completedAt: stageProgressDateSchema,
+  note: z.string().trim().max(500).optional().or(z.literal(""))
+});
+
 export type ProcedureCreateInput = z.infer<typeof procedureCreateSchema>;
 export type ProcedureUpdateInput = z.infer<typeof procedureUpdateSchema>;
 export type DeadlineCreateInput = z.infer<typeof deadlineCreateSchema>;
 export type HearingCreateInput = z.infer<typeof hearingCreateSchema>;
 export type ProcedureStageCreateInput = z.infer<typeof procedureStageCreateSchema>;
 export type ProcedureStageRemoveInput = z.infer<typeof procedureStageRemoveSchema>;
+export type ProcedureStageProgressInput = z.infer<typeof procedureStageProgressSchema>;
