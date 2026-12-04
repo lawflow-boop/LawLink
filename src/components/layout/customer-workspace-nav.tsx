@@ -49,7 +49,9 @@ const WORKSPACE_LINKS: WorkspaceLink[] = [
     label: "销售机会",
     icon: Target,
     visible: (user) => hasCrmPermission(user, "crm.read"),
-    active: (pathname) => pathname.startsWith("/crm/leads"),
+    active: (pathname) =>
+      pathname.startsWith("/crm/leads") ||
+      pathname.startsWith("/crm/customers"),
   },
   {
     href: "/crm/pool",

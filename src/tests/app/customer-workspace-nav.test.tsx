@@ -77,6 +77,16 @@ describe("客户工作区导航", () => {
     );
   });
 
+  it("新增客户页面把销售机会入口标记为当前页", () => {
+    mocks.currentSession = mocks.advisor;
+    mocks.pathname = "/crm/customers/new";
+    render(<CustomerWorkspaceNav />);
+
+    expect(
+      screen.getByRole("link", { name: "销售机会" }),
+    ).toHaveAttribute("aria-current", "page");
+  });
+
   it("导航入口保持至少 44px 触控高度", () => {
     render(<CustomerWorkspaceNav />);
 
