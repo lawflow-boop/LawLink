@@ -1,4 +1,9 @@
 import {
+  Children,
+  cloneElement,
+  isValidElement,
+} from "react";
+import {
   cleanup,
   fireEvent,
   render,
@@ -8,31 +13,51 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
 
 const mocks = vi.hoisted(() => ({
-  requireCrmSession: vi.fn(),
+  requireSession: vi.fn(),
 }));
 
-vi.mock("@/lib/crm/session", () => ({
-  requireCrmSession: mocks.requireCrmSession,
+vi.mock("@/lib/auth/session", () => ({
+  requireSession: mocks.requireSession,
 }));
 
+vi.mock("@/components/layout/customer-workspace-nav", () => ({
+  CustomerWorkspaceNav: () => (
+    <nav data-testid="customer-workspace-nav">客户工作区</nav>
+  ),
+}));
+
+import CrmLayout from "@/app/(app)/crm/layout";
 import SalesCustomerNewPage from "@/app/(app)/crm/customers/new/page";
 
-function crmSession(input: {
+type TestUser = {
   id: string;
   role: string;
   rolePermissions?: { permissionKey: string; scope: string }[];
   managerAuthorized?: boolean;
-}) {
-  return {
-    session: {
-      user: {
-        rolePermissions: [],
-        managerAuthorized: false,
-        ...input,
-      },
+};
+
+function setSession(user: TestUser) {
+  mocks.requireSession.mockResolvedValue({
+    user: {
+      rolePermissions: [],
+      managerAuthorized: false,
+      ...user,
     },
-    scope: "OWN",
-  };
+  });
+}
+
+async function composeCustomerRoute() {
+  const layout = await CrmLayout({
+    children: <span data-testid="customer-route-slot" />,
+  });
+  const page = await SalesCustomerNewPage();
+  const children = Children.map(layout.props.children, (child) =>
+    isValidElement(child) &&
+    child.props["data-testid"] === "customer-route-slot"
+      ? page
+      : child,
+  );
+  return cloneElement(layout, undefined, children);
 }
 
 beforeEach(() => {
@@ -41,19 +66,36 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe("新增客户页面壳", () => {
-  it("有 crm.write 时通过真实 route 渲染标题和返回销售机会链接", async () => {
-    mocks.requireCrmSession.mockResolvedValue(
-      crmSession({
-        id: "advisor-1",
-        role: "CLIENT_ADVISOR",
-      }),
-    );
+describe("新增客户真实访问权限", () => {
+  it.each(["CLIENT_ADVISOR", "CASE_CONSULTANT"])(
+    "内置销售角色 %s 同时具备 crm.read 与 crm.write，可渲染真实父布局和页面",
+    async (role) => {
+      setSession({ id: `${role}-1`, role });
 
-    const page = await SalesCustomerNewPage();
-    render(page);
+      const route = await composeCustomerRoute();
+      render(route);
 
-    expect(mocks.requireCrmSession).toHaveBeenCalledWith("crm.write");
+      expect(mocks.requireSession).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("customer-workspace-nav")).toBeVisible();
+      expect(
+        screen.getByRole("heading", { name: "新增客户" }),
+      ).toBeVisible();
+    },
+  );
+
+  it("自定义角色同时具备 crm.read 与 crm.write 时可通过父布局并渲染页面", async () => {
+    setSession({
+      id: "sales-read-write",
+      role: "CUSTOM",
+      rolePermissions: [
+        { permissionKey: "crm.read", scope: "OWN" },
+        { permissionKey: "crm.write", scope: "OWN" },
+      ],
+    });
+
+    const route = await composeCustomerRoute();
+    render(route);
+
     expect(
       screen.getByRole("heading", { name: "新增客户" }),
     ).toBeVisible();
@@ -62,30 +104,70 @@ describe("新增客户页面壳", () => {
     ).toHaveAttribute("href", "/crm/leads");
   });
 
-  it("没有 crm.write 时由服务端门禁拒绝且不渲染新增客户页面", async () => {
-    const denied = new ActionError("当前岗位无权执行客户经营操作");
-    mocks.requireCrmSession.mockRejectedValue(denied);
+  it("write-only 自定义角色由页面自身门禁拒绝，不返回可渲染的页面壳", async () => {
+    setSession({
+      id: "sales-write-only",
+      role: "CUSTOM",
+      rolePermissions: [
+        { permissionKey: "crm.write", scope: "OWN" },
+      ],
+    });
 
-    await expect(SalesCustomerNewPage()).rejects.toBe(denied);
+    await expect(SalesCustomerNewPage()).rejects.toBeInstanceOf(ActionError);
 
     expect(
-      screen.queryByRole("heading", { name: "新增客户" }),
+      screen.queryByTestId("sales-customer-layout"),
     ).not.toBeInTheDocument();
   });
 
-  it("没有 enterprise.read 时只禁用企业类型，个人类型仍可使用", async () => {
-    mocks.requireCrmSession.mockResolvedValue(
-      crmSession({
-        id: "sales-1",
-        role: "CUSTOM",
-        rolePermissions: [
-          { permissionKey: "crm.write", scope: "OWN" },
-        ],
-      }),
-    );
+  it("write-only 自定义角色通过父布局与页面组合时被父布局拦截", async () => {
+    setSession({
+      id: "sales-write-only-combined",
+      role: "CUSTOM",
+      rolePermissions: [
+        { permissionKey: "crm.write", scope: "OWN" },
+      ],
+    });
 
-    const page = await SalesCustomerNewPage();
-    render(page);
+    await expect(composeCustomerRoute()).rejects.toBeInstanceOf(ActionError);
+
+    expect(mocks.requireSession).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByTestId("customer-workspace-nav"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("sales-customer-layout"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("read-only 自定义角色无权打开新增客户页面", async () => {
+    setSession({
+      id: "sales-read-only",
+      role: "CUSTOM",
+      rolePermissions: [
+        { permissionKey: "crm.read", scope: "OWN" },
+      ],
+    });
+
+    await expect(SalesCustomerNewPage()).rejects.toBeInstanceOf(ActionError);
+
+    expect(
+      screen.queryByTestId("sales-customer-layout"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("有 read+write 但无 enterprise.read 时个人客户仍可用，企业类型明确受限", async () => {
+    setSession({
+      id: "sales-no-enterprise",
+      role: "CUSTOM",
+      rolePermissions: [
+        { permissionKey: "crm.read", scope: "OWN" },
+        { permissionKey: "crm.write", scope: "OWN" },
+      ],
+    });
+
+    const route = await composeCustomerRoute();
+    render(route);
 
     expect(
       screen.getByRole("radio", { name: "企业客户" }),
@@ -103,19 +185,18 @@ describe("新增客户页面壳", () => {
   });
 
   it("用一套可访问的 radio 切换类型，并由同一响应式网格适配双端", async () => {
-    mocks.requireCrmSession.mockResolvedValue(
-      crmSession({
-        id: "sales-2",
-        role: "CUSTOM",
-        rolePermissions: [
-          { permissionKey: "crm.write", scope: "OWN" },
-          { permissionKey: "enterprise.read", scope: "ALL" },
-        ],
-      }),
-    );
+    setSession({
+      id: "sales-enterprise",
+      role: "CUSTOM",
+      rolePermissions: [
+        { permissionKey: "crm.read", scope: "OWN" },
+        { permissionKey: "crm.write", scope: "OWN" },
+        { permissionKey: "enterprise.read", scope: "ALL" },
+      ],
+    });
 
-    const page = await SalesCustomerNewPage();
-    render(page);
+    const route = await composeCustomerRoute();
+    render(route);
 
     expect(
       screen.getByRole("group", { name: "客户类型" }),

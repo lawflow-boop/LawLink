@@ -1,6 +1,6 @@
 # Sales Quick Customer Creation Implementation Plan
 
-> **For implementer:** Use TDD throughout. Write the failing test first. Run it and confirm the expected failure before writing production code. Do not expand permissions outside `crm.write` plus the existing `enterprise.read` check.
+> **For implementer:** Use TDD throughout. Write the failing test first. Run it and confirm the expected failure before writing production code. Do not grant any new permission. The CRM page requires the existing `crm.read` + `crm.write`; the enterprise path additionally requires the existing `enterprise.read`.
 
 **Goal:** Let a salesperson create or reuse a company/individual customer and atomically create their own sales opportunity from one desktop-and-mobile-compatible flow.
 
@@ -20,9 +20,12 @@
 - No production deployment in this plan.
 - Task 9 and Task 10 are one indivisible release unit. Do not deploy any build
   containing the `/crm/customers/new` entry until Task 10's page and permission
-  gate are implemented and verified. Task 17 must confirm the target route
-  returns 200 for `crm.write` users, safely rejects users without `crm.write`,
-  and the visible entry does not lead to 404.
+  gate are implemented and verified. The target page requires both `crm.read`
+  and `crm.write`; the enterprise path additionally requires
+  `enterprise.read`. Task 17 must confirm the target route returns 200 for
+  users with `crm.read` + `crm.write`, safely rejects users missing either
+  permission (including a write-only custom role), and the visible entry does
+  not lead to 404.
 
 ## Task 1: Define Input and Output Contracts
 
@@ -1010,7 +1013,7 @@ git commit -m "feat: expose sales customer entry actions"
 **Step 1: Write failing tests**
 
 ```ts
-it("有 crm.write 时显示新增客户入口", async () => {
+it("在需要 crm.read 的销售机会页中，有 crm.write 时显示新增客户入口", async () => {
   // session: CLIENT_ADVISOR
   render(await CrmLeadsPage({ searchParams: Promise.resolve({}) }));
   expect(screen.getByRole("link", { name: "新增客户" })).toHaveAttribute(
@@ -1019,8 +1022,8 @@ it("有 crm.write 时显示新增客户入口", async () => {
   );
 });
 
-it("没有 crm.write 时不显示新增客户入口", async () => {
-  // session: role without crm.write
+it("有 crm.read 但没有 crm.write 时不显示新增客户入口", async () => {
+  // session: custom role with crm.read only
   render(await CrmLeadsPage({ searchParams: Promise.resolve({}) }));
   expect(
     screen.queryByRole("link", { name: "新增客户" }),
@@ -1037,6 +1040,9 @@ npx vitest run src/tests/app/crm-leads-page.test.tsx
 **Step 3: Implement**
 
 - Use `crmScopeFor(session.user, "crm.write")`.
+- The entry remains visible based only on `crm.write`; it is hosted on
+  `/crm/leads`, whose parent CRM layout requires `crm.read`. The target page
+  must enforce both permissions independently.
 - Render a minimum-44px primary link.
 - Use the `UserPlus` or `Plus` Lucide icon.
 - Keep the mobile layout full-width and the desktop layout aligned to the existing header.
@@ -1068,14 +1074,26 @@ git commit -m "feat: add sales customer entry point"
 
 Cover:
 
-- A `crm.write` user can open `/crm/customers/new`, and the route renders the
-  page rather than rejecting the request.
+- A user with both `crm.read` and `crm.write` can open
+  `/crm/customers/new`, and the real parent CRM layout plus page renders rather
+  than rejecting the request. Cover `CLIENT_ADVISOR`, `CASE_CONSULTANT`, a
+  read+write custom role, and the existing enterprise permission branch. The
+  enterprise path additionally requires `enterprise.read`.
+- A write-only custom role (no `crm.read`, but `crm.write = OWN`) is rejected by
+  the page's own guard even though its write check passes; the client shell or
+  create form must not render.
+- A read-only custom role is rejected because `crm.write` is also required.
 - A user without `crm.write` is safely rejected or redirected by the server
   page's existing CRM permission gate; the create form must not render.
 - No `enterprise.read` disables only the enterprise type; personal remains available.
 - Page heading is “新增客户”.
 - Back link returns to `/crm/leads`.
 - The same client component renders at both breakpoints without separate business logic.
+- Do not mock `requireCrmSession` itself for the release-gate cases. Exercise
+  the real permission matrix by mocking only the underlying session lookup,
+  then compose the real `CrmLayout` and page. Include a direct page call for
+  the write-only role so the page guard is proven independently of the parent
+  layout.
 
 **Step 2: Confirm failure**
 
@@ -1089,6 +1107,9 @@ Server page:
 
 ```ts
 const { session } = await requireCrmSession("crm.write");
+if (!crmScopeFor(session.user, "crm.read")) {
+  throw new ActionError("当前岗位无权执行客户经营操作");
+}
 const canSearchEnterprise = Boolean(
   enterpriseScopeFor(session.user, "enterprise.read"),
 );
@@ -1098,6 +1119,11 @@ return (
   />
 );
 ```
+
+The page checks `crm.write` first to preserve the write-specific denial message,
+then checks `crm.read` because the real CRM parent layout also requires it. The
+second check must use `crmScopeFor`, not a role-name allowlist, so built-in and
+custom roles follow the same permission matrix.
 
 Client shell:
 
@@ -1348,6 +1374,8 @@ git commit -m "feat: submit sales customer and lead together"
 **Files:**
 
 - Modify: `src/app/(app)/crm/customers/new/_components/*`
+- Modify: `src/components/patterns/moan.tsx` only to add an optional
+  `backClassName` prop for the page-local back link; preserve default output.
 - Test: `src/tests/app/crm-customer-create-accessibility.test.tsx`
 
 **Step 1: Write failing accessibility tests**
@@ -1355,12 +1383,15 @@ git commit -m "feat: submit sales customer and lead together"
 Cover:
 
 - All form controls have accessible names.
-- Type switch uses tab semantics.
+- Type switch uses a `fieldset`/`legend` with native radio semantics, or a
+  complete tab implementation with matching tabpanel semantics.
 - Search result list has a label and result count.
 - Errors are associated with fields.
 - Error summary receives focus on failed submit.
 - Buttons have accessible names and no hover-only discovery.
 - Touch target classes include `min-h-11` on mobile actions.
+- The `PageHeader` back link has a touch area of at least 44×44px while
+  preserving its visible compact typography.
 - The page uses `dvh`, not a fixed `vh`-only height.
 
 **Step 2: Confirm failure**
@@ -1376,6 +1407,10 @@ npx vitest run src/tests/app/crm-customer-create-accessibility.test.tsx
 - Add `aria-live="polite"` for loading and result count.
 - Ensure tab order follows visual order.
 - Confirm `prefers-reduced-motion` behavior.
+- Add an optional `PageHeader.backClassName` (or an equivalently scoped prop)
+  and use `min-h-11` for this page's back link. Do not change the shared
+  `.mo-back` geometry in this task, because that would silently alter every
+  page using `PageHeader`.
 
 **Step 4: Run green test**
 
@@ -1487,12 +1522,27 @@ Verify with fictitious data only:
    - Submit sticky action above mobile bottom navigation.
    - Personal duplicate confirmation.
 3. Permission checks:
-   - `crm.read` without `crm.write`: no entry button and direct route denied.
-   - No `enterprise.read`: personal path remains usable.
+   - Built-in `CLIENT_ADVISOR` and `CASE_CONSULTANT`: `crm.read + crm.write`
+     succeed, enterprise remains available through `enterprise.read`, and the
+     target route returns 200 with the “新增客户” heading.
+   - Custom `crm.read + crm.write`: the target route returns 200 with the
+     “新增客户” heading.
+   - Custom write-only (`crm.write = OWN`, no `crm.read`): no valid create page
+     is returned; record the redirect or safe rejection status and verify the
+     response does not contain the create shell.
+   - Custom read-only (`crm.read`, no `crm.write`): no entry button and direct
+     navigation does not render the create page.
+   - Custom `crm.read + crm.write` without `enterprise.read`: personal path
+     remains usable and enterprise is explicitly unavailable.
 4. Offline:
    - Disable network.
    - Confirm submit explains that network is required.
    - Confirm no new customer data is saved to IndexedDB.
+
+Use GEO browser for this access matrix. Capture the actual navigation status
+for each identity; this browser/HTTP matrix is the Task 16 release gate and
+cannot be replaced by a page test that directly mocks the CRM permission
+function.
 
 **Step 3: Record evidence**
 
@@ -1541,12 +1591,21 @@ npm run lint
 
 **Step 4: Verify the Task 9–Task 10 release gate**
 
-- Confirm `/crm/customers/new` returns 200 for a user with `crm.write`; the
-  entry from `/crm/leads` must navigate to that route and must not 404.
-- Confirm a user without `crm.write` is safely rejected or redirected by the
-  server page gate without rendering the create form.
-- Do not approve release if the route is missing, the entry 404s, or either
-  permission branch fails.
+- Confirm `/crm/customers/new` returns 200 for built-in sales roles and a
+  custom role with both `crm.read` and `crm.write`; the entry from
+  `/crm/leads` must navigate to that route and must not 404.
+- Confirm a write-only custom role is safely rejected or redirected by the
+  page guard even though `crm.write` passes. Confirm a read-only role is
+  rejected and does not render the create form.
+- Confirm a read+write user without `enterprise.read` can still use the
+  personal path while enterprise is unavailable.
+- Require the routed tests to exercise the real `requireCrmSession` matrix and
+  parent `CrmLayout`; mocking the CRM permission gate itself does not satisfy
+  this release gate.
+- Require the Task 16 GEO browser/HTTP evidence for the same access matrix.
+- Do not approve release if the route is missing, the entry 404s, the task
+  tests mock away the gate dependency, or any read/write/enterprise permission
+  branch fails.
 
 **Step 5: Run production build**
 
