@@ -28,7 +28,7 @@ const words: Record<string, string> = {
   BILLING: "结算单", BIND: "关联", CALENDAR: "日历订阅", CANCELLED: "已取消", CASE: "案件",
   CHECK: "检查", CLASSIFY: "分类", CLEAR: "清除", CLIENT: "客户", CLOSE: "结案", COMMISSION: "分成",
   COMPLETE: "完成", CONCLUSION: "结论", CONFLICT: "冲突", CONTACT: "联系人", CONVERT: "转正式案件",
-  CREATE: "创建", CRON: "定时任务", CRM: "客户经营", CUSTOM: "自定义", DATABASE: "数据库", DEADLINE: "期限",
+  CREATE: "创建", CRON: "定时任务", CRM: "客户经营", CUSTOM: "自定义", CUSTOMER: "客户", DATABASE: "数据库", DEADLINE: "期限",
   DECLINE: "不接案", DECLINED: "不接案", DELETE: "删除", DETAIL: "详情", DOCUMENT: "材料",
   DOWNLOAD: "下载", DUE: "到期", ENTRY: "条目", ENTERPRISE: "企业", EXPIRED: "已过期", EXPORT: "导出",
   EXPRESS: "快递", EXTERNAL: "外部", EXTRACT: "提取", FAILED: "失败", FEE: "收付", FIELD: "字段",

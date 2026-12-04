@@ -71,6 +71,8 @@ function createHarness() {
   });
   const findClients = vi.fn().mockResolvedValue([]);
   const findEnterprise = vi.fn();
+  const queryRaw = vi.fn().mockResolvedValue([]);
+  const auditStrict = vi.fn().mockResolvedValue(undefined);
   const decryptUscc = vi.fn((ciphertext: string) =>
     ciphertext === "sealed-uscc" ? FULL_USCC : ciphertext,
   );
@@ -81,16 +83,19 @@ function createHarness() {
     db: {
       client: { findMany: findClients },
       enterpriseArchive: { findFirst: findEnterprise },
+      $queryRaw: queryRaw,
     },
     decryptUscc,
+    auditStrict,
   } as unknown as SalesCustomerSearchDeps;
 
   return {
+    auditStrict,
     deps,
     decryptUscc,
     findClients,
-    findIndividualCandidates: findClients,
     findEnterprise,
+    queryRaw,
     requireCrmSession,
     requireEnterpriseSession,
     searchEnterprises,
@@ -414,7 +419,8 @@ describe("销售个人客户疑似重复检索", () => {
       ),
     ).rejects.toThrow("当前岗位无权执行客户经营操作");
     expect(denied.requireCrmSession).toHaveBeenCalledWith("crm.write");
-    expect(denied.findIndividualCandidates).not.toHaveBeenCalled();
+    expect(denied.queryRaw).not.toHaveBeenCalled();
+    expect(denied.auditStrict).not.toHaveBeenCalled();
 
     const invalid = createHarness();
     await expect(
@@ -423,15 +429,17 @@ describe("销售个人客户疑似重复检索", () => {
         invalid.deps,
       ),
     ).rejects.toThrow("请至少填写姓名或有效手机号");
-    expect(invalid.findIndividualCandidates).not.toHaveBeenCalled();
+    expect(invalid.queryRaw).not.toHaveBeenCalled();
+    expect(invalid.auditStrict).not.toHaveBeenCalled();
   });
 
-  it("姓名和格式化手机号一致时返回强疑似重复", async () => {
+  it("仅姓名和电话同时语义命中时返回强疑似，并审计安全元数据", async () => {
     const harness = createHarness();
-    harness.findIndividualCandidates.mockResolvedValue([
+    harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
+    harness.findClients.mockResolvedValue([
       {
         id: "c1",
-        name: "张三",
+        name: " 张 三 ",
         phone: "138-0000-0000",
         deletedAt: null,
         salesLeads: [],
@@ -439,50 +447,138 @@ describe("销售个人客户疑似重复检索", () => {
     ]);
 
     const result = await searchSalesIndividualDuplicates(
-      { name: " 张三 ", phone: "13800000000" },
+      { name: "张\u200B三", phone: "+86 13800000000" },
       harness.deps,
     );
 
     expect(result.items[0]).toStrictEqual({
       id: "c1",
       matchStrength: "STRONG",
-      displayName: "张三",
+      displayName: "张 三",
       relation: { status: "REUSE", clientId: "c1" },
     });
 
-    const findArgs = harness.findIndividualCandidates.mock.calls[0][0];
-    expect(findArgs.where).toMatchObject({
-      type: "INDIVIDUAL",
-      deletedAt: null,
+    expect(harness.queryRaw).toHaveBeenCalledTimes(1);
+    const query = harness.queryRaw.mock.calls[0][0] as {
+      strings: readonly string[];
+    };
+    const querySql = query.strings.join(" ");
+    expect(querySql).toContain('normalize(c."name", NFKC)');
+    expect(querySql).toContain("regexp_replace(");
+    expect(querySql).toContain('c."phone"');
+    expect(querySql).toContain("'[^0-9]'");
+    expect(querySql).toContain("LIMIT");
+    expect(harness.findClients).toHaveBeenCalledWith({
+      where: {
+        id: { in: ["c1"] },
+        type: "INDIVIDUAL",
+        deletedAt: null,
+      },
+      select: expect.objectContaining({
+        id: true,
+        name: true,
+        phone: true,
+        deletedAt: true,
+      }),
     });
-    expect(findArgs.where.OR).toEqual(
-      expect.arrayContaining([
-        { name: { equals: "张三", mode: "insensitive" } },
-        { phone: { contains: "13800000000" } },
-      ]),
-    );
-    expect(findArgs.take).toBe(10);
+    const findArgs = harness.findClients.mock.calls[0][0];
     expect(findArgs.select.salesLeads).toEqual({
       where: { closedAt: null },
       select: { id: true, ownerId: true, closedAt: true },
       take: 1,
     });
+    expect(harness.auditStrict).toHaveBeenCalledWith({
+      userId: USER_ID,
+      action: "CRM_CUSTOMER_SEARCH",
+      targetType: "Client",
+      detail: {
+        matchType: "NAME_AND_PHONE",
+        resultCount: 1,
+        matchedClientIds: ["c1"],
+      },
+    });
+    const auditDetail = JSON.stringify(
+      harness.auditStrict.mock.calls[0][0].detail,
+    );
+    expect(auditDetail).not.toContain("张");
+    expect(auditDetail).not.toContain("13800000000");
   });
 
-  it("仅手机号一致时遮罩姓名并标记弱疑似", async () => {
+  it("同名但电话不同时标记弱疑似并显示真实候选姓名", async () => {
     const harness = createHarness();
-    harness.findIndividualCandidates.mockResolvedValue([
+    harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
+    harness.findClients.mockResolvedValue([
       {
         id: "c1",
-        name: "李四",
-        phone: "138 0000 0000",
+        name: "张三",
+        phone: "13900000000",
         deletedAt: null,
         salesLeads: [],
       },
     ]);
 
     const result = await searchSalesIndividualDuplicates(
-      { name: "张三", phone: "138-0000-0000" },
+      { name: "张三", phone: "13800000000" },
+      harness.deps,
+    );
+
+    expect(result.items[0]).toStrictEqual({
+      id: "c1",
+      matchStrength: "WEAK",
+      displayName: "张三",
+      relation: { status: "REUSE", clientId: "c1" },
+    });
+    expect(harness.auditStrict.mock.calls[0][0].detail).toMatchObject({
+      matchType: "NAME_AND_PHONE",
+      resultCount: 1,
+    });
+  });
+
+  it("只有姓名命中时标记弱疑似并显示真实候选姓名", async () => {
+    const harness = createHarness();
+    harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
+    harness.findClients.mockResolvedValue([
+      {
+        id: "c1",
+        name: " 张三 ",
+        phone: null,
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    const result = await searchSalesIndividualDuplicates(
+      { name: "张\u200B三", phone: "" },
+      harness.deps,
+    );
+
+    expect(result.items[0]).toStrictEqual({
+      id: "c1",
+      matchStrength: "WEAK",
+      displayName: "张三",
+      relation: { status: "REUSE", clientId: "c1" },
+    });
+    expect(harness.auditStrict.mock.calls[0][0].detail).toMatchObject({
+      matchType: "NAME",
+      resultCount: 1,
+    });
+  });
+
+  it("只有电话命中时遮罩姓名并标记弱疑似", async () => {
+    const harness = createHarness();
+    harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
+    harness.findClients.mockResolvedValue([
+      {
+        id: "c1",
+        name: "李四",
+        phone: "+86 (138) 0000-0000",
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    const result = await searchSalesIndividualDuplicates(
+      { phone: "138-0000-0000" },
       harness.deps,
     );
 
@@ -492,40 +588,46 @@ describe("销售个人客户疑似重复检索", () => {
       displayName: "李*",
       relation: { status: "REUSE", clientId: "c1" },
     });
+    expect(harness.auditStrict.mock.calls[0][0].detail).toMatchObject({
+      matchType: "PHONE",
+      resultCount: 1,
+    });
   });
 
-  it("只有姓名时仍按规范化姓名返回强疑似重复", async () => {
+  it("国内座机的区号和 +86 省略前导 0 形式按同一号码匹配", async () => {
     const harness = createHarness();
-    harness.findIndividualCandidates.mockResolvedValue([
+    harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
+    harness.findClients.mockResolvedValue([
       {
         id: "c1",
-        name: "张\u200B三",
-        phone: null,
+        name: "王五",
+        phone: "+86 10 1234 5678",
         deletedAt: null,
         salesLeads: [],
       },
     ]);
 
     const result = await searchSalesIndividualDuplicates(
-      { name: "张\u200B三", phone: "暂无" },
+      { phone: "010-1234-5678" },
       harness.deps,
     );
 
     expect(result.items[0]).toMatchObject({
       id: "c1",
-      matchStrength: "STRONG",
-      displayName: "张三",
+      matchStrength: "WEAK",
+      displayName: "王*",
     });
-    const findArgs = harness.findIndividualCandidates.mock.calls[0][0];
-    expect(findArgs.where.OR).toEqual([
-      { name: { equals: "张三", mode: "insensitive" } },
-    ]);
+    const query = harness.queryRaw.mock.calls[0][0] as {
+      values: readonly unknown[];
+    };
+    expect(query.values).toContain("861012345678");
   });
 
-  it("内存复核过滤误命中且不泄露电话、负责人或线索内部字段", async () => {
+  it("只加载数据库确认的候选 ID，内存复核后不泄露内部字段", async () => {
     const harness = createHarness();
     const otherLeadId = "cmcrmlead000000000099";
-    harness.findIndividualCandidates.mockResolvedValue([
+    harness.queryRaw.mockResolvedValue([{ id: "c1" }, { id: "c2" }]);
+    harness.findClients.mockResolvedValue([
       {
         id: "c1",
         name: "张三",
@@ -548,13 +650,6 @@ describe("销售个人客户疑似重复检索", () => {
         deletedAt: null,
         salesLeads: [],
       },
-      {
-        id: "deleted-client",
-        name: "张三",
-        phone: "13800000000",
-        deletedAt: new Date("2026-12-01T00:00:00.000Z"),
-        salesLeads: [],
-      },
     ]);
 
     const result = await searchSalesIndividualDuplicates(
@@ -570,10 +665,35 @@ describe("销售个人客户疑似重复检索", () => {
         relation: { status: "OTHER_OPEN" },
       },
     ]);
+    expect(harness.findClients.mock.calls[0][0].where.id).toEqual({
+      in: ["c1", "c2"],
+    });
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain("13800000000");
     expect(serialized).not.toContain("TOP_SECRET");
     expect(serialized).not.toContain(OTHER_USER_ID);
     expect(serialized).not.toContain(otherLeadId);
+  });
+
+  it("严格审计写入失败时拒绝返回敏感检索结果", async () => {
+    const harness = createHarness();
+    harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
+    harness.findClients.mockResolvedValue([
+      {
+        id: "c1",
+        name: "张三",
+        phone: "13800000000",
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+    harness.auditStrict.mockRejectedValue(new Error("audit unavailable"));
+
+    await expect(
+      searchSalesIndividualDuplicates(
+        { name: "张三", phone: "13800000000" },
+        harness.deps,
+      ),
+    ).rejects.toThrow("audit unavailable");
   });
 });

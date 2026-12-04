@@ -75,6 +75,9 @@ describe("审计动作标签", () => {
     expect(auditActionLabel("ENTERPRISE_DETAIL_OPEN")).toBe(
       "企业 · 详情 · 打开",
     );
+    expect(auditActionLabel("CRM_CUSTOMER_SEARCH")).toBe(
+      "客户经营 · 客户 · 检索",
+    );
     expect(auditTargetLabel("EnterprisePhone")).toBe("企业电话");
     expect(auditTargetLabel("EnterpriseEmail")).toBe("企业邮箱");
     expect(auditTargetLabel("EnterpriseArchive")).toBe("企业档案");
