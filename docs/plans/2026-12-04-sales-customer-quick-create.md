@@ -433,16 +433,18 @@ git commit -m "feat: search enterprise candidates for sales"
 - Modify: `src/tests/server/crm-customer-entry-search.test.ts`
 - Modify: `src/lib/audit-labels.ts`
 - Modify: `src/tests/lib/audit-labels.test.ts`
-- Modify: `src/tests/integration/crm-customer-entry-search.postgres.test.ts`
+- Create: `src/tests/integration/crm-customer-entry-search.postgres.test.ts`
 
 **Step 1: Write the failing test**
 
 ```ts
 it("姓名和手机号完全一致时返回强疑似重复", async () => {
-  harness.findIndividualCandidates.mockResolvedValue([{
+  harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
+  harness.findClients.mockResolvedValue([{
     id: "c1",
     name: "张三",
     phone: "138-0000-0000",
+    updatedAt: new Date("2026-12-04T08:00:00.000Z"),
     deletedAt: null,
     salesLeads: [],
   }]);
@@ -459,10 +461,12 @@ it("姓名和手机号完全一致时返回强疑似重复", async () => {
 });
 
 it("只有手机号一致时遮罩姓名并标记弱疑似", async () => {
-  harness.findIndividualCandidates.mockResolvedValue([{
+  harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
+  harness.findClients.mockResolvedValue([{
     id: "c1",
     name: "李四",
     phone: "13800000000",
+    updatedAt: new Date("2026-12-04T08:00:00.000Z"),
     deletedAt: null,
     salesLeads: [],
   }]);
@@ -490,12 +494,15 @@ Expected: function not exported.
 1. Require `crm.write`.
 2. Normalize phone with `normalizeEnterprisePhone`.
 3. Require at least a name or valid phone.
-4. Use parameterized PostgreSQL expression matching for normalized names and
-   phones, including NFKC, invisible characters, full-width digits, `+86`/`0086`,
-   landline trunk prefixes and 1–6 digit extensions.
-5. Order true strong name+phone matches before weak matches, then limit the
-   result to 10 active `INDIVIDUAL` clients. Compare normalized fields in memory
-   again before returning.
+4. Use parameterized PostgreSQL expression matching to fetch all broad normalized
+   name/phone candidates, including NFKC, invisible characters, full-width digits,
+   `+86`/`0086`, landline trunk prefixes and 1–6 digit extensions. Deliberately
+   omit a final SQL `LIMIT`, because extension-shaped false positives must not
+   crowd out true matches before exact review.
+5. Load every broad candidate, perform the exact `normalizeEnterprisePhone` and
+   normalized-name review plus relation resolution in memory, then sort true
+   STRONG before WEAK, `updatedAt` descending, `id` ascending, and finally slice
+   to at most 10.
 6. Return only:
    ```ts
    {
@@ -508,8 +515,10 @@ Expected: function not exported.
 7. Mask display name for weak phone-only matches.
 8. Reuse `resolveCustomerRelation`.
 9. Write strict `CRM_CUSTOMER_SEARCH` audit metadata and fail closed on audit
-   errors. No normalized-column migration is required for Task 4; document the
-   full-scan trade-off and revisit if client volume makes it measurable.
+   errors. No normalized-column migration is required for Task 4, but the broad
+   candidate query is intentionally unbounded at the SQL layer and performs a
+   full scan. Revisit with functional indexes or statement limits if client
+   volume makes this endpoint measurable.
 
 **Step 4: Run green test**
 
@@ -526,7 +535,7 @@ git add src/server/crm/customer-entry/search.ts `
   src/tests/server/crm-customer-entry-search.test.ts `
   src/tests/integration/crm-customer-entry-search.postgres.test.ts `
   src/lib/audit-labels.ts src/tests/lib/audit-labels.test.ts
-git commit -m "fix: prevent duplicate search misses"
+git commit -m "fix: guarantee exact strong duplicates are ranked"
 ```
 
 ---

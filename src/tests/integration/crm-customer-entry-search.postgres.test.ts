@@ -145,7 +145,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).not.toContain(suffix);
     });
 
-    it("强命中排在弱命中之前再应用 LIMIT", async () => {
+    it("较新的 SQL 假阳性不能挤掉较旧的真实强命中", async () => {
       const suffix = randomUUID().replace(/-/g, "").slice(0, 8);
       const normalizedName = `精确${suffix}客户`;
       const phone = mobileNumber("136");
@@ -155,10 +155,10 @@ describe.skipIf(postgresConfig.mode !== "run")(
         updatedAt: new Date("2025-01-01T00:00:00.000Z"),
       });
 
-      for (let index = 0; index < 12; index += 1) {
+      for (let index = 0; index < 10; index += 1) {
         await createIndividual({
           name: normalizedName,
-          phone: mobileNumber("135"),
+          phone: `${phone}-${index + 1}a`,
           updatedAt: new Date(
             `2026-12-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
           ),
@@ -175,9 +175,12 @@ describe.skipIf(postgresConfig.mode !== "run")(
         id: strongId,
         matchStrength: "STRONG",
       });
+      expect(
+        result.items.slice(1).every((item) => item.matchStrength === "WEAK"),
+      ).toBe(true);
     });
 
-    it("LIMIT 只作用于数据库已确认的真实命中", async () => {
+    it("真实命中在内存精审后最多返回 10 条", async () => {
       const phone = mobileNumber("137");
       const createdIds = new Set<string>();
       for (let index = 0; index < 12; index += 1) {

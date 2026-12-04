@@ -104,6 +104,7 @@ const individualDuplicateSelect = {
   id: true,
   name: true,
   phone: true,
+  updatedAt: true,
   deletedAt: true,
   salesLeads: {
     where: { closedAt: null },
@@ -209,6 +210,12 @@ export type SalesIndividualDuplicateSearchResult = {
 
 type IndividualDuplicateCandidateIdRow = {
   id: string;
+};
+
+type RankedIndividualDuplicate = {
+  item: SalesIndividualDuplicate;
+  updatedAt: Date;
+  strong: boolean;
 };
 
 function emptySearchResult(): SalesEnterpriseSearchResult {
@@ -455,9 +462,10 @@ export async function searchSalesIndividualDuplicates(
 
   try {
     // Client stores names and phone numbers in display form and has no normalized
-    // expression indexes. Keep this full-scan semantic predicate in Task 4 rather
-    // than adding a schema migration; revisit with functional indexes if client
-    // volume makes this endpoint measurable in production.
+    // expression indexes. This deliberately has no SQL LIMIT: the broad predicate
+    // can include extension-format false positives that must receive the exact
+    // normalizeEnterprisePhone review in memory before the final top-10 slice.
+    // Revisit with functional indexes/statement limits if client volume grows.
     const nameMatches = normalizedName
       ? Prisma.sql`
           regexp_replace(
@@ -492,27 +500,15 @@ export async function searchSalesIndividualDuplicates(
       WITH "matched" AS (
         SELECT
           c."id",
-          c."updatedAt",
           ${nameMatches} AS "nameMatches",
           ${phoneMatches} AS "phoneMatches"
         FROM "Client" AS c
         WHERE c."type" = 'INDIVIDUAL'::"ClientType"
           AND c."deletedAt" IS NULL
-      ),
-      "candidate" AS (
-        SELECT
-          "id",
-          "updatedAt",
-          "nameMatches",
-          "phoneMatches",
-          ("nameMatches" AND "phoneMatches") AS "isStrong"
-        FROM "matched"
       )
       SELECT "id"
-      FROM "candidate"
+      FROM "matched"
       WHERE "nameMatches" OR "phoneMatches"
-      ORDER BY "isStrong" DESC, "updatedAt" DESC, "id" ASC
-      LIMIT ${INDIVIDUAL_DUPLICATE_LIMIT}
     `);
     if (candidateRows.length === 0) {
       items = [];
@@ -530,7 +526,7 @@ export async function searchSalesIndividualDuplicates(
       });
       const rowsById = new Map(rows.map((row) => [row.id, row]));
       const inputPhoneAliases = new Set(phoneAliases);
-      items = [];
+      const ranked: RankedIndividualDuplicate[] = [];
 
       for (const id of candidateIds) {
         const row = rowsById.get(id);
@@ -547,15 +543,34 @@ export async function searchSalesIndividualDuplicates(
         if (!nameMatch && !phoneMatch) continue;
 
         const safeDisplayName = sanitizeIndividualDisplayName(row.name);
-        items.push({
-          id: row.id,
-          displayName: nameMatch
-            ? safeDisplayName
-            : maskIndividualName(candidateName),
-          matchStrength: nameMatch && phoneMatch ? "STRONG" : "WEAK",
-          relation: resolveCustomerRelation([row], session.user.id),
+        const strong = nameMatch && phoneMatch;
+        ranked.push({
+          item: {
+            id: row.id,
+            displayName: nameMatch
+              ? safeDisplayName
+              : maskIndividualName(candidateName),
+            matchStrength: strong ? "STRONG" : "WEAK",
+            relation: resolveCustomerRelation([row], session.user.id),
+          },
+          updatedAt: row.updatedAt,
+          strong,
         });
       }
+
+      ranked.sort(
+        (left, right) =>
+          Number(right.strong) - Number(left.strong) ||
+          right.updatedAt.getTime() - left.updatedAt.getTime() ||
+          (left.item.id < right.item.id
+            ? -1
+            : left.item.id > right.item.id
+              ? 1
+              : 0),
+      );
+      items = ranked
+        .slice(0, INDIVIDUAL_DUPLICATE_LIMIT)
+        .map((candidate) => candidate.item);
     }
   } catch (error) {
     if (error instanceof ActionError) throw error;

@@ -468,8 +468,7 @@ describe("销售个人客户疑似重复检索", () => {
     expect(querySql).toContain("regexp_replace(");
     expect(querySql).toContain('c."phone"');
     expect(querySql).toContain("'[^0-9]'");
-    expect(querySql).toContain('ORDER BY "isStrong" DESC');
-    expect(querySql).toContain("LIMIT");
+    expect(querySql).not.toContain("LIMIT");
     expect(harness.findClients).toHaveBeenCalledWith({
       where: {
         id: { in: ["c1"] },
@@ -480,6 +479,7 @@ describe("销售个人客户疑似重复检索", () => {
         id: true,
         name: true,
         phone: true,
+        updatedAt: true,
         deletedAt: true,
       }),
     });
@@ -504,6 +504,95 @@ describe("销售个人客户疑似重复检索", () => {
     );
     expect(auditDetail).not.toContain("张");
     expect(auditDetail).not.toContain("13800000000");
+  });
+
+  it("SQL 假阳性不能挤掉较旧的真实强命中，并在内存排序后截断 10", async () => {
+    const harness = createHarness();
+    const phone = "13800000000";
+    const candidateIds = [
+      ...Array.from({ length: 10 }, (_, index) => `false-${index + 1}`),
+      "true-strong",
+    ];
+    harness.queryRaw.mockResolvedValue(
+      candidateIds.map((id) => ({ id })),
+    );
+    harness.findClients.mockResolvedValue([
+      ...Array.from({ length: 10 }, (_, index) => ({
+        id: `false-${index + 1}`,
+        name: "目标客户",
+        phone: `${phone}-${index + 1}a`,
+        updatedAt: new Date(
+          `2026-12-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+        ),
+        deletedAt: null,
+        salesLeads: [],
+      })),
+      {
+        id: "true-strong",
+        name: "目标客户",
+        phone,
+        updatedAt: new Date("2025-01-01T00:00:00.000Z"),
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    const result = await searchSalesIndividualDuplicates(
+      { name: "目标客户", phone },
+      harness.deps,
+    );
+
+    expect(result.items).toHaveLength(10);
+    expect(result.items[0]).toMatchObject({
+      id: "true-strong",
+      matchStrength: "STRONG",
+    });
+    expect(result.items.map((item) => item.id)).toEqual([
+      "true-strong",
+      "false-10",
+      "false-9",
+      "false-8",
+      "false-7",
+      "false-6",
+      "false-5",
+      "false-4",
+      "false-3",
+      "false-2",
+    ]);
+    expect(
+      result.items.slice(1).every((item) => item.matchStrength === "WEAK"),
+    ).toBe(true);
+  });
+
+  it("同强度同更新时间按客户 ID 升序稳定排序", async () => {
+    const harness = createHarness();
+    const updatedAt = new Date("2026-12-04T08:00:00.000Z");
+    harness.queryRaw.mockResolvedValue([{ id: "b" }, { id: "a" }]);
+    harness.findClients.mockResolvedValue([
+      {
+        id: "b",
+        name: "同名客户",
+        phone: null,
+        updatedAt,
+        deletedAt: null,
+        salesLeads: [],
+      },
+      {
+        id: "a",
+        name: "同名客户",
+        phone: null,
+        updatedAt,
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    const result = await searchSalesIndividualDuplicates(
+      { name: "同名客户" },
+      harness.deps,
+    );
+
+    expect(result.items.map((item) => item.id)).toEqual(["a", "b"]);
   });
 
   it("同名但电话不同时标记弱疑似并显示真实候选姓名", async () => {
