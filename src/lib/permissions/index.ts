@@ -57,6 +57,7 @@ export function matterVisibilityFilter(
 ): Prisma.MatterWhereInput {
   if (role === "CUSTOM") return customMatterFilter(userId, grants, "matters.read", false);
   if (role === "CLIENT_ADVISOR") return { id: { in: [] } };
+  if (role === "CASE_CONSULTANT") return { id: { in: [] } };
   if (isManager(role) || role === "FINANCE" || hasAllScope(grants, "matters.read")) return {};
   if (role === "LAWYER" || role === "INDEPENDENT_LAWYER") {
     return {
@@ -116,6 +117,7 @@ export function teamIntakeFilter(userId: string, teamId?: string): Prisma.Intake
 export function matterReadVisibilityFilter(userId: string, role: string, grants?: RoleGrant[]): Prisma.MatterWhereInput {
   if (role === "CUSTOM") return customMatterFilter(userId, grants, "matters.read", true);
   if (role === "CLIENT_ADVISOR") return { id: { in: [] } };
+  if (role === "CASE_CONSULTANT") return { id: { in: [] } };
   if (isManager(role) || hasAllScope(grants, "matters.read")) return {};
   const own = role === "FINANCE" ? matterAssociationFilter(userId) : matterVisibilityFilter(userId, role, grants);
   return { AND: [{ OR: [own, teamMatterFilter(userId)] }] };
@@ -130,11 +132,13 @@ export function intakeReadVisibilityFilter(userId: string, role: string, grants?
     return { AND: [scope === "TEAM" ? { OR: [own, teamIntakeFilter(userId)] } : own] };
   }
   if (role === "CLIENT_ADVISOR") return { id: { in: [] } };
+  if (role === "CASE_CONSULTANT") return intakeVisibilityFilter(userId, role);
   if (isManager(role) || hasAllScope(grants, "matters.read")) return {};
   return { AND: [{ OR: [intakeVisibilityFilter(userId, role), teamIntakeFilter(userId)] }] };
 }
 
 export async function assertCanReadMatter(userId: string, role: string, matterId: string, grants?: RoleGrant[]): Promise<void> {
+  if (role === "CASE_CONSULTANT") throw new ActionError("案件不存在");
   const row = await prisma.matter.findFirst({
     where: { id: matterId, deletedAt: null, ...matterReadVisibilityFilter(userId, role, grants) },
     select: { id: true }
@@ -157,6 +161,7 @@ export async function assertCanReadMatter(userId: string, role: string, matterId
 export async function hasMatterBusinessAccess(userId: string, role: string, matterId: string, grants?: RoleGrant[]): Promise<boolean> {
   if (role === "CUSTOM") return Boolean(scopeFor({ role, rolePermissions: grants }, "matters.read")) && Boolean(await prisma.matter.count({ where: { id: matterId, deletedAt: null, ...matterAssociationFilter(userId) } }));
   if (role === "CLIENT_ADVISOR") return false;
+  if (role === "CASE_CONSULTANT") return false;
   return Boolean(await prisma.matter.findFirst({
     where: { id: matterId, deletedAt: null, ...(role === "FINANCE" ? matterAssociationFilter(userId) : matterVisibilityFilter(userId, role, grants)) },
     select: { id: true }
@@ -212,6 +217,9 @@ export async function assertCanHandleMatter(
   user: { id: string; role: string; rolePermissions?: RoleGrant[] },
   matterId: string
 ): Promise<void> {
+  if (user.role === "CASE_CONSULTANT") {
+    throw new ActionError("谈案助理无权办理正式案件");
+  }
   if (user.role === "PRINCIPAL_LAWYER") {
     return assertCanAccessMatter(user.id, user.role, matterId, user.rolePermissions);
   }
@@ -303,6 +311,17 @@ export function intakeVisibilityFilter(
     if (scope === "ALL") return {};
   }
   if (role === "CLIENT_ADVISOR") return { id: { in: [] } };
+  if (role === "CASE_CONSULTANT") {
+    return {
+      OR: [
+        { createdById: userId },
+        { ownerUserId: userId },
+        { coUserIds: { has: userId } },
+        { intakeAdvisorId: userId },
+        { caseConsultantId: userId },
+      ]
+    };
+  }
   if (isManager(role) || hasAllScope(grants, "matters.read")) return {};
   return {
     OR: [
@@ -328,6 +347,14 @@ export function clientVisibilityFilter(
     return { AND: [{ OR: [{ matters: { some: { deletedAt: null, ...matterAssociationFilter(userId) } } }, { intakes: { some: intakeVisibilityFilter(userId, "LAWYER") } }] }] };
   }
   if (role === "CLIENT_ADVISOR") return { id: { in: [] } };
+  if (role === "CASE_CONSULTANT") {
+    return {
+      OR: [
+        { salesLeads: { some: { ownerId: userId } } },
+        { intakes: { some: intakeVisibilityFilter(userId, role) } }
+      ]
+    };
+  }
   if (isManager(role) || role === "FINANCE" || hasAllScope(grants, "clients.read")) return {};
   return {
     OR: [
@@ -356,6 +383,7 @@ export function customMatterFilter(userId: string, grants: RoleGrant[] | undefin
 export function matterFinanceVisibilityFilter(userId: string, role: string, grants?: RoleGrant[]): Prisma.MatterWhereInput {
   if (role === "CUSTOM") return customMatterFilter(userId, grants, "finance.read", false);
   if (role === "CLIENT_ADVISOR") return { id: { in: [] } };
+  if (role === "CASE_CONSULTANT") return { id: { in: [] } };
   if (isManager(role) || hasAllScope(grants, "finance.read") || hasAllScope(grants, "matters.read")) return {};
   return matterVisibilityFilter(userId, role, grants);
 }

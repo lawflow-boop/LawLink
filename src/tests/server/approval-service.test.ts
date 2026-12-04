@@ -70,6 +70,16 @@ describe("审批鉴权服务", () => {
     expect(await canApproveContext("reviewer", context)).toBe(false);
     expect(db.approvalPermissionRule.findMany).not.toHaveBeenCalled();
   });
+  it("谈案助理即使被加入审批组也 fail-closed", async () => {
+    db.user.findUnique.mockResolvedValue({
+      active: true,
+      role: "CASE_CONSULTANT",
+      systemRole: "NONE",
+    });
+
+    expect(await canApproveContext("reviewer", context)).toBe(false);
+    expect(db.approvalPermissionRule.findMany).not.toHaveBeenCalled();
+  });
   it.each(Object.values(ApprovalAction))("系统超级管理员未获事项授权时不能处理 %s，也不成为送审接收人", async action => {
     db.user.findUnique.mockResolvedValue({ active: true, role: "LAWYER", systemRole: "SUPER_ADMIN" });
     db.approvalPermissionRule.findMany.mockResolvedValue([]);
