@@ -18,7 +18,6 @@ import {
 } from "@/server/crm/customer-entry/search";
 import {
   individualPhoneAliases as actualIndividualPhoneAliases,
-  normalizeIndividualName as actualNormalizeIndividualName,
 } from "@/server/crm/customer-entry/individual-match";
 
 const USER_ID = "cmcrmuser0000000000000001";
@@ -103,9 +102,6 @@ function createHarness() {
   let currentTime = 0;
   const now = vi.fn(() => currentTime);
   const rateLimitStore = new Map();
-  const normalizeIndividualName = vi.fn(
-    actualNormalizeIndividualName,
-  );
   const individualPhoneAliases = vi.fn(
     actualIndividualPhoneAliases,
   );
@@ -125,7 +121,6 @@ function createHarness() {
     },
     now,
     rateLimitStore,
-    normalizeIndividualName,
     individualPhoneAliases,
     decryptUscc,
     auditStrict,
@@ -138,7 +133,6 @@ function createHarness() {
     findClients,
     findEnterprise,
     individualPhoneAliases,
-    normalizeIndividualName,
     now,
     queryRaw,
     rateLimitStore,
@@ -505,6 +499,17 @@ describe("销售个人客户疑似重复检索", () => {
       label: "非法手机号",
       input: { name: "张三", phone: "not-a-phone" },
     },
+    {
+      label: "NFKC 扩张后超长姓名",
+      input: { name: "ﬃ".repeat(60) },
+    },
+    {
+      label: "NFKC 扩张后超长姓名和有效手机",
+      input: {
+        name: "ﬃ".repeat(60),
+        phone: "13800000000",
+      },
+    },
   ])(
     "个人查重 service 拒绝 $label，且不归一、不查库、不审计",
     async ({ input }) => {
@@ -527,10 +532,33 @@ describe("销售个人客户疑似重复检索", () => {
       expect(harness.transactionRaw).not.toHaveBeenCalled();
       expect(harness.queryRaw).not.toHaveBeenCalled();
       expect(harness.auditStrict).not.toHaveBeenCalled();
-      expect(harness.normalizeIndividualName).not.toHaveBeenCalled();
       expect(harness.individualPhoneAliases).not.toHaveBeenCalled();
+      expect(harness.rateLimitStore.size).toBe(0);
     },
   );
+
+  it("姓名归一化后为空但手机有效时按手机查重，不误拒", async () => {
+    const harness = createHarness();
+    harness.queryRaw.mockResolvedValue([]);
+
+    await expect(
+      searchSalesIndividualDuplicates(
+        {
+          name: "\u200B\u2066",
+          phone: "13800000000",
+        },
+        harness.deps,
+      ),
+    ).resolves.toEqual({ items: [] });
+
+    expect(harness.auditStrict).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: expect.objectContaining({
+          matchType: "PHONE",
+        }),
+      }),
+    );
+  });
 
   it("按用户和动作限流，超限不查库且窗口到期后恢复", async () => {
     const harness = createHarness();

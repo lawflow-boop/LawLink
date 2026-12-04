@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ActionError,
@@ -170,6 +171,19 @@ const invalidIndividualSearchCalls: Array<{
     label: "非法手机号",
     args: [{ name: "张三", phone: "not-a-phone" }],
   },
+  {
+    label: "NFKC 扩张后超长姓名",
+    args: [{ name: "ﬃ".repeat(60) }],
+  },
+  {
+    label: "NFKC 扩张后超长姓名和有效手机",
+    args: [
+      {
+        name: "ﬃ".repeat(60),
+        phone: "13800000000",
+      },
+    ],
+  },
 ];
 
 beforeEach(() => {
@@ -177,7 +191,18 @@ beforeEach(() => {
 });
 
 describe("销售快捷建档 Server Actions", () => {
-  it("只导出四个可调用的单参数动作", () => {
+  it("文件首行为 use server，且只导出四个 AsyncFunction 动作", () => {
+    const source = readFileSync(
+      new URL(
+        "../../server/crm/customer-entry/actions.ts",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    expect(source.replace(/^\uFEFF/, "").split(/\r?\n/, 1)[0]).toBe(
+      '"use server";',
+    );
+
     expect(Object.keys(actions).sort()).toEqual([
       "createSalesCustomerWithLeadAction",
       "previewSalesEnterpriseCandidateAction",
@@ -186,6 +211,9 @@ describe("销售快捷建档 Server Actions", () => {
     ]);
     for (const action of Object.values(actions)) {
       expect(typeof action).toBe("function");
+      expect(Object.prototype.toString.call(action)).toBe(
+        "[object AsyncFunction]",
+      );
       expect(action.length).toBe(1);
     }
   });

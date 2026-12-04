@@ -55,4 +55,9 @@ describe("个人客户身份匹配", () => {
     );
     expect(lockedQuery.text).toContain("FOR SHARE");
   });
+
+  it("NFKC 扩张后超过姓名上限时返回 null", () => {
+    expect(normalizeIndividualName("ﬃ")).toBe("ffi");
+    expect(normalizeIndividualName("ﬃ".repeat(60))).toBeNull();
+  });
 });

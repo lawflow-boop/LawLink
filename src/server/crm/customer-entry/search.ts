@@ -145,7 +145,6 @@ export type SalesCustomerSearchDeps = {
   auditStrict?: typeof auditStrict;
   now?: () => number;
   rateLimitStore?: SalesCustomerEntryRateLimitStore;
-  normalizeIndividualName?: typeof normalizeIndividualName;
   individualPhoneAliases?: typeof individualPhoneAliases;
 };
 
@@ -322,8 +321,11 @@ function sanitizeIndividualDisplayName(value: string): string {
   if (value.length > INDIVIDUAL_NAME_MAX_LENGTH) {
     return "***";
   }
-  const cleaned = value
-    .normalize("NFKC")
+  const normalized = value.normalize("NFKC");
+  if (normalized.length > INDIVIDUAL_NAME_MAX_LENGTH) {
+    return "***";
+  }
+  const cleaned = normalized
     .replace(/[\p{Cc}\p{Cf}]+/gu, "")
     .replace(/\s+/gu, " ")
     .trim();
@@ -411,15 +413,16 @@ export async function searchSalesIndividualDuplicates(
   if (!parsed.success) {
     throw new ActionError(INDIVIDUAL_DUPLICATE_INPUT_INVALID);
   }
-  enforceIndividualDuplicateRateLimit(session.user.id, deps);
 
   const data = parsed.data;
-  const normalizedName = (
-    deps.normalizeIndividualName ?? normalizeIndividualName
-  )(data.name);
+  const normalizedName = data.name ?? null;
   const phoneAliases = (
     deps.individualPhoneAliases ?? individualPhoneAliases
   )(data.phone);
+  if (!normalizedName && phoneAliases.length === 0) {
+    throw new ActionError(INDIVIDUAL_DUPLICATE_INPUT_INVALID);
+  }
+  enforceIndividualDuplicateRateLimit(session.user.id, deps);
 
   const db =
     deps.db ?? (prisma as unknown as SalesCustomerSearchDatabase);
@@ -496,6 +499,7 @@ export async function searchSalesIndividualDuplicates(
         const match = identityMatcher(row);
         if (!match.matchStrength) continue;
 
+        const normalizedRowName = normalizeIndividualName(row.name);
         const safeDisplayName = sanitizeIndividualDisplayName(row.name);
         const strong = match.matchStrength === "STRONG";
         ranked.push({
@@ -503,9 +507,7 @@ export async function searchSalesIndividualDuplicates(
             id: row.id,
             displayName: match.nameMatch
               ? safeDisplayName
-              : maskIndividualName(
-                  normalizeIndividualName(row.name),
-                ),
+              : maskIndividualName(normalizedRowName),
             matchStrength: strong ? "STRONG" : "WEAK",
             relation: resolveCustomerRelation([row], session.user.id),
           },

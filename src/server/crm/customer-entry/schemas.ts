@@ -6,6 +6,61 @@ export const INDIVIDUAL_DUPLICATE_INPUT_INVALID =
   "请至少填写姓名或有效手机号";
 export const INDIVIDUAL_NAME_MAX_LENGTH = 120;
 export const INDIVIDUAL_PHONE_MAX_LENGTH = 30;
+const INDIVIDUAL_NAME_IGNORABLE_CHARACTERS = [
+  0x00ad,
+  0x061c,
+  0x180e,
+  0x200b,
+  0x200c,
+  0x200d,
+  0x200e,
+  0x200f,
+  0x202a,
+  0x202b,
+  0x202c,
+  0x202d,
+  0x202e,
+  ...Array.from({ length: 16 }, (_, index) => 0x2060 + index),
+  0xfeff,
+]
+  .map((codePoint) => String.fromCodePoint(codePoint))
+  .join("");
+const INDIVIDUAL_NAME_IGNORABLE = new RegExp(
+  `[\\s${INDIVIDUAL_NAME_IGNORABLE_CHARACTERS}]+`,
+  "gu",
+);
+export const INDIVIDUAL_NAME_SQL_IGNORABLE =
+  `[\\s${INDIVIDUAL_NAME_IGNORABLE_CHARACTERS}]+`;
+
+type IndividualNameNormalization = {
+  value: string | null;
+  tooLong: boolean;
+};
+
+function inspectIndividualName(
+  value: string | null | undefined,
+): IndividualNameNormalization {
+  if (typeof value !== "string") {
+    return { value: null, tooLong: false };
+  }
+  if (value.length > INDIVIDUAL_NAME_MAX_LENGTH) {
+    return { value: null, tooLong: true };
+  }
+  const cleaned = value
+    .normalize("NFKC")
+    .replace(INDIVIDUAL_NAME_IGNORABLE, "")
+    .trim();
+  if (cleaned.length > INDIVIDUAL_NAME_MAX_LENGTH) {
+    return { value: null, tooLong: true };
+  }
+  return { value: cleaned || null, tooLong: false };
+}
+
+export function normalizeIndividualName(
+  value: string | null | undefined,
+) {
+  return inspectIndividualName(value).value;
+}
 
 function requiredText(label: string, maxLength: number) {
   return z
@@ -111,20 +166,23 @@ export const salesCustomerSearchSchema = z
   )
   .strict("检索条件包含不支持的字段");
 
-function hasVisibleIndividualName(value: string | undefined) {
-  return Boolean(
-    value && /[^\s\p{Cc}\p{Cf}]/u.test(value),
-  );
-}
-
 export const salesIndividualDuplicateSearchSchema =
   salesCustomerSearchSchema
     .pick({ name: true, phone: true })
     .strict("个人查重条件包含不支持的字段")
-    .superRefine((data, ctx) => {
+    .transform((data, ctx) => {
+      const normalizedName = inspectIndividualName(data.name);
       const normalizedPhone = data.phone
         ? normalizeEnterprisePhone(data.phone)
         : null;
+
+      if (normalizedName.tooLong) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["name"],
+          message: INDIVIDUAL_DUPLICATE_INPUT_INVALID,
+        });
+      }
 
       if (data.phone && !normalizedPhone) {
         ctx.addIssue({
@@ -135,8 +193,9 @@ export const salesIndividualDuplicateSearchSchema =
       }
 
       if (
-        !hasVisibleIndividualName(data.name) &&
-        !normalizedPhone
+        !normalizedName.value &&
+        !normalizedPhone &&
+        !normalizedName.tooLong
       ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -144,6 +203,13 @@ export const salesIndividualDuplicateSearchSchema =
           message: INDIVIDUAL_DUPLICATE_INPUT_INVALID,
         });
       }
+
+      return {
+        ...(normalizedName.value
+          ? { name: normalizedName.value }
+          : {}),
+        ...(data.phone ? { phone: data.phone } : {}),
+      };
     });
 
 export type CustomerEntryLeadInput = z.input<

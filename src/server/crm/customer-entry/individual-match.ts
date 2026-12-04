@@ -1,36 +1,15 @@
 import { Prisma } from "@prisma/client";
 import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
 import {
-  INDIVIDUAL_NAME_MAX_LENGTH,
+  INDIVIDUAL_NAME_SQL_IGNORABLE,
   INDIVIDUAL_PHONE_MAX_LENGTH,
+  normalizeIndividualName,
 } from "@/server/crm/customer-entry/schemas";
 import { openSalesLeadSelect } from "@/server/crm/customer-entry/selectors";
 
+export { normalizeIndividualName };
+
 export const INDIVIDUAL_DUPLICATE_LIMIT = 10;
-const INDIVIDUAL_NAME_IGNORABLE_CHARACTERS = [
-  0x00ad,
-  0x061c,
-  0x180e,
-  0x200b,
-  0x200c,
-  0x200d,
-  0x200e,
-  0x200f,
-  0x202a,
-  0x202b,
-  0x202c,
-  0x202d,
-  0x202e,
-  ...Array.from({ length: 16 }, (_, index) => 0x2060 + index),
-  0xfeff,
-]
-  .map((codePoint) => String.fromCodePoint(codePoint))
-  .join("");
-const INDIVIDUAL_NAME_IGNORABLE = new RegExp(
-  `[\\s${INDIVIDUAL_NAME_IGNORABLE_CHARACTERS}]+`,
-  "gu",
-);
-const INDIVIDUAL_NAME_SQL_IGNORABLE = `[\\s${INDIVIDUAL_NAME_IGNORABLE_CHARACTERS}]+`;
 
 export const individualIdentityClientSelect = {
   id: true,
@@ -46,25 +25,6 @@ export type IndividualIdentityMatch = {
   phoneMatch: boolean;
   matchStrength: "STRONG" | "WEAK" | null;
 };
-
-export function normalizeIndividualName(
-  value: string | null | undefined,
-) {
-  if (
-    typeof value !== "string" ||
-    value.length > INDIVIDUAL_NAME_MAX_LENGTH
-  ) {
-    return null;
-  }
-  const cleaned =
-    value
-      .normalize("NFKC")
-      .replace(INDIVIDUAL_NAME_IGNORABLE, "")
-      .trim();
-  return cleaned && cleaned.length <= INDIVIDUAL_NAME_MAX_LENGTH
-    ? cleaned
-    : null;
-}
 
 export function normalizeIndividualPhone(
   value: string | null | undefined,

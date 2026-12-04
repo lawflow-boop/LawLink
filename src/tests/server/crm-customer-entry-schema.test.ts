@@ -327,6 +327,18 @@ describe("销售快捷建档输入", () => {
     expect(parsedPhone).toEqual({
       phone: "+86 (138) 0000-0000",
     });
+
+    expect(
+      salesIndividualDuplicateSearchSchema.parse({
+        name: "ﬃ",
+      }),
+    ).toEqual({ name: "ffi" });
+    expect(
+      salesIndividualDuplicateSearchSchema.parse({
+        name: "\u200B",
+        phone: "13800000000",
+      }),
+    ).toEqual({ phone: "13800000000" });
   });
 
   it.each([
@@ -352,6 +364,17 @@ describe("销售快捷建档输入", () => {
     {
       label: "不可见姓名",
       input: { name: "\u200B\u2066" },
+    },
+    {
+      label: "NFKC 扩张后超长姓名",
+      input: { name: "ﬃ".repeat(60) },
+    },
+    {
+      label: "NFKC 扩张后超长姓名和有效手机",
+      input: {
+        name: "ﬃ".repeat(60),
+        phone: "13800000000",
+      },
     },
   ])("个人查重 schema 拒绝 $label", ({ input }) => {
     expect(
