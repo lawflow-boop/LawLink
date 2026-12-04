@@ -10,10 +10,14 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ActionError } from "@/lib/action-error";
 
 const mocks = vi.hoisted(() => ({
+  forbidden: vi.fn(),
   requireSession: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  forbidden: mocks.forbidden,
 }));
 
 vi.mock("@/lib/auth/session", () => ({
@@ -28,6 +32,12 @@ vi.mock("@/components/layout/customer-workspace-nav", () => ({
 
 import CrmLayout from "@/app/(app)/crm/layout";
 import SalesCustomerNewPage from "@/app/(app)/crm/customers/new/page";
+
+class ForbiddenSignal extends Error {
+  constructor() {
+    super("FORBIDDEN");
+  }
+}
 
 type TestUser = {
   id: string;
@@ -62,6 +72,9 @@ async function composeCustomerRoute() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.forbidden.mockImplementation(() => {
+    throw new ForbiddenSignal();
+  });
 });
 
 afterEach(cleanup);
@@ -80,6 +93,7 @@ describe("新增客户真实访问权限", () => {
       expect(
         screen.getByRole("heading", { name: "新增客户" }),
       ).toBeVisible();
+      expect(mocks.forbidden).not.toHaveBeenCalled();
     },
   );
 
@@ -102,6 +116,7 @@ describe("新增客户真实访问权限", () => {
     expect(
       screen.getByRole("link", { name: "返回销售机会" }),
     ).toHaveAttribute("href", "/crm/leads");
+    expect(mocks.forbidden).not.toHaveBeenCalled();
   });
 
   it("write-only 自定义角色由页面自身门禁拒绝，不返回可渲染的页面壳", async () => {
@@ -113,8 +128,11 @@ describe("新增客户真实访问权限", () => {
       ],
     });
 
-    await expect(SalesCustomerNewPage()).rejects.toBeInstanceOf(ActionError);
+    await expect(SalesCustomerNewPage()).rejects.toBeInstanceOf(
+      ForbiddenSignal,
+    );
 
+    expect(mocks.forbidden).toHaveBeenCalledTimes(1);
     expect(
       screen.queryByTestId("sales-customer-layout"),
     ).not.toBeInTheDocument();
@@ -129,9 +147,12 @@ describe("新增客户真实访问权限", () => {
       ],
     });
 
-    await expect(composeCustomerRoute()).rejects.toBeInstanceOf(ActionError);
+    await expect(composeCustomerRoute()).rejects.toBeInstanceOf(
+      ForbiddenSignal,
+    );
 
     expect(mocks.requireSession).toHaveBeenCalledTimes(1);
+    expect(mocks.forbidden).toHaveBeenCalledTimes(1);
     expect(
       screen.queryByTestId("customer-workspace-nav"),
     ).not.toBeInTheDocument();
@@ -140,7 +161,7 @@ describe("新增客户真实访问权限", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("read-only 自定义角色无权打开新增客户页面", async () => {
+  it("read-only 自定义角色通过父布局与页面组合时由页面门禁触发 forbidden", async () => {
     setSession({
       id: "sales-read-only",
       role: "CUSTOM",
@@ -149,8 +170,26 @@ describe("新增客户真实访问权限", () => {
       ],
     });
 
-    await expect(SalesCustomerNewPage()).rejects.toBeInstanceOf(ActionError);
+    await expect(composeCustomerRoute()).rejects.toBeInstanceOf(
+      ForbiddenSignal,
+    );
 
+    expect(mocks.requireSession).toHaveBeenCalledTimes(2);
+    expect(mocks.forbidden).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByTestId("sales-customer-layout"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("未登录 redirect 从完整路由原样传播且不进入 forbidden", async () => {
+    const redirectError = new Error(
+      "NEXT_REDIRECT;replace;/login;307;",
+    );
+    mocks.requireSession.mockRejectedValue(redirectError);
+
+    await expect(composeCustomerRoute()).rejects.toBe(redirectError);
+
+    expect(mocks.forbidden).not.toHaveBeenCalled();
     expect(
       screen.queryByTestId("sales-customer-layout"),
     ).not.toBeInTheDocument();
