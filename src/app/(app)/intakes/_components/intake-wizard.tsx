@@ -930,6 +930,7 @@ export function IntakeWizard({
                             onRemove={() => removeParty(idx)}
                             errors={errors as never}
                             logoTone={role === "OPPOSING_PARTY" ? "navy" : "slate"}
+                            identityRequired={false}
                             roleSlot={
                               <Select value={role} onValueChange={(v) => setValue(`parties.${idx}.role`, v as PartyRole, { shouldDirty: true })}>
                                 <SelectTrigger className="h-[22px] w-auto gap-1 rounded-full px-2 text-[10.5px] font-[550]">

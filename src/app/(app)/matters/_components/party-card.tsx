@@ -39,6 +39,8 @@ type Props = {
   badge?: ReactNode;
   defaultExpanded?: boolean;
   logoTone?: "navy" | "teal" | "slate";
+  /** 诉讼对方、第三人和关联方的身份信息允许暂缺，后续补录。 */
+  identityRequired?: boolean;
 };
 
 const LOGO_BG = { navy: "var(--bg-navy)", teal: "var(--teal-deep)", slate: "var(--slate)" } as const;
@@ -56,7 +58,8 @@ export function PartyCard({
   nameSlot,
   badge,
   defaultExpanded,
-  logoTone = "navy"
+  logoTone = "navy",
+  identityRequired = true
 }: Props) {
   const { register, watch, setValue } = useFormContext();
   const p = `${fieldPrefix}.${index}`;
@@ -135,7 +138,12 @@ export function PartyCard({
   }
 
   const nameReg = register(`${p}.name`);
-  const meta = [idValue ? `${isOrg ? "" : `${clientIdTypeLabel[idType]} `}${idValue}` : `${isOrg ? "统一社会信用代码" : "证件号码"} 待补充`, isOrg && legalRep ? `法定代表人 ${legalRep}` : null].filter(Boolean).join(" · ");
+  const meta = [
+    idValue
+      ? `${isOrg ? "" : `${clientIdTypeLabel[idType]} `}${idValue}`
+      : `${isOrg ? "统一社会信用代码" : "证件号码"} ${identityRequired ? "待补充" : "未填写，可后续补录"}`,
+    isOrg && legalRep ? `法定代表人 ${legalRep}` : null
+  ].filter(Boolean).join(" · ");
 
   return (
     <div className={cn("entity-card flex-col !items-stretch", hasErr && "!border-[var(--red-line)]")} style={{ marginBottom: 10 }}>
@@ -238,7 +246,7 @@ export function PartyCard({
             <div className="fitem">
               <label className="flabel">
                 {isOrg ? "统一社会信用代码" : idType === "ID_CARD" ? "身份证号" : "证件号码"}
-                <span className="star">*</span>
+                {identityRequired ? <span className="star">*</span> : null}
               </label>
               {isOrg ? (
                 <input className={cn("finput font-mono", idErr && "!border-[var(--red)]")} placeholder="18 位信用代码" {...register(`${p}.enterpriseSocialCode`)} />
@@ -256,6 +264,8 @@ export function PartyCard({
                 <div className="mt-1 text-[11px] text-[var(--red)]">{idErr.message}</div>
               ) : liveIdError ? (
                 <div className="mt-1 text-[11px] text-[var(--amber)]">{liveIdError}</div>
+              ) : !identityRequired && !idValue ? (
+                <div className="mt-1 text-[11px] text-[var(--t-faint)]">可暂不填写，后续补录</div>
               ) : !isOrg && idType === "ID_CARD" ? (
                 <div className="mt-1 text-[11px] text-[var(--t-faint)]">只能输入数字或 X，共 18 位（{idValue.length}/18）</div>
               ) : null}

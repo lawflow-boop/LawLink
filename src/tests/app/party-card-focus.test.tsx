@@ -10,7 +10,7 @@ vi.mock("@/server/yuandian/enterprise", () => ({
   getEnterpriseDetail: vi.fn(async () => ({ configured: false, info: null })),
 }));
 
-function Harness() {
+function Harness({ identityRequired = true }: { identityRequired?: boolean }) {
   const methods = useForm({
     defaultValues: {
       parties: [
@@ -43,6 +43,7 @@ function Harness() {
         roleSlot={<span>相对方</span>}
         showStanding={false}
         defaultExpanded
+        identityRequired={identityRequired}
       />
     </FormProvider>
   );
@@ -110,6 +111,17 @@ afterEach(() => {
 });
 
 describe("PartyCard 身份证输入", () => {
+  it("诉讼对方身份信息可选时显示后补提示且不标必填", () => {
+    render(<Harness identityRequired={false} />);
+
+    expect(screen.getByText("可暂不填写，后续补录")).toBeVisible();
+    const label = screen.getByText((_, element) =>
+      element?.tagName === "LABEL" &&
+      Boolean(element.textContent?.includes("身份证号")),
+    );
+    expect(label).not.toHaveTextContent("*");
+  });
+
   it("连续输入时保持焦点", () => {
     render(<Harness />);
     const input = screen.getByPlaceholderText("18 位，仅数字或末位 X");

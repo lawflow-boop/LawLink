@@ -62,6 +62,38 @@ describe("intakeCreateSchema", () => {
     expect(result.success).toBe(true);
   });
 
+  it("诉讼对方身份证号可以暂缺，后续补录", () => {
+    const result = intakeCreateSchema.safeParse({
+      ...baseLitigationIntake,
+      ourStanding: "PLAINTIFF",
+      parties: [
+        {
+          ...baseLitigationIntake.parties[0],
+          idNumber: "",
+          standing: "DEFENDANT"
+        }
+      ]
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it("诉讼对方一旦填写身份证号仍需通过格式校验", () => {
+    const result = intakeCreateSchema.safeParse({
+      ...baseLitigationIntake,
+      ourStanding: "PLAINTIFF",
+      parties: [
+        {
+          ...baseLitigationIntake.parties[0],
+          idNumber: "11111111",
+          standing: "DEFENDANT"
+        }
+      ]
+    });
+
+    expect(result.success).toBe(false);
+  });
+
   it("表单内委托方占 parties[0] 时，只要选了我方诉讼地位就不再要求委托方单独填写 standing", () => {
     const result = intakeCreateSchema.safeParse({
       ...baseLitigationIntake,
