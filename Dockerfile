@@ -13,7 +13,7 @@ RUN apk add --no-cache libc6-compat openssl
 COPY package*.json ./
 COPY prisma ./prisma
 RUN npm config set registry "${NPM_REGISTRY}" \
-    && npm config set replace-registry-host always \
+    && npm config set replace-registry-host npmjs \
     && npm ci
 
 FROM ${NODE_IMAGE} AS builder
