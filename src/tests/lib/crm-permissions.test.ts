@@ -99,13 +99,22 @@ describe("CRM 权限", () => {
     expect(MANAGER_AUTHORIZABLE_EXCLUDED_ROLES).toEqual([
       "CUSTOM",
       "CLIENT_ADVISOR",
+      "CASE_CONSULTANT",
     ]);
     expect(supportsManagerAuthorization("CUSTOM")).toBe(false);
     expect(supportsManagerAuthorization("CLIENT_ADVISOR")).toBe(false);
+    expect(supportsManagerAuthorization("CASE_CONSULTANT")).toBe(false);
     expect(supportsManagerAuthorization("LAWYER")).toBe(true);
     expect(
       roleChangeClearsManagerAuthorization(
         "CLIENT_ADVISOR",
+        "LAWYER",
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      roleChangeClearsManagerAuthorization(
+        "CASE_CONSULTANT",
         "LAWYER",
         true,
       ),

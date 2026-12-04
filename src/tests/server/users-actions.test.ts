@@ -66,6 +66,34 @@ beforeEach(() => {
 });
 
 describe("用户岗位与管理授权", () => {
+  it("createUser 接受谈案助理岗位", async () => {
+    db.user.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ active: true, systemRole: "SUPER_ADMIN" });
+    db.user.findFirst.mockResolvedValue(null);
+    const form = new FormData();
+    form.set("name", "新谈案助理");
+    form.set("email", "new-consultant@example.invalid");
+    form.set("password", "test-only-password");
+    form.set("role", "CASE_CONSULTANT");
+    form.set("phone", "");
+    form.set("identityDocumentType", "PASSPORT");
+    form.set("identityDocumentName", "");
+    form.set("identityDocumentNumber", "E87654321");
+
+    await expect(createUser(form)).resolves.toEqual({
+      ok: true,
+      id: targetId,
+    });
+    expect(db.user.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        role: "CASE_CONSULTANT",
+        roleDefinitionId: null,
+      }),
+      select: { id: true },
+    });
+  });
+
   it("createUser 接受客户顾问岗位", async () => {
     db.user.findUnique
       .mockResolvedValueOnce(null)
@@ -309,7 +337,7 @@ describe("用户岗位与管理授权", () => {
     });
   });
 
-  it.each(["CLIENT_ADVISOR", "CUSTOM"] as const)(
+  it.each(["CLIENT_ADVISOR", "CASE_CONSULTANT", "CUSTOM"] as const)(
     "%s 岗位拒绝授予业务管理权",
     async (role) => {
       db.user.findUnique.mockResolvedValue({
@@ -333,7 +361,7 @@ describe("用户岗位与管理授权", () => {
     },
   );
 
-  it.each(["CLIENT_ADVISOR", "CUSTOM"] as const)(
+  it.each(["CLIENT_ADVISOR", "CASE_CONSULTANT", "CUSTOM"] as const)(
     "%s 岗位允许撤销历史遗留业务管理权",
     async (role) => {
       db.user.findUnique.mockResolvedValue({

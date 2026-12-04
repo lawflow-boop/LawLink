@@ -16,7 +16,7 @@ import { storeIdentityDocumentFiles } from "@/server/identity-documents/storage"
 import { adminProfileSchema } from "./profile-schema";
 import { saveBasicProfile } from "./profile-service";
 import { ActionError } from "@/lib/action-error";
-import { roleChangeClearsManagerAuthorization } from "@/lib/roles/catalog";
+import { roleChangeClearsManagerAuthorization, supportsManagerAuthorization } from "@/lib/roles/catalog";
 
 const USER_ROLES = [
   "CUSTOM",
@@ -25,7 +25,8 @@ const USER_ROLES = [
   "LAWYER",
   "ASSISTANT",
   "FINANCE",
-  "CLIENT_ADVISOR"
+  "CLIENT_ADVISOR",
+  "CASE_CONSULTANT"
 ] as const;
 const userRoleSchema = z.enum(USER_ROLES);
 const existingUserRoleSchema = userRoleSchema;
@@ -299,7 +300,7 @@ export async function setUserManagerAuthorized(input: z.infer<typeof userUpdateM
   await approvalTransaction(async db => {
     await assertCurrentAdmin(db, session.user.id);
     const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, managerAuthorized: true } });
-    if (data.managerAuthorized && (current.role === "CLIENT_ADVISOR" || current.role === "CUSTOM")) throw new ActionError("该岗位不支持业务管理权");
+    if (data.managerAuthorized && !supportsManagerAuthorization(current.role)) throw new ActionError("该岗位不支持业务管理权");
     if (current.managerAuthorized !== data.expectedManagerAuthorized) throw new ActionError("业务管理权已变化，请刷新后再修改");
     if (current.managerAuthorized === data.managerAuthorized) return;
     await db.user.update({ where: { id: data.id }, data: { managerAuthorized: data.managerAuthorized } });

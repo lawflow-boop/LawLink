@@ -49,6 +49,7 @@ export type RoleUser = { role: string; rolePermissions?: RoleGrant[]; roleName?:
 export const MANAGER_AUTHORIZABLE_EXCLUDED_ROLES = [
   "CUSTOM",
   "CLIENT_ADVISOR",
+  "CASE_CONSULTANT",
 ] as const;
 export function supportsManagerAuthorization(role: string): boolean {
   return !(MANAGER_AUTHORIZABLE_EXCLUDED_ROLES as readonly string[]).includes(
@@ -81,6 +82,21 @@ export const CLIENT_ADVISOR_ENTERPRISE_GRANTS: RoleGrant[] = [
   { permissionKey: "enterprise.read", scope: "ALL" },
   { permissionKey: "enterprise.sensitive.reveal", scope: "OWN" },
 ];
+/**
+ * 谈案助理使用封闭的固定矩阵：先继承客户顾问全部 CRM 与企业权限，
+ * 再仅增加收案工作区所需的最小读取、登记和材料维护范围。
+ * 不包含案件办理、材料下载、财务写入、归档、报表或审批权限。
+ */
+export const CASE_CONSULTANT_GRANTS: RoleGrant[] = [
+  ...CLIENT_ADVISOR_GRANTS,
+  ...CLIENT_ADVISOR_ENTERPRISE_GRANTS,
+  { permissionKey: "clients.read", scope: "OWN" },
+  { permissionKey: "matters.read", scope: "OWN" },
+  { permissionKey: "intakes.create", scope: "OWN" },
+  { permissionKey: "documents.read", scope: "OWN" },
+  { permissionKey: "documents.write", scope: "OWN" },
+  { permissionKey: "finance.read", scope: "OWN" },
+];
 export const PRINCIPAL_ENTERPRISE_GRANTS: RoleGrant[] = [
   { permissionKey: "enterprise.read", scope: "ALL" },
   { permissionKey: "enterprise.write", scope: "ALL" },
@@ -95,6 +111,7 @@ export const BUILTIN_ROLES = [
   { id: "ASSISTANT", name: "律师助理", description: "参与案件及已有团队查看授权；审批另按事项授权。" },
   { id: "FINANCE", name: "财务", description: "全所财务，含实收到账确认；案件正文及材料仍按个人经办关系授权。" },
   { id: "CLIENT_ADVISOR", name: "客户顾问", description: "维护本人销售机会、通话与跟进，不可访问案件、材料、财务及审批。" },
+  { id: "CASE_CONSULTANT", name: "谈案助理", description: "继承客户顾问 CRM 与企业权限，可维护本人收案及收案材料；不可访问正式案件、所内财务及审批。" },
   { id: ADMINISTRATIVE_ROLE_ID, name: "行政", description: "公告、律所公共资料、快递及外部联系人维护；审批另按事项授权。" },
 ] as const;
 export type BuiltinRolePresentation = { id: string; name: string; description: string; version: number };
@@ -119,7 +136,7 @@ export const MANAGER_GRANTS: RoleGrant[] = [
   { permissionKey: "crm.analytics", scope: "ALL" }
 ];
 export function crmGrantsForRole(role: string): RoleGrant[] {
-  if (role === "CLIENT_ADVISOR") return CLIENT_ADVISOR_GRANTS;
+  if (role === "CLIENT_ADVISOR" || role === "CASE_CONSULTANT") return CLIENT_ADVISOR_GRANTS;
   if (role === "PRINCIPAL_LAWYER") return PRINCIPAL_CRM_GRANTS;
   return [];
 }
@@ -165,7 +182,7 @@ export function enterpriseScopeFor(
       (grant) => grant.permissionKey === key,
     )?.scope;
   }
-  if (user.role === "CLIENT_ADVISOR") {
+  if (user.role === "CLIENT_ADVISOR" || user.role === "CASE_CONSULTANT") {
     return CLIENT_ADVISOR_ENTERPRISE_GRANTS.find(
       (grant) => grant.permissionKey === key,
     )?.scope;
@@ -181,14 +198,19 @@ export function enterpriseScopeFor(
  */
 export function hasCustomPermission(user: RoleUser, key: PermissionKey): boolean {
   if (user.role === "CLIENT_ADVISOR") return false;
+  if (user.role === "CASE_CONSULTANT") return Boolean(caseConsultantScopeFor(key));
   return user.role !== "CUSTOM" || Boolean(scopeFor(user, key));
 }
 export function customOrLegacy(user: RoleUser, key: PermissionKey, legacy: boolean): boolean {
   if (user.role === "CLIENT_ADVISOR") return false;
+  if (user.role === "CASE_CONSULTANT") return Boolean(caseConsultantScopeFor(key));
   return user.role === "CUSTOM" ? Boolean(scopeFor(user, key)) : legacy;
 }
+export function caseConsultantScopeFor(key: PermissionKey): RoleScope | undefined {
+  return CASE_CONSULTANT_GRANTS.find((grant) => grant.permissionKey === key)?.scope;
+}
 export function roleDisplayName(user: RoleUser): string {
-  return user.roleName || (user.role === "CUSTOM" ? "自定义角色" : user.role === "CLIENT_ADVISOR" ? "客户顾问" : BUILTIN_ROLES.find(r => r.id === user.role)?.name || "未知角色");
+  return user.roleName || (user.role === "CUSTOM" ? "自定义角色" : BUILTIN_ROLES.find(r => r.id === user.role)?.name || "未知角色");
 }
 /**
  * M-2b（2026-09-20 C 批）：独立执业组合模板——可审阅、由管理员显式授予。
@@ -228,6 +250,9 @@ function mergeGrantsByPermissionKey(...groups: RoleGrant[][]): RoleGrant[] {
 
 /** 复制提供明确列出的普通业务权限，不复制任何隐式系统管理权。 */
 export function copyBuiltinGrants(role: string): RoleGrant[] {
+  if (role === "CASE_CONSULTANT") {
+    return CASE_CONSULTANT_GRANTS.map((grant) => ({ ...grant }));
+  }
   if (role === "CLIENT_ADVISOR") {
     return mergeGrantsByPermissionKey(
       CLIENT_ADVISOR_GRANTS,
