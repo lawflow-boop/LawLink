@@ -21,22 +21,24 @@ describe("CRM forbidden 路由边界", () => {
     expect(crmForbidden.startsWith(`${crmSegment}${path.sep}`)).toBe(true);
   });
 
-  it("父级 boundary 与 CRM 深层 fallback 除诊断标记外使用同一 403 UI", () => {
+  it("route-group boundary 使用泛化文案且不提供销售机会循环入口", () => {
     const appHtml = renderToStaticMarkup(createElement(AppForbidden));
-    const crmHtml = renderToStaticMarkup(createElement(CrmForbidden));
 
     expect(appHtml).toContain('data-forbidden-boundary="route-group"');
+    expect(appHtml).toContain("403 · 无权访问此页面");
+    expect(appHtml).toContain('href="/"');
+    expect(appHtml).not.toContain("/crm/leads");
+    expect(appHtml).not.toContain("返回销售机会");
+    expect(appHtml).not.toContain("客户资料");
+  });
+
+  it("CRM segment fallback 保留客户经营文案和销售机会入口", () => {
+    const crmHtml = renderToStaticMarkup(createElement(CrmForbidden));
+
     expect(crmHtml).toContain('data-forbidden-boundary="crm-segment"');
-    expect(
-      appHtml.replace(
-        ' data-forbidden-boundary="route-group"',
-        "",
-      ),
-    ).toBe(
-      crmHtml.replace(
-        ' data-forbidden-boundary="crm-segment"',
-        "",
-      ),
-    );
+    expect(crmHtml).toContain("403 · 无权访问客户经营");
+    expect(crmHtml).toContain('href="/crm/leads"');
+    expect(crmHtml).toContain("返回销售机会");
+    expect(crmHtml).toContain('href="/"');
   });
 });

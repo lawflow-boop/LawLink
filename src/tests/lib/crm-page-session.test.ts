@@ -11,6 +11,8 @@ vi.mock("next/navigation", () => ({
   forbidden: mocks.forbidden,
 }));
 
+vi.mock("server-only", () => ({}));
+
 vi.mock("@/lib/auth/session", () => ({
   requireSession: mocks.requireSession,
 }));

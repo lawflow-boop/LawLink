@@ -7,6 +7,8 @@ export default function CrmAccessDenied({
 }: {
   boundary: "route-group" | "crm-segment";
 }) {
+  const routeGroupBoundary = boundary === "route-group";
+
   return (
     <section
       aria-labelledby="crm-access-denied-title"
@@ -28,25 +30,35 @@ export default function CrmAccessDenied({
               id="crm-access-denied-title"
               className="mt-1 text-[20px] font-semibold tracking-[-0.02em] text-[var(--t-primary)]"
             >
-              403 · 无权访问客户经营
+              {routeGroupBoundary
+                ? "403 · 无权访问此页面"
+                : "403 · 无权访问客户经营"}
             </h1>
             <p className="mt-3 text-[13px] leading-6 text-[var(--t-secondary)]">
-              当前岗位没有访问此客户经营页面所需的查看与维护权限。如需使用，请联系管理员调整岗位权限。
+              {routeGroupBoundary
+                ? "当前岗位无权访问此页面。请返回工作台，或联系管理员调整岗位权限。"
+                : "当前岗位没有访问此客户经营页面所需的查看与维护权限。如需使用，请联系管理员调整岗位权限。"}
             </p>
           </div>
         </div>
 
         <div className="mt-6 flex flex-wrap gap-3">
-          <Button asChild variant="outline" className="min-h-11">
-            <Link href="/crm/leads">返回销售机会</Link>
-          </Button>
+          {routeGroupBoundary ? null : (
+            <Button asChild variant="outline" className="min-h-11">
+              <Link href="/crm/leads">返回销售机会</Link>
+            </Button>
+          )}
           <Button asChild variant="ghost" className="min-h-11">
-            <Link href="/">返回首页</Link>
+            <Link href="/">
+              {routeGroupBoundary ? "返回工作台" : "返回首页"}
+            </Link>
           </Button>
-          <span className="flex min-h-11 items-center gap-1.5 text-[12px] text-[var(--t-muted)]">
-            <Target className="h-4 w-4" aria-hidden="true" />
-            无权访问时不会返回客户资料
-          </span>
+          {routeGroupBoundary ? null : (
+            <span className="flex min-h-11 items-center gap-1.5 text-[12px] text-[var(--t-muted)]">
+              <Target className="h-4 w-4" aria-hidden="true" />
+              无权访问时不会返回客户资料
+            </span>
+          )}
         </div>
       </div>
     </section>
