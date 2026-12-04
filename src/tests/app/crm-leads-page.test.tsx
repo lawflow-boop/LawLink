@@ -48,4 +48,65 @@ describe("CRM 销售机会页面", () => {
     expect(screen.getByText("共 0 个销售机会")).toBeVisible();
     expect(screen.getByText("没有符合条件的销售机会")).toBeVisible();
   });
+
+  it("CLIENT_ADVISOR 有 crm.write 时显示新增客户入口", async () => {
+    mocks.requireCrmSession.mockResolvedValue({
+      session: {
+        user: {
+          id: "advisor-1",
+          role: "CLIENT_ADVISOR",
+          rolePermissions: [],
+          managerAuthorized: false,
+        },
+      },
+    });
+    mocks.listSalesLeads.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 100,
+    });
+
+    const page = await CrmLeadsPage({
+      searchParams: Promise.resolve({}),
+    });
+    render(page);
+
+    const link = screen.getByRole("link", { name: "新增客户" });
+    expect(link).toBeVisible();
+    expect(link).toHaveAttribute("href", "/crm/customers/new");
+  });
+
+  it("没有 crm.write 时不显示新增客户入口", async () => {
+    mocks.requireCrmSession.mockResolvedValue({
+      session: {
+        user: {
+          id: "custom-reader-1",
+          role: "CUSTOM",
+          rolePermissions: [
+            { permissionKey: "crm.read", scope: "ALL" },
+          ],
+          managerAuthorized: false,
+        },
+      },
+    });
+    mocks.listSalesLeads.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 100,
+    });
+
+    const page = await CrmLeadsPage({
+      searchParams: Promise.resolve({}),
+    });
+    render(page);
+
+    expect(
+      screen.getByRole("heading", { name: "销售机会" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: "新增客户" }),
+    ).not.toBeInTheDocument();
+  });
 });

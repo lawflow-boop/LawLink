@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Search, SlidersHorizontal } from "lucide-react";
+import { Search, SlidersHorizontal, UserPlus } from "lucide-react";
 import { canWriteSalesLead } from "@/lib/crm/access";
 import {
   SALES_LEAD_STAGE_LABELS,
@@ -43,12 +43,23 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
-      <header>
-        <p className="text-xs font-medium text-[var(--teal)]">客户经营</p>
-        <h1 className="mt-1 text-2xl font-semibold text-foreground">销售机会</h1>
-        <p className="mt-1 text-sm text-[var(--t-muted)]">
-          共 {overdueOnly ? items.length : data.total} 个销售机会
-        </p>
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-[var(--teal)]">客户经营</p>
+          <h1 className="mt-1 text-2xl font-semibold text-foreground">销售机会</h1>
+          <p className="mt-1 text-sm text-[var(--t-muted)]">
+            共 {overdueOnly ? items.length : data.total} 个销售机会
+          </p>
+        </div>
+        {writeScope ? (
+          <Link
+            href="/crm/customers/new"
+            className="flex min-h-11 w-full shrink-0 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--navy)] px-4 text-sm font-medium text-white no-underline sm:w-auto"
+          >
+            <UserPlus aria-hidden="true" size={16} />
+            新增客户
+          </Link>
+        ) : null}
       </header>
 
       <form className="space-y-3 rounded-[14px] border border-[var(--bd-default)] bg-card p-3">
