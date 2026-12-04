@@ -1597,41 +1597,85 @@ git commit -m "test: verify sales customer create concurrency"
 ```powershell
 $workspace = (Resolve-Path -LiteralPath '.').Path
 $devDir = Join-Path $workspace '.next-dev'
-$devDir = [IO.Path]::GetFullPath($devDir)
-if (
-  [IO.Path]::GetDirectoryName($devDir) -ne $workspace -or
-  [IO.Path]::GetFileName($devDir) -ne '.next-dev'
-) {
-  throw "Unsafe dev directory: $devDir"
+$buildDir = Join-Path $workspace '.next-build'
+
+function Assert-WorkspaceGeneratedDir {
+  param([string]$Path, [string]$ExpectedLeaf)
+  $fullPath = [IO.Path]::GetFullPath($Path)
+  if (
+    [IO.Path]::GetDirectoryName($fullPath) -ne $workspace -or
+    [IO.Path]::GetFileName($fullPath) -ne $ExpectedLeaf
+  ) {
+    throw "Unsafe generated directory: $fullPath"
+  }
+  return $fullPath
 }
+
+$devDir = Assert-WorkspaceGeneratedDir $devDir '.next-dev'
+$buildDir = Assert-WorkspaceGeneratedDir $buildDir '.next-build'
+
+$tracked = git ls-files -- .next-dev .next-build
+if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+if ($tracked) { throw "Refusing to use tracked build paths: $tracked" }
 
 $distDirWasSet = Test-Path Env:NEXT_DIST_DIR
 $distDirOriginal = if ($distDirWasSet) { $env:NEXT_DIST_DIR } else { $null }
+$primaryError = $null
+$cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
 try {
   $env:NEXT_DIST_DIR = '.next-dev'
   npx.cmd next dev
 }
+catch {
+  $primaryError = $_
+}
 finally {
-  if ($distDirWasSet) {
-    $env:NEXT_DIST_DIR = $distDirOriginal
-  } else {
-    Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
+  try {
+    if ($distDirWasSet) {
+      $env:NEXT_DIST_DIR = $distDirOriginal
+    } else {
+      Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
+    }
   }
-  Remove-Item -LiteralPath $devDir -Recurse -Force -ErrorAction SilentlyContinue
+  catch {
+    $cleanupErrors.Add("NEXT_DIST_DIR restore failed: $($_.Exception.Message)")
+  }
+  try {
+    if (Test-Path -LiteralPath $devDir) {
+      Remove-Item -LiteralPath $devDir -Recurse -Force -ErrorAction Stop
+    }
+  }
+  catch {
+    $cleanupErrors.Add("$devDir removal failed: $($_.Exception.Message)")
+  }
 }
 
-$trackedBuildPaths = git ls-files -- .next-dev .next-build
-if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
-if ($trackedBuildPaths) { throw "Tracked build paths found: $trackedBuildPaths" }
+try {
+  if (Test-Path -LiteralPath $devDir) { throw "$devDir remains after cleanup" }
+  if (Test-Path -LiteralPath $buildDir) { throw "$buildDir remains after cleanup" }
+  $residual = git status --short --ignored -- .next-dev .next-build
+  if ($LASTEXITCODE -ne 0) { throw 'git status --ignored failed' }
+  if ($residual) { throw "Generated build paths remain:`n$residual" }
+}
+catch {
+  $cleanupErrors.Add($_.Exception.Message)
+}
 
-$dirtyBuildPaths = git status --short -- .next-dev .next-build
-if ($LASTEXITCODE -ne 0) { throw 'git status failed' }
-if ($dirtyBuildPaths) { throw "Generated build paths remain: $dirtyBuildPaths" }
+if ($cleanupErrors.Count -gt 0) {
+  $message = "Cleanup verification failed:`n$($cleanupErrors -join "`n")"
+  if ($primaryError) {
+    $message += "`nPrimary error: $($primaryError.Exception.Message)"
+  }
+  throw $message
+}
+if ($primaryError) { throw $primaryError }
 ```
 
 The dev command restores the prior `NEXT_DIST_DIR` value in `finally` and
-removes only the asserted workspace-local `.next-dev` directory.
+removes only the asserted workspace-local `.next-dev` directory. Because both
+generated directories are gitignored, the final residual check must use
+`git status --short --ignored`.
 
 Task 17's production build uses a one-off random `STORAGE_ENCRYPTION_KEY` only
 for the build process. It must not be logged, persisted, or reused for runtime
@@ -1752,16 +1796,31 @@ npx vitest run `
 ```powershell
 $workspace = (Resolve-Path -LiteralPath '.').Path
 $devDir = Join-Path $workspace '.next-dev'
-$devDir = [IO.Path]::GetFullPath($devDir)
-if (
-  [IO.Path]::GetDirectoryName($devDir) -ne $workspace -or
-  [IO.Path]::GetFileName($devDir) -ne '.next-dev'
-) {
-  throw "Unsafe dev directory: $devDir"
+$buildDir = Join-Path $workspace '.next-build'
+
+function Assert-WorkspaceGeneratedDir {
+  param([string]$Path, [string]$ExpectedLeaf)
+  $fullPath = [IO.Path]::GetFullPath($Path)
+  if (
+    [IO.Path]::GetDirectoryName($fullPath) -ne $workspace -or
+    [IO.Path]::GetFileName($fullPath) -ne $ExpectedLeaf
+  ) {
+    throw "Unsafe generated directory: $fullPath"
+  }
+  return $fullPath
 }
+
+$devDir = Assert-WorkspaceGeneratedDir $devDir '.next-dev'
+$buildDir = Assert-WorkspaceGeneratedDir $buildDir '.next-build'
+
+$tracked = git ls-files -- .next-dev .next-build
+if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+if ($tracked) { throw "Refusing to use tracked build paths: $tracked" }
 
 $distDirWasSet = Test-Path Env:NEXT_DIST_DIR
 $distDirOriginal = if ($distDirWasSet) { $env:NEXT_DIST_DIR } else { $null }
+$primaryError = $null
+$cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
 try {
   $env:NEXT_DIST_DIR = '.next-dev'
@@ -1772,23 +1831,54 @@ try {
   npm run lint
   if ($LASTEXITCODE -ne 0) { throw "lint failed with exit code $LASTEXITCODE" }
 }
+catch {
+  $primaryError = $_
+}
 finally {
-  if ($distDirWasSet) {
-    $env:NEXT_DIST_DIR = $distDirOriginal
-  } else {
-    Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
+  try {
+    if ($distDirWasSet) {
+      $env:NEXT_DIST_DIR = $distDirOriginal
+    } else {
+      Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
+    }
   }
-  Remove-Item -LiteralPath $devDir -Recurse -Force -ErrorAction SilentlyContinue
+  catch {
+    $cleanupErrors.Add("NEXT_DIST_DIR restore failed: $($_.Exception.Message)")
+  }
+  try {
+    if (Test-Path -LiteralPath $devDir) {
+      Remove-Item -LiteralPath $devDir -Recurse -Force -ErrorAction Stop
+    }
+  }
+  catch {
+    $cleanupErrors.Add("$devDir removal failed: $($_.Exception.Message)")
+  }
 }
 
-$trackedBuildPaths = git ls-files -- .next-dev .next-build
-if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
-if ($trackedBuildPaths) { throw "Tracked build paths found: $trackedBuildPaths" }
+try {
+  if (Test-Path -LiteralPath $devDir) { throw "$devDir remains after cleanup" }
+  if (Test-Path -LiteralPath $buildDir) { throw "$buildDir remains after cleanup" }
+  $residual = git status --short --ignored -- .next-dev .next-build
+  if ($LASTEXITCODE -ne 0) { throw 'git status --ignored failed' }
+  if ($residual) { throw "Generated build paths remain:`n$residual" }
+}
+catch {
+  $cleanupErrors.Add($_.Exception.Message)
+}
 
-$dirtyBuildPaths = git status --short -- .next-dev .next-build
-if ($LASTEXITCODE -ne 0) { throw 'git status failed' }
-if ($dirtyBuildPaths) { throw "Generated build paths remain: $dirtyBuildPaths" }
+if ($cleanupErrors.Count -gt 0) {
+  $message = "Cleanup verification failed:`n$($cleanupErrors -join "`n")"
+  if ($primaryError) {
+    $message += "`nPrimary error: $($primaryError.Exception.Message)"
+  }
+  throw $message
+}
+if ($primaryError) { throw $primaryError }
 ```
+
+Static checks restore `NEXT_DIST_DIR`, force-remove only the asserted
+`.next-dev` directory, and use `git status --short --ignored` because generated
+Next directories are gitignored.
 
 **Step 4: Verify the Task 9–Task 10 release gate**
 
@@ -1828,14 +1918,27 @@ if ($dirtyBuildPaths) { throw "Generated build paths remain: $dirtyBuildPaths" }
 
 ```powershell
 $workspace = (Resolve-Path -LiteralPath '.').Path
+$devDir = Join-Path $workspace '.next-dev'
 $buildDir = Join-Path $workspace '.next-build'
-$buildDir = [IO.Path]::GetFullPath($buildDir)
-if (
-  [IO.Path]::GetDirectoryName($buildDir) -ne $workspace -or
-  [IO.Path]::GetFileName($buildDir) -ne '.next-build'
-) {
-  throw "Unsafe build directory: $buildDir"
+
+function Assert-WorkspaceGeneratedDir {
+  param([string]$Path, [string]$ExpectedLeaf)
+  $fullPath = [IO.Path]::GetFullPath($Path)
+  if (
+    [IO.Path]::GetDirectoryName($fullPath) -ne $workspace -or
+    [IO.Path]::GetFileName($fullPath) -ne $ExpectedLeaf
+  ) {
+    throw "Unsafe generated directory: $fullPath"
+  }
+  return $fullPath
 }
+
+$devDir = Assert-WorkspaceGeneratedDir $devDir '.next-dev'
+$buildDir = Assert-WorkspaceGeneratedDir $buildDir '.next-build'
+
+$tracked = git ls-files -- .next-dev .next-build
+if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+if ($tracked) { throw "Refusing to use tracked build paths: $tracked" }
 
 $storageKeyWasSet = Test-Path Env:STORAGE_ENCRYPTION_KEY
 $storageKeyOriginal = if ($storageKeyWasSet) { $env:STORAGE_ENCRYPTION_KEY } else { $null }
@@ -1843,6 +1946,8 @@ $telemetryWasSet = Test-Path Env:NEXT_TELEMETRY_DISABLED
 $telemetryOriginal = if ($telemetryWasSet) { $env:NEXT_TELEMETRY_DISABLED } else { $null }
 $distDirWasSet = Test-Path Env:NEXT_DIST_DIR
 $distDirOriginal = if ($distDirWasSet) { $env:NEXT_DIST_DIR } else { $null }
+$primaryError = $null
+$cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
 try {
   $env:STORAGE_ENCRYPTION_KEY = [Convert]::ToBase64String(
@@ -1856,38 +1961,77 @@ try {
     throw "next build failed with exit code $LASTEXITCODE"
   }
 }
+catch {
+  $primaryError = $_
+}
 finally {
-  if ($storageKeyWasSet) {
-    $env:STORAGE_ENCRYPTION_KEY = $storageKeyOriginal
-  } else {
-    Remove-Item Env:STORAGE_ENCRYPTION_KEY -ErrorAction SilentlyContinue
+  try {
+    if ($storageKeyWasSet) {
+      $env:STORAGE_ENCRYPTION_KEY = $storageKeyOriginal
+    } else {
+      Remove-Item Env:STORAGE_ENCRYPTION_KEY -ErrorAction SilentlyContinue
+    }
   }
-  if ($telemetryWasSet) {
-    $env:NEXT_TELEMETRY_DISABLED = $telemetryOriginal
-  } else {
-    Remove-Item Env:NEXT_TELEMETRY_DISABLED -ErrorAction SilentlyContinue
+  catch {
+    $cleanupErrors.Add("STORAGE_ENCRYPTION_KEY restore failed: $($_.Exception.Message)")
   }
-  if ($distDirWasSet) {
-    $env:NEXT_DIST_DIR = $distDirOriginal
-  } else {
-    Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
+  try {
+    if ($telemetryWasSet) {
+      $env:NEXT_TELEMETRY_DISABLED = $telemetryOriginal
+    } else {
+      Remove-Item Env:NEXT_TELEMETRY_DISABLED -ErrorAction SilentlyContinue
+    }
   }
-  Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
+  catch {
+    $cleanupErrors.Add("NEXT_TELEMETRY_DISABLED restore failed: $($_.Exception.Message)")
+  }
+  try {
+    if ($distDirWasSet) {
+      $env:NEXT_DIST_DIR = $distDirOriginal
+    } else {
+      Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
+    }
+  }
+  catch {
+    $cleanupErrors.Add("NEXT_DIST_DIR restore failed: $($_.Exception.Message)")
+  }
+  try {
+    if (Test-Path -LiteralPath $buildDir) {
+      Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction Stop
+    }
+  }
+  catch {
+    $cleanupErrors.Add("$buildDir removal failed: $($_.Exception.Message)")
+  }
 }
 
-$trackedBuildPaths = git ls-files -- .next-dev .next-build
-if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
-if ($trackedBuildPaths) { throw "Tracked build paths found: $trackedBuildPaths" }
+try {
+  if (Test-Path -LiteralPath $devDir) { throw "$devDir remains after cleanup" }
+  if (Test-Path -LiteralPath $buildDir) { throw "$buildDir remains after cleanup" }
+  $residual = git status --short --ignored -- .next-dev .next-build
+  if ($LASTEXITCODE -ne 0) { throw 'git status --ignored failed' }
+  if ($residual) { throw "Generated build paths remain:`n$residual" }
+}
+catch {
+  $cleanupErrors.Add($_.Exception.Message)
+}
 
-$dirtyBuildPaths = git status --short -- .next-dev .next-build
-if ($LASTEXITCODE -ne 0) { throw 'git status failed' }
-if ($dirtyBuildPaths) { throw "Generated build paths remain: $dirtyBuildPaths" }
+if ($cleanupErrors.Count -gt 0) {
+  $message = "Cleanup verification failed:`n$($cleanupErrors -join "`n")"
+  if ($primaryError) {
+    $message += "`nPrimary error: $($primaryError.Exception.Message)"
+  }
+  throw $message
+}
+if ($primaryError) { throw $primaryError }
 ```
 
 The random build key exists only in the build process. It must never be printed,
 persisted to a file, reused for runtime data encryption, or treated as a
 deployment secret. The `finally` block restores all three environment variables
-and removes only the asserted workspace-local `.next-build` directory.
+and removes only the asserted workspace-local `.next-build` directory. Both
+generated directories are gitignored, so the residual assertion uses
+`git status --short --ignored`.
 
 **Step 6: Report**
 
