@@ -1131,23 +1131,23 @@ function StageBar({
             {` · 材料 ${docCount} 份`}
           </div>
         </div>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGuideOpen((v) => !v)} aria-expanded={guideOpen}>
-          {guideOpen ? "收起说明" : "环节说明"}
-        </button>
-      </div>
-      {guideOpen ? <StageGuideBody guide={guide} /> : <p className="dos-stage-summary">{guide.summary}</p>}
-      {canManage && (onOpenProgress || onRemoveStage) ? (
-        <div className="dos-stage-acts">
-          {onOpenProgress ? (
+        <div className="flex items-center gap-1">
+          {canManage && onOpenProgress ? (
             <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenProgress}>
               环节设置
             </button>
           ) : null}
-          {onRemoveStage ? (
-            <button type="button" className="btn btn-ghost btn-sm text-[var(--t-muted)]" onClick={onRemoveStage}>
-              移除环节
-            </button>
-          ) : null}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGuideOpen((v) => !v)} aria-expanded={guideOpen}>
+            {guideOpen ? "收起说明" : "环节说明"}
+          </button>
+        </div>
+      </div>
+      {guideOpen ? <StageGuideBody guide={guide} /> : <p className="dos-stage-summary">{guide.summary}</p>}
+      {canManage && onRemoveStage ? (
+        <div className="dos-stage-acts">
+          <button type="button" className="btn btn-ghost btn-sm text-[var(--t-muted)]" onClick={onRemoveStage}>
+            移除环节
+          </button>
         </div>
       ) : null}
     </section>
