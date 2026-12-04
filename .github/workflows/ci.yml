@@ -13,7 +13,7 @@ jobs:
   verify:
     name: Verify
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     services:
       postgres:
@@ -143,8 +143,11 @@ jobs:
           })().catch((e) => { console.error(e.message); process.exit(1); });
           "
 
-      - name: Test
-        run: npm run test:run
+      - name: Test (excluding dedicated CRM PostgreSQL runner)
+        run: npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts
+
+      - name: Test CRM PostgreSQL transaction concurrency
+        run: npm run test:crm-customer-entry-postgres
 
       - name: Build
         run: npm run build

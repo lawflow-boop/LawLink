@@ -1600,6 +1600,7 @@ additional file, add that exact path to both the Files list above and this
 - Create: `scripts/test-crm-counter-postgres.mjs`
 - Create runner support:
   `scripts/support/counter-test-runner.mjs`,
+  `scripts/support/process-tree-runner.mjs`,
   `scripts/support/redact-database-output.mjs`
 - Export transaction cores without changing the public authorization path:
   `src/server/crm/customer-entry/create.ts`
@@ -1660,7 +1661,11 @@ stdout/stderr use pipes rather than inherited stdio, and PostgreSQL URLs,
 passwords and the temporary encryption key are redacted before forwarding.
 Cleanup asserts the schema count is zero, every public table's row count and
 `xmin` fingerprint is unchanged, the temporary migration directory is gone,
-and the protected parent environment is restored.
+and the protected parent environment is restored. Migration and Vitest share a
+hard 10-minute total deadline. Timeouts and terminal signals terminate the
+complete child process tree (`taskkill /T /F` on Windows, process group SIGKILL
+on POSIX), wait a bounded five seconds for exit, and then continue through the
+same `finally` schema/public/env cleanup path.
 
 The remaining full CRM integration matrix must verify:
 
@@ -1717,7 +1722,7 @@ as a pass.
 
 ```powershell
 $env:DATABASE_URL = '<existing PostgreSQL admin connection URL>'
-npm.cmd run test:crm-counter-postgres
+npm.cmd run test:crm-customer-entry-postgres
 ```
 
 Expected: the runner prints the generated schema, Vitest passes all four counter
@@ -1731,12 +1736,12 @@ JSONB counter and caller-owned transaction behavior.
 **Step 4: Run green test**
 
 ```powershell
-npm.cmd run test:crm-counter-postgres
+npm.cmd run test:crm-customer-entry-postgres
 ```
 
 Actual full-chain verification evidence on 2026-12-05:
 
-- Runner generated `crm_counter_test_ccae00709ff08ea3`, applied all 11
+- Runner generated `crm_counter_test_3a50aedf7d8a7d1f`, applied all 11
   migrations, executed Vitest, and removed it.
 - Result: `1 passed` file and `20 passed` integration tests, including the
   original four counter tests and the complete matrix.
@@ -1745,11 +1750,22 @@ Actual full-chain verification evidence on 2026-12-05:
   count/`xmin` fingerprint; runner output also reported
   `CRM_PUBLIC_BUSINESS_TABLES_UNCHANGED=true`.
 - Post-run checks: temporary migration directories `0`;
-  `CRM_COUNTER_SCHEMA_REMOVED`, `CRM_TEST_ENV_RESTORED` printed; no child
-  service process remained.
-- Full regression: `216 passed | 10 skipped` files and
-  `2284 passed | 87 skipped` tests with `--maxWorkers=4`; lint and typecheck
-  passed.
+  `CRM_COUNTER_SCHEMA_REMOVED`,
+  `CRM_COUNTER_SCHEMA_PATTERN_REMAINING=0`,
+  `CRM_TEST_ENV_RESTORED` printed; no child service process remained.
+- A controlled `CRM_COUNTER_CHILD_TIMEOUT_MS=1000` smoke run terminated the
+  migration process tree, removed its schema, retained the public fingerprint
+  and restored the environment as intended.
+- Generic CI-equivalent regression excluding this dedicated file:
+  `216 passed | 9 skipped` files and `2288 passed | 67 skipped` tests with
+  `--maxWorkers=4`; lint and typecheck passed.
+- The first full migration attempt failed with PostgreSQL `42704` because the
+  database-global `pg_trgm` extension lives in `public` while the temporary
+  schema-only `search_path` could not see `gin_trgm_ops`. The final runner copies
+  migrations to a temporary project and prepends
+  `SET search_path = "<temporary schema>", public`, allowing reads of that
+  extension while all unqualified object creation remains in the temporary
+  schema. The failed attempt still removed its schema and kept public unchanged.
 
 **Step 5: Commit**
 
@@ -1759,6 +1775,7 @@ git add `
   package.json `
   scripts/test-crm-counter-postgres.mjs `
   scripts/support/counter-test-runner.mjs `
+  scripts/support/process-tree-runner.mjs `
   scripts/support/redact-database-output.mjs `
   src/lib/system-counter.ts `
   src/tests/integration/counter-schema-postgres-config.ts `
@@ -2030,21 +2047,23 @@ git commit -m "docs: verify sales customer quick create"
 
 **Files:**
 
-- Update only verification documentation if commands reveal issues.
+- Update: `.github/workflows/ci.yml`,
+  `src/tests/lib/enterprise-ci-workflow.test.ts`,
+  `src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts`, and
+  verification documentation when the CI gate or release evidence changes.
 
 **Step 1: Run all related suites**
 
-Run these 25 files in one Vitest invocation with its default file
-parallelism. The counter/code-generator files are authoritative unit coverage;
-the PostgreSQL integration file is guarded and may explicitly skip only on a
-local machine without an isolated database. CI must set
-`CRM_COUNTER_TEST_DATABASE_URL` or use the dedicated runner, and the integration
-file must not skip in CI. The URL must contain a schema matching
-`^crm_counter_test_[a-z0-9_]+$`; missing or invalid CI configuration fails the
-counter guard test.
+Run the generic related suite with its default file parallelism, excluding only
+the dedicated full-CRM PostgreSQL file. The counter/code-generator files remain
+authoritative unit coverage. The dedicated file is then executed by its runner
+against a random migrated schema; it may skip only on a local machine without
+an isolated database and must never skip in CI. The URL must contain a schema
+matching `^crm_counter_test_[a-z0-9_]+$`; missing or invalid CI configuration
+fails the counter guard test.
 
 ```powershell
-npx.cmd vitest run `
+npx.cmd vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts `
   src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts `
   src/tests/lib/sales-customer-task10-env-restore.test.ts `
   src/tests/lib/sales-customer-task10-generated-dir-guard.test.ts `
@@ -2058,7 +2077,6 @@ npx.cmd vitest run `
   src/tests/server/crm-customer-entry-actions.test.ts `
   src/tests/server/crm-customer-entry-search.test.ts `
   src/tests/server/crm-customer-entry-create.test.ts `
-  src/tests/integration/crm-customer-entry.postgres.test.ts `
   src/tests/server/crm-customer-entry-individual-match.test.ts `
   src/tests/app/crm-customer-create-page.test.tsx `
   src/tests/lib/crm-page-session.test.ts `
@@ -2072,18 +2090,28 @@ npx.cmd vitest run `
   src/tests/server/enterprise-actions.test.ts
 ```
 
-The dedicated runner is the release evidence for the counter PostgreSQL slice:
+The dedicated runner is the release evidence for the full 20-test CRM
+transaction/concurrency matrix:
 
 ```powershell
 $env:DATABASE_URL = '<existing PostgreSQL admin connection URL>'
-npm.cmd run test:crm-counter-postgres
+npm.cmd run test:crm-customer-entry-postgres
 ```
 
-It must report `4 passed`, remove the exact generated schema, and leave zero
-`crm_counter_test_%` schemas before Task17 can be considered complete. The runner
-contract test also verifies that the child's `DATABASE_URL` and
-`CRM_COUNTER_TEST_DATABASE_URL` both equal the generated test URL and that
-captured credentials are replaced before output is forwarded.
+It must report `20 passed`, remove the generated schema even on timeout/failure,
+and leave zero `crm_counter_test_%` schemas before Task17 can be considered
+complete. The runner has one hard 10-minute total budget shared by migration and
+Vitest, and terminates the complete process tree on Windows and POSIX. The
+runner contract test verifies that the child's `DATABASE_URL` and
+`CRM_COUNTER_TEST_DATABASE_URL` both equal the generated test URL, credentials
+are redacted, and timeout/kill plans are safe.
+
+GitHub Actions must use the same two-step gate after typecheck and before build:
+run the exact generic command above, then
+`npm run test:crm-customer-entry-postgres`. The CI job timeout must be 30
+minutes so the generic suite plus the isolated full-CRM PostgreSQL runner both
+complete. The generic step must not use `CRM_COUNTER_TEST_DATABASE_URL`; the
+runner creates and owns the random schema.
 
 **Step 2: Complete the Windows PowerShell cleanup gate**
 

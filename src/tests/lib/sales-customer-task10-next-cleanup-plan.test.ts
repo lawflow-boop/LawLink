@@ -30,7 +30,7 @@ function blockContaining(fragment: string) {
 }
 
 describe("Task10 Next 生成目录清理计划", () => {
-  it("Task17 默认并行套件恰好包含 25 个现有相关测试", () => {
+  it("Task17 通用套件只排除专用 CRM 文件并列出其余 24 个测试", () => {
     const task17Start = plan.indexOf("## Task 17:");
     const task17 = plan.slice(task17Start);
     const task17Step1 = task17.slice(
@@ -41,12 +41,23 @@ describe("Task10 Next 生成目录清理计划", () => {
       task17Step1.match(/src\/tests\/[^\s`]+/g)?.map((item) => item.trim()) ??
       [];
 
-    expect(task17Step1).toContain("npx.cmd vitest run");
+    const dedicatedIntegration =
+      "src/tests/integration/crm-customer-entry.postgres.test.ts";
+    expect(task17Step1).toContain(
+      `npx.cmd vitest run --exclude ${dedicatedIntegration}`,
+    );
     expect(testPaths).toHaveLength(25);
     expect(new Set(testPaths).size).toBe(25);
+    expect(testPaths.filter((item) => item !== dedicatedIntegration)).toHaveLength(
+      24,
+    );
     for (const testPath of testPaths) {
       expect(existsSync(path.join(process.cwd(), testPath)), testPath).toBe(true);
     }
+    expect(task17Step1).toContain(
+      "npm.cmd run test:crm-customer-entry-postgres",
+    );
+    expect(task17Step1).toContain("20 passed");
     expect(task17Step1).not.toMatch(
       /crm-customer-create-accessibility|crm-customer-enterprise-picker|crm-customer-individual-form|crm-customer-create-submit/,
     );

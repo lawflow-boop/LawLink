@@ -19,6 +19,7 @@ import { nextSystemCounterWithClient } from "@/lib/system-counter";
 import {
   createEnterpriseInTransaction,
   createIndividualInTransaction,
+  createSalesCustomerWithLead,
 } from "@/server/crm/customer-entry/create";
 import {
   INDIVIDUAL_DUPLICATE_STATEMENT_TIMEOUT_MS,
@@ -35,6 +36,23 @@ import { resolveCounterPostgresConfig } from "@/tests/integration/counter-schema
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({
   revalidatePath: vi.fn(),
+}));
+const authContext = vi.hoisted(() => ({
+  userId: "",
+}));
+vi.mock("@/lib/crm/session", () => ({
+  requireCrmSession: vi.fn(async () => ({
+    session: {
+      user: {
+        id: authContext.userId,
+        role: "CLIENT_ADVISOR",
+      },
+    },
+    scope: "OWN",
+  })),
+}));
+vi.mock("@/server/enterprise/access", () => ({
+  requireEnterpriseSession: vi.fn(async () => ({})),
 }));
 
 const postgresConfig = resolveCounterPostgresConfig(process.env);
@@ -112,6 +130,66 @@ function syntheticPhone() {
 
 function syntheticSuffix() {
   return randomUUID().replace(/-/g, "").slice(0, 12);
+}
+
+function connectionLimitedDatabaseUrl(connectionLimit: number) {
+  const url = new URL(testDatabaseUrl!);
+  url.searchParams.set("connection_limit", String(connectionLimit));
+  url.searchParams.set("pool_timeout", "30");
+  return url.toString();
+}
+
+function createBarrier(participants: number, timeoutMs = 15_000) {
+  let arrivals = 0;
+  let resolveRelease!: () => void;
+  let rejectRelease!: (error: Error) => void;
+  const released = new Promise<void>((resolve, reject) => {
+    resolveRelease = resolve;
+    rejectRelease = reject;
+  });
+  const timeout = setTimeout(() => {
+    rejectRelease(
+      new Error(
+        `事务并发栅栏超时：仅 ${arrivals}/${participants} 个事务到达`,
+      ),
+    );
+  }, timeoutMs);
+  return {
+    get arrivals() {
+      return arrivals;
+    },
+    async arriveAndWait() {
+      arrivals += 1;
+      if (arrivals > participants) {
+        throw new Error("事务并发栅栏到达数超过参与者数");
+      }
+      if (arrivals === participants) {
+        clearTimeout(timeout);
+        resolveRelease();
+      }
+      await released;
+      return arrivals;
+    },
+    dispose() {
+      clearTimeout(timeout);
+    },
+  };
+}
+
+async function pauseTransactionAtBarrier(
+  tx: Prisma.TransactionClient,
+  barrier: ReturnType<typeof createBarrier>,
+  backendPids: number[],
+) {
+  const rows = await tx.$queryRaw<Array<{ pid: number }>>(
+    Prisma.sql`SELECT pg_backend_pid()::integer AS "pid"`,
+  );
+  const pid = rows[0]?.pid;
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    throw new Error("无法读取测试事务 backend PID");
+  }
+  backendPids.push(pid);
+  await barrier.arriveAndWait();
 }
 
 async function createUser(
@@ -225,6 +303,7 @@ function enterpriseInput(
     contactName?: string;
     contactPhone?: string;
     title?: string;
+    sourceName?: string;
   } = {},
 ): EnterpriseCreateData {
   return salesCustomerCreateSchema.parse({
@@ -238,6 +317,9 @@ function enterpriseInput(
       title:
         options.title ?? `合成企业咨询${syntheticSuffix()}`,
       intentLevel: "A",
+      ...(options.sourceName
+        ? { sourceName: options.sourceName }
+        : {}),
     },
   });
 }
@@ -272,9 +354,13 @@ async function runEnterpriseCreate(
   data: EnterpriseCreateData,
   userId = actor.id,
   db: PrismaClient = prisma,
+  beforeCore?: (tx: Prisma.TransactionClient) => Promise<void>,
 ) {
   return db.$transaction(
-    (tx) => createEnterpriseInTransaction(tx, data, userId),
+    async (tx) => {
+      await beforeCore?.(tx);
+      return createEnterpriseInTransaction(tx, data, userId);
+    },
     { timeout: 30_000, maxWait: 30_000 },
   );
 }
@@ -283,6 +369,7 @@ async function runIndividualCreate(
   data: IndividualCreateData,
   userId = actor.id,
   db: PrismaClient = prisma,
+  beforeCore?: (tx: Prisma.TransactionClient) => Promise<void>,
 ) {
   const normalizedName = normalizeIndividualName(data.name);
   const normalizedPhone = normalizeIndividualInputPhone(data.phone);
@@ -290,14 +377,16 @@ async function runIndividualCreate(
     throw new Error("测试个人客户规范化失败");
   }
   return db.$transaction(
-    (tx) =>
-      createIndividualInTransaction(
+    async (tx) => {
+      await beforeCore?.(tx);
+      return createIndividualInTransaction(
         tx,
         data,
         userId,
         normalizedName,
         normalizedPhone,
-      ),
+      );
+    },
     { timeout: 30_000, maxWait: 30_000 },
   );
 }
@@ -324,6 +413,7 @@ async function expectSafeActionError(
 
 async function installFailingInsertTrigger(
   table: "SalesLead" | "AuditLog",
+  options: { auditTargetType?: string } = {},
 ) {
   const suffix = randomBytes(8).toString("hex");
   const marker = `CRM_TEST_${table.toUpperCase()}_INSERT_FAILURE_${suffix}`;
@@ -341,10 +431,15 @@ async function installFailingInsertTrigger(
     $crm_test$
   `);
   try {
+    const triggerCondition =
+      table === "AuditLog" && options.auditTargetType
+        ? `WHEN (NEW."targetType" = '${options.auditTargetType}')`
+        : "";
     await prisma.$executeRawUnsafe(`
       CREATE TRIGGER "${triggerName}"
       BEFORE INSERT ON "${table}"
       FOR EACH ROW
+      ${triggerCondition}
       EXECUTE FUNCTION "${functionName}"()
     `);
   } catch (error) {
@@ -365,6 +460,64 @@ async function installFailingInsertTrigger(
       );
     },
   };
+}
+
+async function countAuditLogsForEnterprise(enterpriseId: string) {
+  const rows = await prisma.$queryRaw<Array<{ count: number }>>(
+    Prisma.sql`
+      SELECT count(*)::integer AS "count"
+      FROM "AuditLog"
+      WHERE "detail"->>'enterpriseArchiveId' = ${enterpriseId}
+    `,
+  );
+  return rows[0]?.count ?? -1;
+}
+
+async function expectEnterpriseWritesRolledBack(input: {
+  enterpriseId: string;
+  sourceName: string;
+  leadTitle: string;
+  operationId: string;
+  expectedCounter: number;
+}) {
+  expect(
+    await prisma.client.count({
+      where: { enterpriseArchiveId: input.enterpriseId },
+    }),
+  ).toBe(0);
+  expect(
+    await prisma.clientSource.count({
+      where: { name: input.sourceName },
+    }),
+  ).toBe(0);
+  expect(
+    await prisma.salesLead.count({
+      where: {
+        title: input.leadTitle,
+        createdById: actor.id,
+      },
+    }),
+  ).toBe(0);
+  expect(
+    await prisma.salesLeadOwnershipEvent.count({
+      where: {
+        salesLead: {
+          title: input.leadTitle,
+          createdById: actor.id,
+        },
+      },
+    }),
+  ).toBe(0);
+  expect(await countAuditLogsForEnterprise(input.enterpriseId)).toBe(0);
+  expect(
+    await prisma.crmOperationReceipt.count({
+      where: {
+        actorId: actor.id,
+        operationId: input.operationId,
+      },
+    }),
+  ).toBe(0);
+  expect(await readCustomerCounter()).toBe(input.expectedCounter);
 }
 
 function parseTimeoutMilliseconds(value: string) {
@@ -453,6 +606,7 @@ beforeAll(async () => {
   });
   actor = await createUser("CLIENT_ADVISOR", "主顾问");
   otherActor = await createUser("CLIENT_ADVISOR", "其他顾问");
+  authContext.userId = actor.id;
 }, 120_000);
 
 afterAll(async () => {
@@ -557,15 +711,40 @@ describe.skipIf(postgresConfig.mode !== "run")(
     it("并发生成无重复且最终值等于成功事务数", async () => {
       const key = newCounterKey();
       const transactionCount = 12;
-      const values = await Promise.all(
-        Array.from({ length: transactionCount }, () =>
-          prisma.$transaction(
-            (tx) => nextSystemCounterWithClient(tx, key),
-            { timeout: 15_000 },
-          ),
-        ),
-      );
+      const concurrentPrisma = new PrismaClient({
+        datasources: {
+          db: {
+            url: connectionLimitedDatabaseUrl(transactionCount),
+          },
+        },
+      });
+      const barrier = createBarrier(transactionCount);
+      const backendPids: number[] = [];
+      let values: number[] = [];
 
+      try {
+        values = await Promise.all(
+          Array.from({ length: transactionCount }, () =>
+            concurrentPrisma.$transaction(
+              async (tx) => {
+                await pauseTransactionAtBarrier(
+                  tx,
+                  barrier,
+                  backendPids,
+                );
+                return nextSystemCounterWithClient(tx, key);
+              },
+              { timeout: 20_000, maxWait: 30_000 },
+            ),
+          ),
+        );
+      } finally {
+        barrier.dispose();
+        await concurrentPrisma.$disconnect();
+      }
+
+      expect(barrier.arrivals).toBe(transactionCount);
+      expect(new Set(backendPids).size).toBe(transactionCount);
       expect([...values].sort((left, right) => left - right)).toEqual(
         Array.from(
           { length: transactionCount },
@@ -619,13 +798,39 @@ describe.skipIf(postgresConfig.mode !== "run")(
       const second = enterpriseInput(fixture.enterprise.id, {
         contactName: "合成联系人乙",
       });
+      const concurrentPrisma = new PrismaClient({
+        datasources: {
+          db: { url: connectionLimitedDatabaseUrl(2) },
+        },
+      });
+      const barrier = createBarrier(2);
+      const backendPids: number[] = [];
+      let results: Awaited<ReturnType<typeof runEnterpriseCreate>>[] = [];
 
-      const results = await Promise.all([
-        runEnterpriseCreate(first),
-        runEnterpriseCreate(second),
-      ]);
+      try {
+        results = await Promise.all(
+          [first, second].map((data) =>
+            runEnterpriseCreate(
+              data,
+              actor.id,
+              concurrentPrisma,
+              (tx) =>
+                pauseTransactionAtBarrier(
+                  tx,
+                  barrier,
+                  backendPids,
+                ),
+            ),
+          ),
+        );
+      } finally {
+        barrier.dispose();
+        await concurrentPrisma.$disconnect();
+      }
 
       expect(results).toHaveLength(2);
+      expect(barrier.arrivals).toBe(2);
+      expect(new Set(backendPids).size).toBe(2);
       expect(new Set(results.map((result) => result.clientId)).size).toBe(1);
       expect(new Set(results.map((result) => result.leadId)).size).toBe(1);
       const clients = await prisma.client.findMany({
@@ -730,10 +935,13 @@ describe.skipIf(postgresConfig.mode !== "run")(
       ).toBe(1);
     });
 
-    it("4. SalesLead 插入失败时 Client 与来源写入整体回滚", async () => {
+    it("4. SalesLead 插入失败时 Client、来源、审计、锁事件与 receipt 整体回滚", async () => {
       const fixture = await createEnterpriseFixture();
       await setCustomerCounter(20);
-      const data = enterpriseInput(fixture.enterprise.id);
+      const sourceName = `合成来源${syntheticSuffix()}`;
+      const data = enterpriseInput(fixture.enterprise.id, {
+        sourceName,
+      });
       const failure = await installFailingInsertTrigger("SalesLead");
 
       try {
@@ -744,27 +952,25 @@ describe.skipIf(postgresConfig.mode !== "run")(
         await failure.cleanup();
       }
 
-      expect(
-        await prisma.client.count({
-          where: { enterpriseArchiveId: fixture.enterprise.id },
-        }),
-      ).toBe(0);
-      expect(
-        await prisma.crmOperationReceipt.count({
-          where: {
-            actorId: actor.id,
-            operationId: data.operationId,
-          },
-        }),
-      ).toBe(0);
-      expect(await readCustomerCounter()).toBe(20);
+      await expectEnterpriseWritesRolledBack({
+        enterpriseId: fixture.enterprise.id,
+        sourceName,
+        leadTitle: data.lead.title,
+        operationId: data.operationId,
+        expectedCounter: 20,
+      });
     });
 
-    it("5. AuditLog 插入失败时 Client、Lead、审计与 receipt 全部回滚", async () => {
+    it("5. Lead 审计失败时 Client、来源、Lead、锁事件与 receipt 全部回滚", async () => {
       const fixture = await createEnterpriseFixture();
       await setCustomerCounter(30);
-      const data = enterpriseInput(fixture.enterprise.id);
-      const failure = await installFailingInsertTrigger("AuditLog");
+      const sourceName = `合成来源${syntheticSuffix()}`;
+      const data = enterpriseInput(fixture.enterprise.id, {
+        sourceName,
+      });
+      const failure = await installFailingInsertTrigger("AuditLog", {
+        auditTargetType: "SalesLead",
+      });
 
       try {
         await expect(runEnterpriseCreate(data)).rejects.toThrow(
@@ -774,25 +980,13 @@ describe.skipIf(postgresConfig.mode !== "run")(
         await failure.cleanup();
       }
 
-      expect(
-        await prisma.client.count({
-          where: { enterpriseArchiveId: fixture.enterprise.id },
-        }),
-      ).toBe(0);
-      expect(
-        await prisma.salesLead.count({
-          where: { createdById: actor.id, title: data.lead.title },
-        }),
-      ).toBe(0);
-      expect(
-        await prisma.crmOperationReceipt.count({
-          where: {
-            actorId: actor.id,
-            operationId: data.operationId,
-          },
-        }),
-      ).toBe(0);
-      expect(await readCustomerCounter()).toBe(30);
+      await expectEnterpriseWritesRolledBack({
+        enterpriseId: fixture.enterprise.id,
+        sourceName,
+        leadTitle: data.lead.title,
+        operationId: data.operationId,
+        expectedCounter: 30,
+      });
     });
 
     it("6. 相同 operationId 重放返回相同 ID 且不重复写入", async () => {
@@ -1229,10 +1423,37 @@ describe.skipIf(postgresConfig.mode !== "run")(
           phone: syntheticPhone(),
         }),
       );
+      const concurrentPrisma = new PrismaClient({
+        datasources: {
+          db: { url: connectionLimitedDatabaseUrl(8) },
+        },
+      });
+      const barrier = createBarrier(8);
+      const backendPids: number[] = [];
+      let results: Awaited<ReturnType<typeof runIndividualCreate>>[] = [];
 
-      const results = await Promise.all(
-        inputs.map((input) => runIndividualCreate(input)),
-      );
+      try {
+        results = await Promise.all(
+          inputs.map((input) =>
+            runIndividualCreate(
+              input,
+              actor.id,
+              concurrentPrisma,
+              (tx) =>
+                pauseTransactionAtBarrier(
+                  tx,
+                  barrier,
+                  backendPids,
+                ),
+            ),
+          ),
+        );
+      } finally {
+        barrier.dispose();
+        await concurrentPrisma.$disconnect();
+      }
+      expect(barrier.arrivals).toBe(8);
+      expect(new Set(backendPids).size).toBe(8);
       expect(new Set(results.map((item) => item.clientId)).size).toBe(8);
       expect(new Set(results.map((item) => item.leadId)).size).toBe(8);
       expect(await readCustomerCounter()).toBe(408);
@@ -1364,13 +1585,119 @@ describe.skipIf(postgresConfig.mode !== "run")(
         [otherActor.id, otherActor.name, otherActor.email],
       );
 
-      const rejected = salesCustomerCreateSchema.safeParse({
-        kind: "ENTERPRISE",
-        enterpriseArchiveId: "not-a-cuid",
-        operationId: "not-a-uuid",
-        lead: { title: "" },
+      const existingName = `合成已有个人${syntheticSuffix()}`;
+      const existingPhone = syntheticPhone();
+      const existingClient = await prisma.client.create({
+        data: {
+          name: existingName,
+          type: "INDIVIDUAL",
+          phone: existingPhone,
+        },
+        select: { id: true },
       });
-      expect(rejected.success).toBe(false);
+      const individualReuse = await runIndividualCreate(
+        individualInput({
+          existingClientId: existingClient.id,
+          name: existingName,
+          phone: existingPhone,
+        }),
+      );
+      expect(individualReuse).toMatchObject({
+        createdClient: false,
+        createdLead: true,
+        clientId: existingClient.id,
+      });
+      const individualOwn = await runIndividualCreate(
+        individualInput({
+          existingClientId: existingClient.id,
+          name: existingName,
+          phone: existingPhone,
+        }),
+      );
+      expect(individualOwn).toMatchObject({
+        createdClient: false,
+        createdLead: false,
+        clientId: existingClient.id,
+        leadId: individualReuse.leadId,
+      });
+
+      const individualOtherName = `合成他人个人${syntheticSuffix()}`;
+      const individualOtherPhone = syntheticPhone();
+      const individualOtherClient = await prisma.client.create({
+        data: {
+          name: individualOtherName,
+          type: "INDIVIDUAL",
+          phone: individualOtherPhone,
+        },
+        select: { id: true },
+      });
+      await createLead({
+        clientId: individualOtherClient.id,
+        ownerId: otherActor.id,
+      });
+      await expectSafeActionError(
+        runIndividualCreate(
+          individualInput({
+            existingClientId: individualOtherClient.id,
+            name: individualOtherName,
+            phone: individualOtherPhone,
+          }),
+        ),
+        "该客户已有其他销售正在跟进，请刷新后重试",
+        [otherActor.id, otherActor.name, otherActor.email],
+      );
+      await expectSafeActionError(
+        runIndividualCreate(
+          individualInput({
+            existingClientId: individualOtherClient.id,
+            name: `合成不匹配${syntheticSuffix()}`,
+            phone: individualOtherPhone,
+          }),
+        ),
+        "所选客户不可用，请重新选择",
+      );
+
+      const invalidOperationId = randomUUID();
+      const writesBeforeInvalid = await Promise.all([
+        prisma.client.count(),
+        prisma.clientSource.count(),
+        prisma.salesLead.count(),
+        prisma.salesLeadOwnershipEvent.count(),
+        prisma.auditLog.count(),
+      ]);
+      const receiptCountBefore = await prisma.crmOperationReceipt.count({
+        where: {
+          actorId: actor.id,
+          operationId: invalidOperationId,
+        },
+      });
+      await expect(
+        createSalesCustomerWithLead({
+          kind: "ENTERPRISE",
+          enterpriseArchiveId: "not-a-cuid",
+          operationId: invalidOperationId,
+          lead: {
+            title: `合成无效输入${syntheticSuffix()}`,
+          },
+        }),
+      ).rejects.toThrow("企业档案标识格式不正确");
+      expect(
+        await prisma.crmOperationReceipt.count({
+          where: {
+            actorId: actor.id,
+            operationId: invalidOperationId,
+          },
+        }),
+      ).toBe(receiptCountBefore);
+      expect(
+        await Promise.all([
+          prisma.client.count(),
+          prisma.clientSource.count(),
+          prisma.salesLead.count(),
+          prisma.salesLeadOwnershipEvent.count(),
+          prisma.auditLog.count(),
+        ]),
+      ).toEqual(writesBeforeInvalid);
       expect(await readCustomerCounter()).toBe(500);
     }, 45_000);
   },

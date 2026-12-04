@@ -19,6 +19,10 @@ import {
   buildCounterChildEnv,
   databaseUrlSecrets,
 } from "./support/counter-test-runner.mjs";
+import {
+  resolveChildTimeoutMs,
+  terminateProcessTree,
+} from "./support/process-tree-runner.mjs";
 import { redactDatabaseOutput } from "./support/redact-database-output.mjs";
 
 const { PrismaClient } = prismaPackage;
@@ -51,6 +55,9 @@ const protectedParentEnvKeys = Object.freeze([
   "PGPASSWORD",
   "PGPASSFILE",
 ]);
+const childHardTimeoutMs = resolveChildTimeoutMs(
+  process.env.CRM_COUNTER_CHILD_TIMEOUT_MS,
+);
 
 let activeChild = null;
 let interruptedSignal = null;
@@ -61,8 +68,12 @@ function registerSignalHandlers() {
   for (const signal of ["SIGINT", "SIGTERM"]) {
     const handler = () => {
       interruptedSignal = signal;
-      if (activeChild && !activeChild.killed) {
-        activeChild.kill(signal);
+      if (activeChild) {
+        void terminateProcessTree(activeChild).catch((error) => {
+          console.error(
+            `终止 ${signal} 集成子进程树失败：${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
       }
     };
     signalHandlers.set(signal, handler);
@@ -127,6 +138,15 @@ async function schemaCount(prisma, schemaName) {
   const rows = await prisma.$queryRawUnsafe(
     'SELECT count(*)::int AS "count" FROM pg_namespace WHERE nspname = $1',
     schemaName,
+  );
+  return Number(rows[0]?.count ?? -1);
+}
+
+async function counterSchemaPatternCount(prisma) {
+  const rows = await prisma.$queryRawUnsafe(
+    `SELECT count(*)::int AS "count"
+     FROM pg_namespace
+     WHERE nspname LIKE 'crm_counter_test_%'`,
   );
   return Number(rows[0]?.count ?? -1);
 }
@@ -209,41 +229,112 @@ function pipeRedactedLines(input, destination, secrets) {
   });
 }
 
-async function runPipedChild(label, args, childEnv, secrets) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, {
-      cwd: repoRoot,
-      env: childEnv,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    activeChild = child;
-    const outputComplete = Promise.all([
-      pipeRedactedLines(child.stdout, process.stdout, secrets),
-      pipeRedactedLines(child.stderr, process.stderr, secrets),
+async function waitForChildOutput(outputComplete, label) {
+  let timeout;
+  try {
+    await Promise.race([
+      outputComplete,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          reject(
+            new Error(
+              `${label} 退出后输出流未在 5000ms 内关闭`,
+            ),
+          );
+        }, 5_000);
+      }),
     ]);
-    let spawnError = null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
-    child.once("error", (error) => {
-      spawnError = error;
-    });
-    child.once("close", async (code, signal) => {
-      activeChild = null;
-      try {
-        await outputComplete;
-        if (spawnError) {
-          reject(spawnError);
-          return;
-        }
-        if (signal) {
-          reject(new Error(`${label} 因信号 ${signal} 退出`));
-          return;
-        }
-        resolve(code ?? 1);
-      } catch (error) {
-        reject(error);
-      }
-    });
+async function runPipedChild(
+  label,
+  args,
+  childEnv,
+  secrets,
+  timeoutMs = childHardTimeoutMs,
+) {
+  const child = spawn(process.execPath, args, {
+    cwd: repoRoot,
+    env: childEnv,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+    windowsHide: true,
   });
+  activeChild = child;
+  const outputComplete = Promise.all([
+    pipeRedactedLines(child.stdout, process.stdout, secrets),
+    pipeRedactedLines(child.stderr, process.stderr, secrets),
+  ]);
+  let timedOut = false;
+  let killWaitTimer;
+  let hardTimeoutTimer;
+
+  try {
+    let result;
+    let exitError = null;
+    try {
+      result = await new Promise((resolve, reject) => {
+        let settled = false;
+        const settle = (callback, value) => {
+          if (settled) return;
+          settled = true;
+          callback(value);
+        };
+
+        child.once("error", (error) => settle(reject, error));
+        child.once("close", (code, signal) =>
+          settle(resolve, { code, signal }),
+        );
+        hardTimeoutTimer = setTimeout(() => {
+          timedOut = true;
+          void terminateProcessTree(child).catch((error) => {
+            settle(
+              reject,
+              error instanceof Error
+                ? error
+                : new Error(String(error)),
+            );
+          });
+          killWaitTimer = setTimeout(() => {
+            settle(
+              reject,
+              new Error(
+                `${label} 超过 ${timeoutMs}ms，终止进程树后仍未退出`,
+              ),
+            );
+          }, 5_000);
+      }, timeoutMs);
+      });
+    } catch (error) {
+      exitError = error;
+    }
+
+    clearTimeout(killWaitTimer);
+    let outputError = null;
+    try {
+      await waitForChildOutput(outputComplete, label);
+    } catch (error) {
+      outputError = error;
+    }
+    if (exitError) throw exitError;
+    if (timedOut) {
+      throw new Error(
+        `${label} 超过 ${timeoutMs}ms，已终止进程树`,
+      );
+    }
+    if (outputError) throw outputError;
+    if (result.signal) {
+      throw new Error(`${label} 因信号 ${result.signal} 退出`);
+    }
+    return result.code ?? 1;
+  } finally {
+    clearTimeout(hardTimeoutTimer);
+    clearTimeout(killWaitTimer);
+    if (activeChild === child) activeChild = null;
+  }
 }
 
 async function createTemporaryMigrationProject(schemaName) {
@@ -298,6 +389,7 @@ async function runFullMigrations(
   childEnv,
   secrets,
   migrationSchemaPath,
+  timeoutMs,
 ) {
   const exitCode = await runPipedChild(
     "Prisma migrate deploy",
@@ -309,18 +401,20 @@ async function runFullMigrations(
     ],
     childEnv,
     secrets,
+    timeoutMs,
   );
   if (exitCode !== 0) {
     throw new Error(`Prisma migrate deploy 退出码 ${exitCode}`);
   }
 }
 
-async function runVitest(childEnv, secrets) {
+async function runVitest(childEnv, secrets, timeoutMs) {
   const exitCode = await runPipedChild(
     "Vitest",
     [vitestEntry, "run", testFile],
     childEnv,
     secrets,
+    timeoutMs,
   );
   if (exitCode !== 0) {
     throw new Error(`Vitest 退出码 ${exitCode}`);
@@ -329,6 +423,7 @@ async function runVitest(childEnv, secrets) {
 
 async function main() {
   registerSignalHandlers();
+  const runDeadline = Date.now() + childHardTimeoutMs;
   const parentEnvironment = captureParentEnvironment();
   const configuredBaseUrl = process.env.DATABASE_URL?.trim();
   if (!configuredBaseUrl) {
@@ -391,13 +486,18 @@ async function main() {
       childEnv,
       secrets,
       migrationProject.schemaPath,
+      Math.max(1, runDeadline - Date.now()),
     );
     await migrationProject.cleanup();
     migrationProject = null;
     if (interruptedSignal) {
       throw new Error(`收到 ${interruptedSignal}，取消集成测试`);
     }
-    await runVitest(childEnv, secrets);
+    await runVitest(
+      childEnv,
+      secrets,
+      Math.max(1, runDeadline - Date.now()),
+    );
   } catch (error) {
     errors.push(error);
   } finally {
@@ -417,7 +517,14 @@ async function main() {
         if (remaining !== 0) {
           throw new Error(`schema 清理后仍存在 ${remaining} 个`);
         }
+        const remainingPattern = await counterSchemaPatternCount(prisma);
+        if (remainingPattern !== 0) {
+          throw new Error(
+            `crm_counter_test_% 清理后仍存在 ${remainingPattern} 个`,
+          );
+        }
         console.log(`CRM_COUNTER_SCHEMA_REMOVED=${schemaName}`);
+        console.log("CRM_COUNTER_SCHEMA_PATTERN_REMAINING=0");
       } catch (error) {
         errors.push(error);
       }

@@ -15,6 +15,7 @@ interface WorkflowStep {
 
 interface WorkflowJob {
   env?: Record<string, string>;
+  "timeout-minutes"?: number;
   services?: {
     postgres?: {
       image?: string;
@@ -108,19 +109,40 @@ describe("CI 企业档案 PostgreSQL 接线", () => {
     const create = stepIndex(workflow, "CREATE DATABASE lawlink_ci");
     const migrate = stepIndex(workflow, "prisma migrate deploy");
     const typecheck = stepIndex(workflow, "npm run typecheck");
-    const test = stepIndex(workflow, "npm run test:run");
+    const genericTest = stepIndex(
+      workflow,
+      "npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts",
+    );
+    const dedicatedTest = stepIndex(
+      workflow,
+      "npm run test:crm-customer-entry-postgres",
+    );
+    const build = stepIndex(workflow, "npm run build");
 
     expect(create).toBeGreaterThanOrEqual(0);
     expect(migrate).toBeGreaterThan(create);
     expect(typecheck).toBeGreaterThan(migrate);
-    expect(test).toBeGreaterThan(typecheck);
+    expect(genericTest).toBeGreaterThan(typecheck);
+    expect(dedicatedTest).toBeGreaterThan(genericTest);
+    expect(build).toBeGreaterThan(dedicatedTest);
     expect(findStep(workflow, "CREATE DATABASE lawlink_shadow")).toBeDefined();
-    expect(findStep(workflow, "npm run test:run")?.run?.trim()).toBe(
-      "npm run test:run",
+    expect(
+      findStep(
+        workflow,
+        "npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts",
+      )?.run?.trim(),
+    ).toBe(
+      "npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts",
+    );
+    expect(
+      findStep(workflow, "npm run test:crm-customer-entry-postgres")
+        ?.run?.trim(),
+    ).toBe(
+      "npm run test:crm-customer-entry-postgres",
     );
   });
 
-  it("只创建和迁移一次，且迁移/测试不可失败后继续", async () => {
+  it("CI 总超时 30 分钟，只创建和迁移一次，测试不可失败后继续", async () => {
     const workflow = parseWorkflow(await readWorkflow());
     const steps = workflow.jobs?.verify?.steps ?? [];
     const createSteps = steps.filter((step) =>
@@ -129,12 +151,22 @@ describe("CI 企业档案 PostgreSQL 接线", () => {
     const migrateSteps = steps.filter((step) =>
       step.run?.includes("prisma migrate deploy"),
     );
-    const testStep = findStep(workflow, "npm run test:run");
+    const genericTestStep = findStep(
+      workflow,
+      "npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts",
+    );
+    const dedicatedTestStep = findStep(
+      workflow,
+      "npm run test:crm-customer-entry-postgres",
+    );
 
+    expect(workflow.jobs?.verify?.["timeout-minutes"]).toBe(30);
     expect(createSteps).toHaveLength(1);
     expect(migrateSteps).toHaveLength(1);
     expect(migrateSteps[0]?.["continue-on-error"]).not.toBe(true);
-    expect(testStep?.["continue-on-error"]).not.toBe(true);
-    expect(testStep?.if).toBeUndefined();
+    expect(genericTestStep?.["continue-on-error"]).not.toBe(true);
+    expect(dedicatedTestStep?.["continue-on-error"]).not.toBe(true);
+    expect(genericTestStep?.if).toBeUndefined();
+    expect(dedicatedTestStep?.if).toBeUndefined();
   });
 });
