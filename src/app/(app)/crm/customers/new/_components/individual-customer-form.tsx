@@ -17,7 +17,6 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { actionErrorMessage } from "@/lib/action-error";
 import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
-import { cn } from "@/lib/utils";
 import { searchSalesIndividualDuplicatesAction } from "@/server/crm/customer-entry/actions";
 import type { SalesIndividualDuplicate } from "@/server/crm/customer-entry/search";
 import type { CustomerRelation } from "@/server/crm/customer-entry/status";
@@ -27,6 +26,9 @@ const NAME_MAX_LENGTH = 120;
 const PHONE_MAX_LENGTH = 30;
 const ADDRESS_MAX_LENGTH = 200;
 const NOTES_MAX_LENGTH = 1000;
+const DUPLICATE_SEARCH_FALLBACK =
+  "个人客户查重失败，请稍后重试";
+const ACTION_ERROR_PREFIX = "ACTION_ERROR:";
 
 export type IndividualCustomerGender = "" | "MALE" | "FEMALE";
 
@@ -158,6 +160,7 @@ function duplicateSearchInput(
 function selectedRelationFor(
   item: SalesIndividualDuplicate,
 ): IndividualCustomerSelectedRelation | null {
+  if (item.matchStrength !== "STRONG") return null;
   if (item.relation.status === "REUSE") {
     return {
       status: "REUSE",
@@ -172,6 +175,29 @@ function selectedRelationFor(
     };
   }
   return null;
+}
+
+function duplicateSearchErrorMessage(error: unknown) {
+  if (!(error instanceof Error)) return DUPLICATE_SEARCH_FALLBACK;
+
+  const digest = (error as Error & { digest?: unknown }).digest;
+  if (
+    typeof digest !== "string" ||
+    !digest.startsWith(ACTION_ERROR_PREFIX)
+  ) {
+    return DUPLICATE_SEARCH_FALLBACK;
+  }
+
+  const message = actionErrorMessage(error).trim();
+  if (
+    !message ||
+    !/\p{Script=Han}/u.test(message) ||
+    /[A-Za-z]{3,}/.test(message)
+  ) {
+    return DUPLICATE_SEARCH_FALLBACK;
+  }
+
+  return `查重失败：${message}`;
 }
 
 function isCreationBlocked(item: SalesIndividualDuplicate) {
@@ -245,7 +271,7 @@ function phaseAnnouncement(phase: DuplicatePhase) {
     case "empty":
       return "未发现匹配客户，可继续填写客户信息";
     case "error":
-      return `查重失败：${phase.message}`;
+      return phase.message;
     case "results": {
       if (
         phase.items.some((item) => item.matchStrength === "STRONG")
@@ -255,7 +281,7 @@ function phaseAnnouncement(phase: DuplicatePhase) {
       if (phase.items.some(isCreationBlocked)) {
         return "发现当前不可用的客户档案，请按提示处理";
       }
-      return "发现可能重复的客户，请选择已有客户或确认仍按新客户创建";
+      return "发现可能重复的客户，请确认是否仍按新客户创建";
     }
   }
 }
@@ -345,9 +371,7 @@ export function IndividualCustomerForm({
         if (sequence !== requestSequence.current) return;
         setPhase({
           kind: "error",
-          message:
-            actionErrorMessage(caught) ||
-            "重复客户检查失败，请稍后重试",
+          message: duplicateSearchErrorMessage(caught),
         });
       }
     },
@@ -405,6 +429,18 @@ export function IndividualCustomerForm({
       patchValue({ submissionState: nextState });
     }
   }, [patchValue, phase, value]);
+
+  useEffect(() => {
+    if (
+      phase.kind !== "results" ||
+      !phase.items.some((item) => item.matchStrength === "STRONG") ||
+      !value.confirmPossibleDuplicate
+    ) {
+      return;
+    }
+    selectionIdentityRef.current = null;
+    patchValue({ confirmPossibleDuplicate: false });
+  }, [patchValue, phase, value.confirmPossibleDuplicate]);
 
   useEffect(() => {
     return () => {
@@ -476,7 +512,11 @@ export function IndividualCustomerForm({
   );
   const hasBlockedCreation = resultItems.some(isCreationBlocked);
   const showWeakConfirmation =
-    hasWeakDuplicate && !hasStrongDuplicate && !hasBlockedCreation;
+    hasWeakDuplicate &&
+    !hasStrongDuplicate &&
+    !hasBlockedCreation &&
+    !value.existingClientId &&
+    !value.selectedRelation;
 
   return (
     <div
@@ -668,7 +708,7 @@ export function IndividualCustomerForm({
               aria-hidden="true"
               className="mt-0.5 size-4 shrink-0"
             />
-            <p>查重失败：{phase.message}</p>
+            <p>{phase.message}</p>
           </div>
         </div>
       ) : null}
@@ -683,57 +723,97 @@ export function IndividualCustomerForm({
               ? "姓名和手机号均匹配已有客户，必须选择一个已有客户继续。"
               : hasBlockedCreation
                 ? "发现当前不可用的客户档案，请按候选原因处理。"
-                : "可能重复，请选择已有客户，或明确确认仍按新客户创建。"}
+                : "发现可能重复，仅作为查重提示；请确认是否仍按新客户创建。"}
           </p>
           <ul aria-label="个人客户重复候选" className="mt-2 space-y-2">
             {phase.items.map((item) => {
               const relationMeta = RELATION_META[item.relation.status];
               const relationId = `${idPrefix}-${item.id}-relation`;
+              const strong = item.matchStrength === "STRONG";
               const selectable = Boolean(selectedRelationFor(item));
+
+              if (!strong) {
+                return (
+                  <li
+                    key={item.id}
+                    aria-label={`${item.displayName}，可能重复，仅供查重提示`}
+                  >
+                    <div className="flex min-h-11 items-start gap-3 rounded-[10px] border border-dashed border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2.5 text-sm">
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-foreground">
+                            {item.displayName}
+                          </span>
+                          <span className="rounded-full border border-[var(--amber-line)] bg-card px-2 py-[2px] text-[11px] text-[var(--amber)]">
+                            可能重复
+                          </span>
+                        </span>
+                        <span className="mt-1 block text-[12px] text-[var(--amber)]">
+                          仅供查重提示，不会复用或继续跟进此客户
+                        </span>
+                      </span>
+                    </div>
+                  </li>
+                );
+              }
+
               return (
                 <li key={item.id}>
-                  <label
-                    className={cn(
-                      "flex min-h-11 cursor-pointer items-start gap-3 rounded-[10px] border bg-card px-3 py-2.5 text-sm transition-colors",
-                      selectable
-                        ? "border-[var(--bd-default)] text-foreground hover:border-[var(--bd-strong)] hover:bg-[var(--bg-hover)]"
-                        : "cursor-not-allowed border-dashed border-[var(--red-line)] bg-[var(--red-bg)] text-[var(--t-secondary)]",
-                    )}
-                  >
-                    <input
-                      type="radio"
-                      name={`${idPrefix}-duplicate`}
-                      value={item.id}
-                      checked={value.existingClientId === item.id}
-                      disabled={!selectable}
+                  {selectable ? (
+                    <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-[10px] border border-[var(--bd-default)] bg-card px-3 py-2.5 text-sm text-foreground transition-colors hover:border-[var(--bd-strong)] hover:bg-[var(--bg-hover)]">
+                      <input
+                        type="radio"
+                        name={`${idPrefix}-duplicate`}
+                        value={item.id}
+                        checked={value.existingClientId === item.id}
+                        aria-describedby={relationId}
+                        onChange={() => selectDuplicate(item)}
+                        className="mt-1 size-4 shrink-0 accent-[var(--teal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold">
+                            {item.displayName}
+                          </span>
+                          <span className="rounded-full border border-[var(--bd-default)] bg-[var(--bg-sunken)] px-2 py-[2px] text-[11px]">
+                            姓名和手机号均匹配
+                          </span>
+                        </span>
+                        <span
+                          id={relationId}
+                          className="mt-1 block text-[12px] text-[var(--t-muted)]"
+                        >
+                          {relationMeta.label}
+                        </span>
+                      </span>
+                    </label>
+                  ) : (
+                    <div
                       aria-describedby={relationId}
-                      onChange={() => selectDuplicate(item)}
-                      className="mt-1 size-4 shrink-0 accent-[var(--teal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold">
-                          {item.displayName}
+                      className="flex min-h-11 items-start gap-3 rounded-[10px] border border-dashed border-[var(--red-line)] bg-[var(--red-bg)] px-3 py-2.5 text-sm text-[var(--t-secondary)]"
+                    >
+                      <ShieldAlert
+                        aria-hidden="true"
+                        className="mt-0.5 size-4 shrink-0 text-[var(--red)]"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold">
+                            {item.displayName}
+                          </span>
+                          <span className="rounded-full border border-[var(--bd-default)] bg-card px-2 py-[2px] text-[11px]">
+                            姓名和手机号均匹配
+                          </span>
                         </span>
-                        <span className="rounded-full border border-[var(--bd-default)] bg-[var(--bg-sunken)] px-2 py-[2px] text-[11px]">
-                          {item.matchStrength === "STRONG"
-                            ? "姓名和手机号均匹配"
-                            : "可能重复"}
+                        <span
+                          id={relationId}
+                          className="mt-1 block text-[12px] text-[var(--red)]"
+                        >
+                          {relationMeta.label}
                         </span>
                       </span>
-                      <span
-                        id={relationId}
-                        className={cn(
-                          "mt-1 block text-[12px]",
-                          selectable
-                            ? "text-[var(--t-muted)]"
-                            : "text-[var(--red)]",
-                        )}
-                      >
-                        {relationMeta.label}
-                      </span>
-                    </span>
-                  </label>
+                    </div>
+                  )}
                 </li>
               );
             })}

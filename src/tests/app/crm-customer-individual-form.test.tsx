@@ -355,27 +355,51 @@ describe("个人客户录入与重复客户确认", () => {
     expect(screen.getByText("新*")).toBeVisible();
   });
 
-  it("查重错误通过生产 Flight digest 显示中文并保持单一 live region", async () => {
-    mocks.searchIndividual.mockRejectedValueOnce(
-      flightError("查重服务暂不可用"),
-    );
-    render(<FormHarness />);
+  it.each([
+    {
+      label: "可信 ACTION_ERROR digest",
+      error: flightError("查重服务暂不可用"),
+      expected: "查重失败：查重服务暂不可用",
+      raw: "Minified React error #441",
+    },
+    {
+      label: "无 digest 的 minified runtime error",
+      error: new Error("Minified React error #441"),
+      expected: "个人客户查重失败，请稍后重试",
+      raw: "Minified React error #441",
+    },
+    {
+      label: "网络错误",
+      error: new TypeError("Failed to fetch"),
+      expected: "个人客户查重失败，请稍后重试",
+      raw: "Failed to fetch",
+    },
+    {
+      label: "普通英文运行时错误",
+      error: new Error("Unexpected server failure"),
+      expected: "个人客户查重失败，请稍后重试",
+      raw: "Unexpected server failure",
+    },
+  ])(
+    "查重错误：$label 仅显示可信中文",
+    async ({ error, expected, raw }) => {
+      mocks.searchIndividual.mockRejectedValueOnce(error);
+      render(<FormHarness />);
 
-    await enterIdentity("张三");
-    await flushMicrotasks();
+      await enterIdentity("张三");
+      await flushMicrotasks();
 
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(
-      within(screen.getByRole("form", { name: /个人客户/ })).getAllByRole(
-        "status",
-      ),
-    ).toHaveLength(1);
-    expect(liveStatus()).toHaveTextContent("查重失败：查重服务暂不可用");
-    expect(
-      screen.queryByText("Minified React error #441"),
-    ).not.toBeInTheDocument();
-    expect(selectionValue().submissionState).toBe("BLOCKED");
-  });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(
+        within(screen.getByRole("form", { name: /个人客户/ })).getAllByRole(
+          "status",
+        ),
+      ).toHaveLength(1);
+      expect(liveStatus()).toHaveTextContent(expected);
+      expect(screen.queryByText(raw)).not.toBeInTheDocument();
+      expect(selectionValue().submissionState).toBe("BLOCKED");
+    },
+  );
 
   it("强重复必须选择已有客户，不能通过仍按新客户创建绕过", async () => {
     mocks.searchIndividual.mockResolvedValueOnce(
@@ -419,7 +443,7 @@ describe("个人客户录入与重复客户确认", () => {
     });
   });
 
-  it("弱重复显示可能重复，未确认且未选择已有客户时保持待确认", async () => {
+  it("弱 REUSE 只显示可能重复提示，不能选择已有客户", async () => {
     mocks.searchIndividual.mockResolvedValueOnce(
       result([
         duplicate("weak-reuse", "张*", "WEAK", RELATIONS.REUSE),
@@ -430,6 +454,15 @@ describe("个人客户录入与重复客户确认", () => {
     await enterIdentity("张三");
 
     expect(screen.getByText("可能重复")).toBeVisible();
+    expect(
+      screen.queryByRole("radio", { name: /张\*/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("已有客户档案"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("仅供查重提示，不会复用或继续跟进此客户"),
+    ).toBeVisible();
     const confirmation = screen.getByRole("checkbox", {
       name: "仍按新客户创建",
     });
@@ -450,7 +483,7 @@ describe("个人客户录入与重复客户确认", () => {
     });
   });
 
-  it("选择弱重复中的已有客户会清除新客户确认并锁定准确客户", async () => {
+  it("弱 REUSE 点击确认仍不产生 existingClientId 或关系选择", async () => {
     mocks.searchIndividual.mockResolvedValueOnce(
       result([
         duplicate(
@@ -467,16 +500,11 @@ describe("个人客户录入与重复客户确认", () => {
     fireEvent.click(
       screen.getByRole("checkbox", { name: "仍按新客户创建" }),
     );
-    expect(selectionValue().confirmPossibleDuplicate).toBe(true);
-
-    fireEvent.click(
-      screen.getByRole("radio", { name: /李\*.*已有客户档案/ }),
-    );
     expect(selectionValue()).toMatchObject({
-      existingClientId: "cmcrmclient000000000001",
-      confirmPossibleDuplicate: false,
-      selectedRelation: RELATIONS.REUSE,
-      submissionState: "READY_EXISTING",
+      existingClientId: null,
+      confirmPossibleDuplicate: true,
+      selectedRelation: null,
+      submissionState: "READY_NEW",
     });
   });
 
@@ -506,13 +534,13 @@ describe("个人客户录入与重复客户确认", () => {
     });
   });
 
-  it("本人开放机会显示继续跟进并保存 clientId 与 leadId", async () => {
+  it("强本人开放机会显示继续跟进并保存 clientId 与 leadId", async () => {
     mocks.searchIndividual.mockResolvedValueOnce(
       result([
         duplicate(
           "cmcrmclient000000000002",
           "王*",
-          "WEAK",
+          "STRONG",
           RELATIONS.OWN_OPEN,
         ),
       ]),
@@ -536,6 +564,147 @@ describe("个人客户录入与重复客户确认", () => {
     });
   });
 
+  it("弱本人开放机会不显示继续跟进，也不写入 leadId 或父级选择", async () => {
+    mocks.searchIndividual.mockResolvedValueOnce(
+      result([
+        duplicate(
+          "cmcrmclient000000000002",
+          "王*",
+          "WEAK",
+          RELATIONS.OWN_OPEN,
+        ),
+      ]),
+    );
+    render(<FormHarness />);
+
+    await enterIdentity("王五");
+
+    expect(screen.getByText("可能重复")).toBeVisible();
+    expect(screen.queryByText("继续跟进")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("radio", { name: /王\*/ }),
+    ).not.toBeInTheDocument();
+    expect(selectionValue()).toMatchObject({
+      existingClientId: null,
+      selectedRelation: null,
+      submissionState: "WEAK_DUPLICATE",
+    });
+    expect(JSON.stringify(selectionValue())).not.toContain(
+      "cmcrmlead000000000001",
+    );
+  });
+
+  it("混合 STRONG 与 WEAK 时仅强候选可选，确认不能绕过强重复", async () => {
+    mocks.searchIndividual.mockResolvedValueOnce(
+      result([
+        duplicate(
+          "cmcrmclient000000000001",
+          "陈*",
+          "STRONG",
+          RELATIONS.REUSE,
+        ),
+        duplicate(
+          "cmcrmclient000000000009",
+          "张*",
+          "WEAK",
+          RELATIONS.REUSE,
+        ),
+      ]),
+    );
+    render(<FormHarness />);
+
+    await enterIdentity("陈晨");
+
+    expect(
+      screen.getByRole("radio", { name: /陈\*/ }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("radio", { name: /张\*/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("checkbox", { name: "仍按新客户创建" }),
+    ).not.toBeInTheDocument();
+    expect(selectionValue().submissionState).toBe("STRONG_DUPLICATE");
+
+    fireEvent.click(
+      screen.getByRole("radio", { name: /陈\*/ }),
+    );
+    expect(selectionValue()).toMatchObject({
+      existingClientId: "cmcrmclient000000000001",
+      confirmPossibleDuplicate: false,
+      selectedRelation: RELATIONS.REUSE,
+      submissionState: "READY_EXISTING",
+    });
+  });
+
+  it("已存在的弱重复确认状态遇到强结果也不能绕过", async () => {
+    mocks.searchIndividual.mockResolvedValueOnce(
+      result([
+        duplicate(
+          "cmcrmclient000000000001",
+          "陈*",
+          "STRONG",
+          RELATIONS.REUSE,
+        ),
+        duplicate(
+          "cmcrmclient000000000009",
+          "张*",
+          "WEAK",
+          RELATIONS.REUSE,
+        ),
+      ]),
+    );
+    render(
+      <FormHarness
+        initialValue={{
+          ...createEmptyIndividualCustomerSelection(),
+          name: "陈晨",
+          phone: "13800000000",
+          confirmPossibleDuplicate: true,
+          submissionState: "READY_NEW",
+        }}
+      />,
+    );
+
+    await advance(450);
+    await flushMicrotasks();
+
+    expect(
+      screen.queryByRole("checkbox", { name: "仍按新客户创建" }),
+    ).not.toBeInTheDocument();
+    expect(selectionValue().submissionState).toBe(
+      "STRONG_DUPLICATE",
+    );
+    expect(selectionValue().existingClientId).toBeNull();
+    expect(selectionValue().confirmPossibleDuplicate).toBe(false);
+  });
+
+  it("强 OPEN_OTHER 候选不可选择，保持强重复待处理状态", async () => {
+    mocks.searchIndividual.mockResolvedValueOnce(
+      result([
+        duplicate(
+          "strong-other",
+          "赵*",
+          "STRONG",
+          RELATIONS.OTHER_OPEN,
+        ),
+      ]),
+    );
+    render(<FormHarness />);
+
+    await enterIdentity("赵六", "13900000000");
+
+    expect(
+      screen.queryByRole("radio", { name: /赵\*/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("checkbox", { name: "仍按新客户创建" }),
+    ).not.toBeInTheDocument();
+    expect(selectionValue().submissionState).toBe(
+      "STRONG_DUPLICATE",
+    );
+  });
+
   it("他人开放机会不可选、不可新建且不显示负责人或额外 PII", async () => {
     mocks.searchIndividual.mockResolvedValueOnce(
       result([
@@ -556,11 +725,10 @@ describe("个人客户录入与重复客户确认", () => {
 
     await enterIdentity("赵六", "13900000000");
 
-    const candidate = screen.getByRole("radio", { name: /赵\*/ });
-    expect(candidate).toBeDisabled();
     expect(
-      screen.getByText("已有其他销售正在跟进，当前不可创建"),
-    ).toBeVisible();
+      screen.queryByRole("radio", { name: /赵\*/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("继续跟进")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("checkbox", { name: "仍按新客户创建" }),
     ).not.toBeInTheDocument();
@@ -570,12 +738,9 @@ describe("个人客户录入与重复客户确认", () => {
     expect(selectionValue().submissionState).toBe("BLOCKED");
   });
 
-  it.each([
-    ["INACTIVE", "客户档案已停用，当前不可创建"],
-    ["MULTIPLE_CLIENTS", "存在多个客户档案，需联系管理员合并"],
-  ] as const)(
+  it.each(["INACTIVE", "MULTIPLE_CLIENTS"] as const)(
     "%s 重复结果安全阻断新建",
-    async (status, expectedMessage) => {
+    async (status) => {
       mocks.searchIndividual.mockResolvedValueOnce(
         result([
           duplicate(
@@ -590,10 +755,14 @@ describe("个人客户录入与重复客户确认", () => {
 
       await enterIdentity("钱七");
 
-      expect(screen.getByText(expectedMessage)).toBeVisible();
       expect(
-        screen.getByRole("radio", { name: /钱\*/ }),
-      ).toBeDisabled();
+        screen.getByText(
+          "当前结果包含不可用客户档案，不能通过新建客户绕过。",
+        ),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("radio", { name: /钱\*/ }),
+      ).not.toBeInTheDocument();
       expect(
         screen.queryByRole("checkbox", { name: "仍按新客户创建" }),
       ).not.toBeInTheDocument();
@@ -701,10 +870,10 @@ describe("企业/个人客户类型切换", () => {
     fireEvent.click(screen.getByRole("radio", { name: "企业客户" }));
   }
 
-  it("切换类型会清除个人已有客户选择与弱重复确认，但保留字段草稿", async () => {
+  it("切换类型会清除强重复的已有客户选择，但保留字段草稿", async () => {
     mocks.searchIndividual.mockResolvedValue(
       result([
-        duplicate("switch-existing", "孙*", "WEAK", RELATIONS.REUSE),
+        duplicate("switch-existing", "孙*", "STRONG", RELATIONS.REUSE),
       ]),
     );
     render(<SalesCustomerCreatePage canSearchEnterprise />);
@@ -727,6 +896,18 @@ describe("企业/个人客户类型切换", () => {
     expect(
       screen.getByRole("radio", { name: /孙\*.*已有客户档案/ }),
     ).not.toBeChecked();
+  });
+
+  it("切换类型会清除弱重复的新客户确认，但保留字段草稿", async () => {
+    mocks.searchIndividual.mockResolvedValue(
+      result([
+        duplicate("switch-weak", "周*", "WEAK", RELATIONS.REUSE),
+      ]),
+    );
+    render(<SalesCustomerCreatePage canSearchEnterprise />);
+
+    await switchToIndividual();
+    await enterIdentity("周九");
     expect(
       screen.getByRole("checkbox", { name: "仍按新客户创建" }),
     ).not.toBeChecked();
@@ -740,7 +921,7 @@ describe("企业/个人客户类型切换", () => {
 
     await switchToEnterprise();
     await switchToIndividual();
-    expect(nameInput()).toHaveValue("孙八");
+    expect(nameInput()).toHaveValue("周九");
     await advance(450);
     expect(
       screen.getByRole("checkbox", { name: "仍按新客户创建" }),
