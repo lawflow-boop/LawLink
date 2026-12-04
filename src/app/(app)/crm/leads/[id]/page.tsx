@@ -19,6 +19,7 @@ import {
 } from "@/lib/crm/display";
 import { requireCrmSession } from "@/lib/crm/session";
 import { prisma } from "@/lib/prisma";
+import { crmScopeFor } from "@/lib/roles/catalog";
 import { CallOutcomeSheet } from "../../_components/call-outcome-sheet";
 import { FollowUpComposer } from "../../_components/follow-up-composer";
 import { HandoffLeadButton } from "../../_components/handoff-lead-button";
@@ -76,6 +77,15 @@ export default async function CrmLeadDetailPage({
     },
     lead,
   );
+  const writeScope = crmScopeFor(session.user, "crm.write");
+  const canViewContact =
+    lead.poolStatus !== "POOL" &&
+    lead.ownerId !== null &&
+    (lead.ownerId === session.user.id || writeScope === "ALL");
+  const contactName = canViewContact ? lead.contactName : null;
+  const contactPhone = canViewContact
+    ? lead.contactPhone?.trim() || lead.client.phone
+    : null;
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -114,6 +124,21 @@ export default async function CrmLeadDetailPage({
                 </span>
               ) : null}
             </div>
+            {contactName || contactPhone ? (
+              <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--t-secondary)]">
+                <UserRound aria-hidden="true" size={14} />
+                {contactName ? (
+                  <span>{contactName}</span>
+                ) : (
+                  <span>本次联系人</span>
+                )}
+                {contactPhone ? (
+                  <span className="font-mono text-[var(--t-muted)]">
+                    {contactPhone}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -140,15 +165,19 @@ export default async function CrmLeadDetailPage({
 
         {canWrite ? (
           <div className="mt-4 grid grid-cols-2 gap-2">
-            <a
-              href={lead.client.phone ? `tel:${lead.client.phone}` : undefined}
-              className={`flex min-h-11 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--teal)] text-sm font-medium text-white no-underline ${
-                lead.client.phone ? "" : "pointer-events-none opacity-40"
-              }`}
-            >
-              <Phone aria-hidden="true" size={15} />
-              打电话
-            </a>
+            {contactPhone ? (
+              <a
+                href={`tel:${contactPhone}`}
+                className="flex min-h-11 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--teal)] text-sm font-medium text-white no-underline"
+              >
+                <Phone aria-hidden="true" size={15} />
+                打电话
+              </a>
+            ) : (
+              <span className="flex min-h-11 items-center justify-center rounded-[9px] bg-[var(--bg-sunken)] text-sm font-medium text-[var(--t-muted)]">
+                未留电话
+              </span>
+            )}
             <CallOutcomeSheet
               salesLeadId={lead.id}
               clientName={lead.client.name}

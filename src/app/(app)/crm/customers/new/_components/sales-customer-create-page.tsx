@@ -1,13 +1,27 @@
 "use client";
 
-import { useState } from "react";
 import {
+  type FormEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
   Building2,
   ClipboardCheck,
+  LoaderCircle,
   UserRound,
 } from "lucide-react";
 import { PageHeader } from "@/components/patterns/moan";
+import { Button } from "@/components/ui/button";
+import { actionErrorMessage } from "@/lib/action-error";
 import { cn } from "@/lib/utils";
+import {
+  createSalesCustomerWithLeadAction,
+} from "@/server/crm/customer-entry/actions";
 import {
   EnterpriseCustomerPicker,
   createEmptyEnterpriseCustomerSelection,
@@ -16,15 +30,50 @@ import {
 import {
   IndividualCustomerForm,
   createEmptyIndividualCustomerSelection,
+  toIndividualCustomerSubmitFields,
   type IndividualCustomerFormValue,
 } from "./individual-customer-form";
+import {
+  CustomerLeadFields,
+  createEmptyCustomerLeadFields,
+  toCustomerLeadInput,
+  validateCustomerLeadFields,
+  type CustomerLeadFieldsValue,
+  type CustomerLeadInput,
+} from "./customer-lead-fields";
 
 type CustomerType = "ENTERPRISE" | "INDIVIDUAL";
+
+type CustomerPayloadWithoutOperation =
+  | {
+      kind: "ENTERPRISE";
+      enterpriseArchiveId: string;
+      contactName: string;
+      contactPhone: string;
+      lead: CustomerLeadInput;
+    }
+  | {
+      kind: "INDIVIDUAL";
+      name: string;
+      phone: string;
+      address: string;
+      gender: "" | "MALE" | "FEMALE";
+      notes: string;
+      existingClientId: string | undefined;
+      confirmPossibleDuplicate: boolean;
+      lead: CustomerLeadInput;
+    };
 
 const CUSTOMER_TYPE_LABELS: Record<CustomerType, string> = {
   ENTERPRISE: "企业客户",
   INDIVIDUAL: "个人客户",
 };
+
+const ENTERPRISE_SUBMIT_RELATIONS = new Set([
+  "NEW",
+  "REUSE",
+  "OWN_OPEN",
+]);
 
 function clearIndividualSelectedState(
   value: IndividualCustomerFormValue,
@@ -41,11 +90,74 @@ function clearIndividualSelectedState(
   };
 }
 
+function individualReady(value: IndividualCustomerFormValue) {
+  if (
+    value.submissionState === "READY_NEW" &&
+    !value.existingClientId &&
+    !value.selectedRelation
+  ) {
+    return true;
+  }
+  return Boolean(
+    value.submissionState === "READY_EXISTING" &&
+      value.existingClientId &&
+      value.selectedRelation &&
+      (value.selectedRelation.status === "REUSE" ||
+        value.selectedRelation.status === "OWN_OPEN") &&
+      value.selectedRelation.clientId === value.existingClientId,
+  );
+}
+
+function enterpriseReady(value: EnterpriseCustomerPickerValue) {
+  return Boolean(
+    value.enterpriseId &&
+      value.relation &&
+      ENTERPRISE_SUBMIT_RELATIONS.has(value.relation.status),
+  );
+}
+
+function buildCustomerPayload(
+  customerType: CustomerType,
+  enterpriseValue: EnterpriseCustomerPickerValue,
+  individualValue: IndividualCustomerFormValue,
+  leadValue: CustomerLeadFieldsValue,
+): CustomerPayloadWithoutOperation | null {
+  const lead = toCustomerLeadInput(leadValue);
+  if (customerType === "ENTERPRISE") {
+    if (!enterpriseReady(enterpriseValue)) return null;
+    return {
+      kind: "ENTERPRISE",
+      enterpriseArchiveId: enterpriseValue.enterpriseId!,
+      contactName: enterpriseValue.contactName,
+      contactPhone: enterpriseValue.contactPhone,
+      lead,
+    };
+  }
+
+  if (!individualReady(individualValue)) return null;
+  const projected = toIndividualCustomerSubmitFields(
+    individualValue,
+  );
+  return {
+    kind: "INDIVIDUAL",
+    name: projected.name,
+    phone: projected.phone,
+    address: projected.address,
+    gender: projected.gender,
+    notes: projected.notes,
+    existingClientId: projected.existingClientId ?? undefined,
+    confirmPossibleDuplicate:
+      projected.confirmPossibleDuplicate,
+    lead,
+  };
+}
+
 export function SalesCustomerCreatePage({
   canSearchEnterprise,
 }: {
   canSearchEnterprise: boolean;
 }) {
+  const router = useRouter();
   const [customerType, setCustomerType] = useState<CustomerType>(
     canSearchEnterprise ? "ENTERPRISE" : "INDIVIDUAL",
   );
@@ -57,18 +169,152 @@ export function SalesCustomerCreatePage({
     useState<IndividualCustomerFormValue>(
       createEmptyIndividualCustomerSelection,
     );
+  const [leadValue, setLeadValue] =
+    useState<CustomerLeadFieldsValue>(
+      createEmptyCustomerLeadFields,
+    );
+  const [leadValidationRequested, setLeadValidationRequested] =
+    useState(false);
+  const [pending, setPending] = useState(false);
+  const [online, setOnline] = useState(true);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [individualSubmitError, setIndividualSubmitError] =
+    useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const operationIdRef = useRef<string | null>(null);
+  const operationSignatureRef = useRef<string | null>(null);
+  const pageErrorRef = useRef<HTMLDivElement | null>(null);
   const enterpriseSelected = customerType === "ENTERPRISE";
+  const leadErrors = useMemo(
+    () => validateCustomerLeadFields(leadValue),
+    [leadValue],
+  );
+  const currentPayload = useMemo(
+    () =>
+      buildCustomerPayload(
+        customerType,
+        enterpriseValue,
+        individualValue,
+        leadValue,
+      ),
+    [customerType, enterpriseValue, individualValue, leadValue],
+  );
+  const currentFormValid = Boolean(
+    currentPayload && Object.keys(leadErrors).length === 0,
+  );
+
+  useEffect(() => {
+    const updateOnlineState = () => {
+      setOnline(
+        typeof navigator === "undefined" ||
+          navigator.onLine !== false,
+      );
+    };
+    updateOnlineState();
+    window.addEventListener("online", updateOnlineState);
+    window.addEventListener("offline", updateOnlineState);
+    return () => {
+      window.removeEventListener("online", updateOnlineState);
+      window.removeEventListener("offline", updateOnlineState);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pageError) pageErrorRef.current?.focus();
+  }, [pageError]);
 
   const selectCustomerType = (nextType: CustomerType) => {
     if (nextType === customerType) return;
     if (nextType === "INDIVIDUAL") {
-      setEnterpriseValue(createEmptyEnterpriseCustomerSelection());
+      setEnterpriseValue(
+        createEmptyEnterpriseCustomerSelection(),
+      );
     } else {
       setIndividualValue((current) =>
         clearIndividualSelectedState(current),
       );
     }
+    setPageError(null);
+    setIndividualSubmitError(null);
     setCustomerType(nextType);
+  };
+
+  const updateLeadValue = (nextValue: CustomerLeadFieldsValue) => {
+    setLeadValue(nextValue);
+    setPageError(null);
+    setIndividualSubmitError(null);
+  };
+
+  const updateIndividualValue = (
+    nextValue: IndividualCustomerFormValue,
+  ) => {
+    setIndividualValue(nextValue);
+    setIndividualSubmitError(null);
+  };
+
+  const showValidationError = () => {
+    setLeadValidationRequested(true);
+    setPageError(
+      customerType === "ENTERPRISE"
+        ? "请先选择可继续跟进的企业，并检查销售机会信息"
+        : "请先完成个人客户信息与查重确认，并检查销售机会信息",
+    );
+  };
+
+  const handleSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+  ) => {
+    event.preventDefault();
+    if (submittingRef.current) return;
+
+    if (!online) {
+      setPageError(null);
+      setIndividualSubmitError(null);
+      return;
+    }
+
+    setLeadValidationRequested(true);
+    if (!currentPayload || Object.keys(leadErrors).length > 0) {
+      showValidationError();
+      return;
+    }
+
+    const payloadSignature = JSON.stringify(currentPayload);
+    let operationId = operationIdRef.current;
+    if (
+      !operationId ||
+      operationSignatureRef.current !== payloadSignature
+    ) {
+      operationId = crypto.randomUUID();
+      operationIdRef.current = operationId;
+      operationSignatureRef.current = payloadSignature;
+    }
+
+    setPageError(null);
+    setIndividualSubmitError(null);
+    submittingRef.current = true;
+    setPending(true);
+    try {
+      const result =
+        await createSalesCustomerWithLeadAction({
+          ...currentPayload,
+          operationId,
+        });
+      router.push(`/crm/leads/${result.leadId}`);
+      router.refresh();
+    } catch (caught) {
+      const message =
+        actionErrorMessage(caught) ||
+        "新增客户失败，请稍后重试";
+      if (customerType === "INDIVIDUAL") {
+        setIndividualSubmitError(message);
+      } else {
+        setPageError(message);
+      }
+    } finally {
+      submittingRef.current = false;
+      setPending(false);
+    }
   };
 
   return (
@@ -173,98 +419,175 @@ export function SalesCustomerCreatePage({
         >
           当前选择：{CUSTOMER_TYPE_LABELS[customerType]}
         </p>
+        {!online ? (
+          <p
+            role="status"
+            aria-label="联网状态"
+            className="mt-3 rounded-[9px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-[12.5px] text-[var(--amber)]"
+          >
+            新增客户需要联网完成
+          </p>
+        ) : null}
       </section>
 
-      <div
-        data-testid="sales-customer-layout-grid"
-        className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]"
+      <form
+        aria-label="新增客户与销售机会"
+        aria-busy={pending}
+        onSubmit={handleSubmit}
+        noValidate
       >
-        <section
-          aria-labelledby="customer-entry-title"
-          className="min-w-0 rounded-[14px] border border-[var(--bd-default)] bg-card p-4"
-        >
-          <div className="flex items-start gap-3">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-[var(--teal-soft)] text-[var(--teal)]">
-              {enterpriseSelected ? (
-                <Building2 aria-hidden="true" size={19} />
-              ) : (
-                <UserRound aria-hidden="true" size={19} />
-              )}
-            </span>
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-[var(--teal)]">
-                客户来源
-              </p>
-              <h2
-                id="customer-entry-title"
-                className="mt-1 text-base font-semibold text-foreground"
-              >
-                {enterpriseSelected
-                  ? "查找企业客户"
-                  : "填写个人客户信息"}
-              </h2>
+        {pageError ? (
+          <div
+            ref={pageErrorRef}
+            role="alert"
+            tabIndex={-1}
+            className="mt-4 rounded-[10px] border border-[var(--red-line)] bg-[var(--red-bg)] px-4 py-3 text-[13px] text-[var(--red)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red)] focus-visible:ring-offset-2"
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0"
+              />
+              <p>{pageError}</p>
             </div>
           </div>
-          {enterpriseSelected ? (
-            canSearchEnterprise ? (
+        ) : null}
+
+        <div
+          data-testid="sales-customer-layout-grid"
+          className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]"
+        >
+          <section
+            aria-labelledby="customer-entry-title"
+            className="min-w-0 rounded-[14px] border border-[var(--bd-default)] bg-card p-4"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-[var(--teal-soft)] text-[var(--teal)]">
+                {enterpriseSelected ? (
+                  <Building2 aria-hidden="true" size={19} />
+                ) : (
+                  <UserRound aria-hidden="true" size={19} />
+                )}
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[var(--teal)]">
+                  客户来源
+                </p>
+                <h2
+                  id="customer-entry-title"
+                  className="mt-1 text-base font-semibold text-foreground"
+                >
+                  {enterpriseSelected
+                    ? "查找企业客户"
+                    : "填写个人客户信息"}
+                </h2>
+              </div>
+            </div>
+            {enterpriseSelected ? (
+              canSearchEnterprise ? (
+                <div className="mt-4">
+                  <EnterpriseCustomerPicker
+                    canSearchEnterprise={canSearchEnterprise}
+                    value={enterpriseValue}
+                    onValueChange={(nextValue) => {
+                      setEnterpriseValue(nextValue);
+                      setPageError(null);
+                    }}
+                  />
+                </div>
+              ) : (
+                <div className="mt-4 rounded-[10px] border border-dashed border-[var(--bd-default)] bg-[var(--bg-sunken)] px-4 py-6 text-sm text-[var(--t-secondary)]">
+                  当前账号无企业档案检索权限，请选择个人客户。
+                </div>
+              )
+            ) : (
               <div className="mt-4">
-                <EnterpriseCustomerPicker
-                  canSearchEnterprise={canSearchEnterprise}
-                  value={enterpriseValue}
-                  onValueChange={setEnterpriseValue}
+                <IndividualCustomerForm
+                  value={individualValue}
+                  onValueChange={updateIndividualValue}
+                  submitError={individualSubmitError}
                 />
               </div>
-            ) : (
-              <div className="mt-4 rounded-[10px] border border-dashed border-[var(--bd-default)] bg-[var(--bg-sunken)] px-4 py-6 text-sm text-[var(--t-secondary)]">
-                当前账号无企业档案检索权限，请选择个人客户。
-              </div>
-            )
-          ) : (
-            <div className="mt-4">
-              <IndividualCustomerForm
-                value={individualValue}
-                onValueChange={setIndividualValue}
-              />
-            </div>
-          )}
-        </section>
+            )}
+          </section>
 
-        <section
-          aria-labelledby="customer-confirm-title"
-          className="min-w-0 rounded-[14px] border border-[var(--bd-default)] bg-card p-4"
-        >
-          <div className="flex items-start gap-3">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-[var(--blue-bg)] text-[var(--blue)]">
-              <ClipboardCheck aria-hidden="true" size={19} />
-            </span>
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-[var(--blue)]">
-                下一步
-              </p>
-              <h2
-                id="customer-confirm-title"
-                className="mt-1 text-base font-semibold text-foreground"
+          <section
+            aria-labelledby="customer-confirm-title"
+            className="min-w-0 rounded-[14px] border border-[var(--bd-default)] bg-card p-4"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-[var(--blue-bg)] text-[var(--blue)]">
+                <ClipboardCheck aria-hidden="true" size={19} />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[var(--blue)]">
+                  下一步
+                </p>
+                <h2
+                  id="customer-confirm-title"
+                  className="mt-1 text-base font-semibold text-foreground"
+                >
+                  客户确认与销售机会
+                </h2>
+              </div>
+            </div>
+            <dl className="mt-4 grid gap-3 rounded-[10px] bg-[var(--bg-sunken)] p-3 text-sm sm:grid-cols-2 md:grid-cols-1">
+              <div>
+                <dt className="text-xs text-[var(--t-muted)]">
+                  客户类型
+                </dt>
+                <dd className="mt-1 font-medium text-foreground">
+                  {CUSTOMER_TYPE_LABELS[customerType]}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-[var(--t-muted)]">
+                  提交结果
+                </dt>
+                <dd className="mt-1 text-[var(--t-secondary)]">
+                  创建或复用客户，并进入销售机会详情
+                </dd>
+              </div>
+            </dl>
+
+            <CustomerLeadFields
+              value={leadValue}
+              onValueChange={updateLeadValue}
+              showErrors={leadValidationRequested}
+            />
+
+            <div
+              data-testid="customer-submit-bar"
+              className="fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 border-t bg-card p-3 md:static md:border-0 md:bg-transparent md:p-0"
+            >
+              <Button
+                type="submit"
+                disabled={pending || !currentFormValid}
+                aria-disabled={pending || !currentFormValid}
+                className="min-h-11 w-full"
               >
-                客户确认与销售机会
-              </h2>
+                {pending ? (
+                  <>
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="size-4 animate-spin motion-reduce:animate-none"
+                    />
+                    正在提交…
+                  </>
+                ) : (
+                  <>
+                    <ClipboardCheck
+                      aria-hidden="true"
+                      className="size-4"
+                    />
+                    创建客户与销售机会
+                  </>
+                )}
+              </Button>
             </div>
-          </div>
-          <dl className="mt-4 grid gap-3 rounded-[10px] bg-[var(--bg-sunken)] p-3 text-sm sm:grid-cols-2 md:grid-cols-1">
-            <div>
-              <dt className="text-xs text-[var(--t-muted)]">客户类型</dt>
-              <dd className="mt-1 font-medium text-foreground">
-                {CUSTOMER_TYPE_LABELS[customerType]}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-[var(--t-muted)]">后续补充</dt>
-              <dd className="mt-1 text-[var(--t-secondary)]">
-                咨询事项、意向级别与跟进安排
-              </dd>
-            </div>
-          </dl>
-        </section>
-      </div>
+          </section>
+        </div>
+      </form>
     </div>
   );
 }

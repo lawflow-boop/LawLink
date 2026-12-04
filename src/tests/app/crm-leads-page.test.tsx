@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   listSalesLeads: vi.fn(),
   requireCrmSession: vi.fn(),
+  refresh: vi.fn(),
 }));
 
 vi.mock("@/lib/crm/session", () => ({
@@ -12,6 +13,18 @@ vi.mock("@/lib/crm/session", () => ({
 
 vi.mock("@/server/crm/leads", () => ({
   listSalesLeads: mocks.listSalesLeads,
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: mocks.refresh }),
+}));
+
+vi.mock("@/server/crm/activities", () => ({
+  recordSalesLeadActivity: vi.fn(),
+}));
+
+vi.mock("@/lib/crm/outbox", () => ({
+  queueCrmActivity: vi.fn(),
 }));
 
 import CrmLeadsPage from "@/app/(app)/crm/leads/page";
@@ -141,5 +154,154 @@ describe("CRM 销售机会页面", () => {
     expect(
       screen.queryByRole("link", { name: "新增客户" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("已领取机会按 contactPhone 优先、client.phone 回退并展示联系人姓名", async () => {
+    mocks.requireCrmSession.mockResolvedValue({
+      session: {
+        user: {
+          id: "advisor-1",
+          role: "CLIENT_ADVISOR",
+          rolePermissions: [],
+          managerAuthorized: false,
+        },
+      },
+    });
+    mocks.listSalesLeads.mockResolvedValue({
+      items: [
+        {
+          id: "cmcrmlead0000000000000001",
+          title: "劳动争议咨询",
+          contactName: "王经理",
+          contactPhone: "13900000000",
+          ownerId: "advisor-1",
+          stage: "NEW",
+          intentLevel: "A",
+          nextFollowUpAt: null,
+          lastEffectiveFollowUpAt: null,
+          poolStatus: "OWNED",
+          client: {
+            id: "cmcrmclient0000000000000001",
+            name: "某企业有限公司",
+            type: "COMPANY",
+            phone: "13800000000",
+          },
+          source: null,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    });
+
+    const page = await CrmLeadsPage({
+      searchParams: Promise.resolve({}),
+    });
+    render(page);
+
+    expect(screen.getByText("王经理")).toBeVisible();
+    expect(screen.getByText("13900000000")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: /打电话/ }),
+    ).toHaveAttribute("href", "tel:13900000000");
+    expect(screen.queryByText("13800000000")).not.toBeInTheDocument();
+  });
+
+  it("公海或无权联系人 DTO 字段缺失时页面不渲染姓名、电话或 tel", async () => {
+    mocks.requireCrmSession.mockResolvedValue({
+      session: {
+        user: {
+          id: "advisor-1",
+          role: "CLIENT_ADVISOR",
+          rolePermissions: [],
+          managerAuthorized: false,
+        },
+      },
+    });
+    mocks.listSalesLeads.mockResolvedValue({
+      items: [
+        {
+          id: "cmcrmlead0000000000000002",
+          title: "公海咨询",
+          ownerId: null,
+          stage: "NEW",
+          intentLevel: null,
+          nextFollowUpAt: null,
+          lastEffectiveFollowUpAt: null,
+          poolStatus: "POOL",
+          client: {
+            id: "cmcrmclient0000000000000002",
+            name: "公海企业有限公司",
+            type: "COMPANY",
+          },
+          source: null,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    });
+
+    const page = await CrmLeadsPage({
+      searchParams: Promise.resolve({ scope: "all" }),
+    });
+    render(page);
+
+    expect(
+      screen.getByRole("link", { name: "公海企业有限公司" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: /打电话/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/13900000000|13800000000/)).not.toBeInTheDocument();
+  });
+
+  it("联系人快照电话为空字符串时列表回退客户电话", async () => {
+    mocks.requireCrmSession.mockResolvedValue({
+      session: {
+        user: {
+          id: "advisor-1",
+          role: "CLIENT_ADVISOR",
+          rolePermissions: [],
+          managerAuthorized: false,
+        },
+      },
+    });
+    mocks.listSalesLeads.mockResolvedValue({
+      items: [
+        {
+          id: "cmcrmlead0000000000000003",
+          title: "空快照电话",
+          contactName: "赵经理",
+          contactPhone: "",
+          ownerId: "advisor-1",
+          stage: "NEW",
+          intentLevel: null,
+          nextFollowUpAt: null,
+          lastEffectiveFollowUpAt: null,
+          poolStatus: "OWNED",
+          client: {
+            id: "cmcrmclient0000000000000003",
+            name: "回退企业有限公司",
+            type: "COMPANY",
+            phone: "13800000000",
+          },
+          source: null,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    });
+
+    const page = await CrmLeadsPage({
+      searchParams: Promise.resolve({}),
+    });
+    render(page);
+
+    expect(screen.getByText("13800000000")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: /打电话/ }),
+    ).toHaveAttribute("href", "tel:13800000000");
   });
 });

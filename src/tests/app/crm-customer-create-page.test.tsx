@@ -12,15 +12,22 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  createCustomer: vi.fn(),
   forbidden: vi.fn(),
   previewEnterprise: vi.fn(),
+  refresh: vi.fn(),
   requireSession: vi.fn(),
+  push: vi.fn(),
   searchEnterprise: vi.fn(),
   searchIndividual: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
   forbidden: mocks.forbidden,
+  useRouter: () => ({
+    push: mocks.push,
+    refresh: mocks.refresh,
+  }),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -30,6 +37,7 @@ vi.mock("@/lib/auth/session", () => ({
 }));
 
 vi.mock("@/server/crm/customer-entry/actions", () => ({
+  createSalesCustomerWithLeadAction: mocks.createCustomer,
   previewSalesEnterpriseCandidateAction: mocks.previewEnterprise,
   searchSalesEnterpriseCandidatesAction: mocks.searchEnterprise,
   searchSalesIndividualDuplicatesAction: mocks.searchIndividual,

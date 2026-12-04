@@ -432,6 +432,41 @@ describe("SalesLead 服务端行为", () => {
     expect(item).not.toHaveProperty("futureSensitiveScalar");
   });
 
+  it("本人已领取 DTO 同时保留快照电话与客户电话供页面优先解析", async () => {
+    mocks.prisma.salesLead.findMany.mockResolvedValue([
+      {
+        id: "lead-owned-contact",
+        title: "劳动咨询",
+        contactName: "本次联系人",
+        contactPhone: "13900000000",
+        ownerId: USER_ID,
+        stage: "NEW",
+        intentLevel: null,
+        nextFollowUpAt: null,
+        lastEffectiveFollowUpAt: null,
+        poolStatus: "OWNED",
+        client: {
+          id: CLIENT_ID,
+          name: "某企业",
+          type: "COMPANY",
+          phone: "13800000000",
+        },
+        source: null,
+      },
+    ]);
+    mocks.prisma.salesLead.count.mockResolvedValue(1);
+
+    const result = await listSalesLeads({ scope: "mine" });
+
+    expect(result.items[0]).toMatchObject({
+      contactName: "本次联系人",
+      contactPhone: "13900000000",
+      client: {
+        phone: "13800000000",
+      },
+    });
+  });
+
   it("all 范围中的未领取公海 Lead 仍移除客户电话", async () => {
     mocks.requireCrmSession.mockResolvedValue(session("ALL"));
     mocks.prisma.salesLead.findMany.mockResolvedValue([

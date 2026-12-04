@@ -18,12 +18,23 @@ import {
 import type { CustomerRelation } from "@/server/crm/customer-entry/status";
 
 const mocks = vi.hoisted(() => ({
+  createCustomer: vi.fn(),
   previewEnterprise: vi.fn(),
+  refresh: vi.fn(),
+  push: vi.fn(),
   searchEnterprise: vi.fn(),
   searchIndividual: vi.fn(),
 }));
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: mocks.push,
+    refresh: mocks.refresh,
+  }),
+}));
+
 vi.mock("@/server/crm/customer-entry/actions", () => ({
+  createSalesCustomerWithLeadAction: mocks.createCustomer,
   previewSalesEnterpriseCandidateAction: mocks.previewEnterprise,
   searchSalesEnterpriseCandidatesAction: mocks.searchEnterprise,
   searchSalesIndividualDuplicatesAction: mocks.searchIndividual,

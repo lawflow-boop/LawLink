@@ -170,7 +170,9 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
                 id: lead.id,
                 title: lead.title,
                 clientName: lead.client.name,
-                phone: lead.client.phone,
+                contactName: lead.contactName,
+                phone:
+                  lead.contactPhone?.trim() || lead.client.phone,
                 stage: lead.stage,
                 intentLevel: lead.intentLevel,
                 nextFollowUpAt: lead.nextFollowUpAt?.toISOString() ?? null,

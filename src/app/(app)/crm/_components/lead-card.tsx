@@ -1,7 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { CalendarClock, ChevronRight, Phone, Sparkles } from "lucide-react";
+import {
+  CalendarClock,
+  ChevronRight,
+  Phone,
+  Sparkles,
+  UserRound,
+} from "lucide-react";
 import {
   dueDateLabel,
   formatCrmDateTime,
@@ -13,6 +19,7 @@ export type LeadCardData = {
   id: string;
   title: string;
   clientName: string;
+  contactName?: string | null;
   phone?: string | null;
   stage: string;
   intentLevel?: "A" | "B" | "C" | null;
@@ -52,6 +59,21 @@ export function LeadCard({
           <p className="truncate text-sm text-[var(--t-secondary)]">
             {lead.title}
           </p>
+          {lead.contactName || lead.phone ? (
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--t-secondary)]">
+              <UserRound aria-hidden="true" size={14} />
+              {lead.contactName ? (
+                <span>{lead.contactName}</span>
+              ) : (
+                <span>本次联系人</span>
+              )}
+              {lead.phone ? (
+                <span className="font-mono text-[var(--t-muted)]">
+                  {lead.phone}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <span className="rounded-full bg-[var(--bg-sunken)] px-2 py-1 text-[11px] text-[var(--t-secondary)]">
               {SALES_LEAD_STAGE_LABELS[lead.stage] ?? lead.stage}
@@ -83,16 +105,19 @@ export function LeadCard({
 
       {canWrite ? (
         <div className="mt-4 grid grid-cols-[1fr_auto_auto] gap-2">
-          <a
-            href={lead.phone ? `tel:${lead.phone}` : undefined}
-            aria-disabled={!lead.phone}
-            className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--teal)] px-3 text-xs font-medium text-white no-underline ${
-              lead.phone ? "" : "pointer-events-none opacity-40"
-            }`}
-          >
-            <Phone aria-hidden="true" size={15} />
-            打电话
-          </a>
+          {lead.phone ? (
+            <a
+              href={`tel:${lead.phone}`}
+              className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--teal)] px-3 text-xs font-medium text-white no-underline"
+            >
+              <Phone aria-hidden="true" size={15} />
+              打电话
+            </a>
+          ) : (
+            <span className="inline-flex min-h-11 items-center justify-center rounded-[9px] bg-[var(--bg-sunken)] px-3 text-xs font-medium text-[var(--t-muted)]">
+              未留电话
+            </span>
+          )}
           <CallOutcomeSheet
             salesLeadId={lead.id}
             clientName={lead.clientName}
