@@ -63,14 +63,14 @@ export async function nextSystemCounterWithClient(
     VALUES (
       ${key},
       jsonb_build_object('value', 1),
-      CURRENT_TIMESTAMP
+      clock_timestamp()
     )
     ON CONFLICT ("key") DO UPDATE SET
       "value" = jsonb_build_object(
         'value',
         COALESCE(("SystemSetting"."value"->>'value')::integer, 0) + 1
       ),
-      "updatedAt" = CURRENT_TIMESTAMP
+      "updatedAt" = clock_timestamp()
     RETURNING
       COALESCE(("SystemSetting"."value"->>'value')::integer, 0)
         AS "nextValue"

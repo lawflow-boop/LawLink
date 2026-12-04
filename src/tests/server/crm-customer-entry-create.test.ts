@@ -429,6 +429,42 @@ function installTransactionBoundaryHarness(options?: {
   return { committed, txWrites, globalWrites };
 }
 
+function installTransactionAwareCodeGenerator(initial = 0) {
+  let persistedCounter = initial;
+  let activeCounter: number | null = null;
+
+  mocks.prisma.$transaction.mockImplementation(
+    async (callback: (tx: typeof mocks.tx) => Promise<unknown>) => {
+      if (activeCounter !== null) {
+        throw new Error("检测到嵌套计数器事务");
+      }
+      activeCounter = persistedCounter;
+      try {
+        const result = await callback(mocks.tx);
+        if (activeCounter === null) {
+          throw new Error("活动事务计数器状态丢失");
+        }
+        persistedCounter = activeCounter;
+        return result;
+      } finally {
+        activeCounter = null;
+      }
+    },
+  );
+
+  mocks.generateClientCodeWithClient.mockImplementation(async (tx) => {
+    if (tx !== mocks.tx || activeCounter === null) {
+      throw new Error("客户编号只能在活动事务内生成");
+    }
+    activeCounter += 1;
+    return `KH-2026-${String(activeCounter).padStart(4, "0")}`;
+  });
+
+  return {
+    getPersistedCounter: () => persistedCounter,
+  };
+}
+
 describe("createSalesCustomerWithLead 企业客户", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -1366,11 +1402,9 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     );
   });
 
-  it("NEW 事务因开放机会 P2002 回滚重试时重新分配客户编号", async () => {
+  it("NEW 事务因开放机会 P2002 回滚重试时仅提交成功编号", async () => {
+    const counter = installTransactionAwareCodeGenerator();
     mocks.tx.client.findMany.mockResolvedValue([]);
-    mocks.generateClientCodeWithClient
-      .mockResolvedValueOnce("KH-2026-0001")
-      .mockResolvedValueOnce("KH-2026-0002");
     mocks.tx.salesLead.create
       .mockRejectedValueOnce(
         uniqueConstraintError({
@@ -1406,7 +1440,8 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       mocks.tx.client.create.mock.calls.map(
         ([input]) => input.data.internalCode,
       ),
-    ).toEqual(["KH-2026-0001", "KH-2026-0002"]);
+    ).toEqual(["KH-2026-0001", "KH-2026-0001"]);
+    expect(counter.getPersistedCounter()).toBe(1);
     expect(mocks.finishOperation).toHaveBeenCalledTimes(1);
   });
 
@@ -1527,10 +1562,8 @@ describe("createSalesCustomerWithLead 企业客户", () => {
   });
 
   it("可协调 P2002 重试耗尽后返回稳定并发错误，不无限重试", async () => {
+    const counter = installTransactionAwareCodeGenerator();
     mocks.tx.client.findMany.mockResolvedValue([]);
-    mocks.generateClientCodeWithClient
-      .mockResolvedValueOnce("KH-2026-0001")
-      .mockResolvedValueOnce("KH-2026-0002");
     mocks.tx.client.create.mockRejectedValue(
       uniqueConstraintError(
         "Client_idType_idNumberBlind_active_key",
@@ -1565,7 +1598,8 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       mocks.tx.client.create.mock.calls.map(
         ([input]) => input.data.internalCode,
       ),
-    ).toEqual(["KH-2026-0001", "KH-2026-0002"]);
+    ).toEqual(["KH-2026-0001", "KH-2026-0001"]);
+    expect(counter.getPersistedCounter()).toBe(0);
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 

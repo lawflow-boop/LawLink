@@ -1570,12 +1570,37 @@ additional file, add that exact path to both the Files list above and this
 **Files:**
 
 - Create: `src/tests/integration/crm-customer-entry.postgres.test.ts`
-- Verify without modification:
+- Update verified transaction implementation:
   `src/lib/system-counter.ts`, `src/server/clients/code-generator.ts`
+- Update focused coverage:
+  `src/tests/lib/system-counter-transaction.test.ts`,
+  `src/tests/server/client-code-generator.test.ts`,
+  `src/tests/server/crm-customer-entry-create.test.ts`
+
+Current implementation scope is the SystemSetting transactional-counter slice:
+
+- Failed outer transactions roll the counter back and do not consume a number.
+- Two increments in one transaction return consecutive values and retain JSONB
+  object shape.
+- Concurrent transactions return each value from `1..N` exactly once.
+- A `connection_limit=1` pool completes an interactive transaction without
+  acquiring a nested counter transaction connection.
+- The persisted `updatedAt` advances when the counter is upserted.
+
+The full end-to-end CRM concurrency matrix below remains required before Task15
+can be called complete. The focused counter integration file does not by itself
+prove Client/SalesLead atomicity, duplicate constraints, replay, or all customer
+relation branches.
 
 **Step 1: Add guarded integration tests**
 
-Follow existing PostgreSQL integration-test guard patterns. Verify:
+Follow existing PostgreSQL integration-test guard patterns. The test database
+URL comes only from `ENTERPRISE_SCHEMA_TEST_DATABASE_URL`; never fall back to
+`DATABASE_URL`. Skip locally only when the dedicated URL is absent. In CI, a
+missing, invalid, non-PostgreSQL, production-looking, or non-test-named database
+URL is a hard failure. A skipped local run is not evidence that the tests pass.
+
+The remaining full CRM integration matrix must verify:
 
 1. Two concurrent enterprise creates for the same enterprise produce:
    - one active Client
@@ -1609,7 +1634,9 @@ Follow existing PostgreSQL integration-test guard patterns. Verify:
 npx vitest run src/tests/integration/crm-customer-entry.postgres.test.ts
 ```
 
-Expected: missing service or failing assertions.
+Expected before implementation: missing service or failing assertions. With no
+local test URL, the command must report an explicit skip and must not be counted
+as a pass.
 
 **Step 3: Fix transaction ordering**
 
@@ -1627,14 +1654,16 @@ Expected: missing service or failing assertions.
   threshold is validated under realistic client volume.
 
 ```powershell
-$env:DATABASE_URL = '<isolated integration database URL>'
-$env:CRM_CUSTOMER_INTEGRATION_POOL_MAX = '1'
+$env:ENTERPRISE_SCHEMA_TEST_DATABASE_URL = '<isolated integration database URL>'
 npx vitest run src/tests/integration/crm-customer-entry.postgres.test.ts
 ```
 
 Expected: pass with PostgreSQL; skip with an explicit message when the guarded
 integration database is not configured. A skipped run is not evidence that the
 restricted-pool scenarios passed.
+
+This task introduces no Prisma migration. It verifies the existing `SystemSetting`
+JSONB counter and caller-owned transaction behavior.
 
 **Step 4: Run green test**
 
@@ -1645,8 +1674,14 @@ npx vitest run src/tests/integration/crm-customer-entry.postgres.test.ts
 **Step 5: Commit**
 
 ```powershell
-git add src/tests/integration/crm-customer-entry.postgres.test.ts src/server/crm/customer-entry
-git commit -m "test: verify sales customer create concurrency"
+git add `
+  docs/plans/2026-12-04-sales-customer-quick-create.md `
+  src/lib/system-counter.ts `
+  src/tests/lib/system-counter-transaction.test.ts `
+  src/tests/server/client-code-generator.test.ts `
+  src/tests/server/crm-customer-entry-create.test.ts `
+  src/tests/integration/crm-customer-entry.postgres.test.ts
+git commit -m "fix: verify transactional customer counters"
 ```
 
 ---
@@ -1911,8 +1946,10 @@ git commit -m "docs: verify sales customer quick create"
 
 Run these 22 files in one Vitest invocation with its default file
 parallelism. The counter/code-generator files are authoritative unit coverage;
-the PostgreSQL integration file is guarded and may explicitly skip without an
-isolated database.
+the PostgreSQL integration file is guarded and may explicitly skip only on a
+local machine without an isolated database. CI must set
+`ENTERPRISE_SCHEMA_TEST_DATABASE_URL`, and the integration file must not skip in
+CI. Missing or invalid CI configuration fails the guard test.
 
 ```powershell
 npx.cmd vitest run `

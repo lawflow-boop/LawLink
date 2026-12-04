@@ -45,7 +45,8 @@ describe("事务局部 SystemSetting 计数器", () => {
     expect(query.text).not.toContain("client-code-counter-2026");
     expect(query.text).toContain('"key", "value", "updatedAt"');
     expect(query.text).toContain(`jsonb_build_object('value', 1)`);
-    expect(query.text).toContain("CURRENT_TIMESTAMP");
+    expect(query.text).toContain("clock_timestamp()");
+    expect(query.text).not.toContain("CURRENT_TIMESTAMP");
     expect(query.text).toContain('ON CONFLICT ("key") DO UPDATE SET');
     expect(query.text).toContain(
       `COALESCE(("SystemSetting"."value"->>'value')::integer, 0) + 1`,
