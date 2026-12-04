@@ -9,6 +9,7 @@ import { blindIdNumber } from "@/lib/clients/id-number-crypto";
 import {
   previewSalesEnterpriseCandidate,
   searchSalesEnterpriseCandidates,
+  searchSalesIndividualDuplicates,
   type SalesCustomerSearchDeps,
 } from "@/server/crm/customer-entry/search";
 
@@ -88,6 +89,7 @@ function createHarness() {
     deps,
     decryptUscc,
     findClients,
+    findIndividualCandidates: findClients,
     findEnterprise,
     requireCrmSession,
     requireEnterpriseSession,
@@ -395,5 +397,183 @@ describe("销售客户企业候选检索", () => {
     });
     expect(JSON.stringify(result)).not.toContain("c1");
     expect(JSON.stringify(result)).not.toContain("c2");
+  });
+});
+
+describe("销售个人客户疑似重复检索", () => {
+  it("要求 crm.write，空姓名和无效手机号均拒绝且不查询", async () => {
+    const denied = createHarness();
+    denied.requireCrmSession.mockRejectedValue(
+      new ActionError("当前岗位无权执行客户经营操作"),
+    );
+
+    await expect(
+      searchSalesIndividualDuplicates(
+        { name: "", phone: "" },
+        denied.deps,
+      ),
+    ).rejects.toThrow("当前岗位无权执行客户经营操作");
+    expect(denied.requireCrmSession).toHaveBeenCalledWith("crm.write");
+    expect(denied.findIndividualCandidates).not.toHaveBeenCalled();
+
+    const invalid = createHarness();
+    await expect(
+      searchSalesIndividualDuplicates(
+        { name: "  ", phone: "123" },
+        invalid.deps,
+      ),
+    ).rejects.toThrow("请至少填写姓名或有效手机号");
+    expect(invalid.findIndividualCandidates).not.toHaveBeenCalled();
+  });
+
+  it("姓名和格式化手机号一致时返回强疑似重复", async () => {
+    const harness = createHarness();
+    harness.findIndividualCandidates.mockResolvedValue([
+      {
+        id: "c1",
+        name: "张三",
+        phone: "138-0000-0000",
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    const result = await searchSalesIndividualDuplicates(
+      { name: " 张三 ", phone: "13800000000" },
+      harness.deps,
+    );
+
+    expect(result.items[0]).toStrictEqual({
+      id: "c1",
+      matchStrength: "STRONG",
+      displayName: "张三",
+      relation: { status: "REUSE", clientId: "c1" },
+    });
+
+    const findArgs = harness.findIndividualCandidates.mock.calls[0][0];
+    expect(findArgs.where).toMatchObject({
+      type: "INDIVIDUAL",
+      deletedAt: null,
+    });
+    expect(findArgs.where.OR).toEqual(
+      expect.arrayContaining([
+        { name: { equals: "张三", mode: "insensitive" } },
+        { phone: { contains: "13800000000" } },
+      ]),
+    );
+    expect(findArgs.take).toBe(10);
+    expect(findArgs.select.salesLeads).toEqual({
+      where: { closedAt: null },
+      select: { id: true, ownerId: true, closedAt: true },
+      take: 1,
+    });
+  });
+
+  it("仅手机号一致时遮罩姓名并标记弱疑似", async () => {
+    const harness = createHarness();
+    harness.findIndividualCandidates.mockResolvedValue([
+      {
+        id: "c1",
+        name: "李四",
+        phone: "138 0000 0000",
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    const result = await searchSalesIndividualDuplicates(
+      { name: "张三", phone: "138-0000-0000" },
+      harness.deps,
+    );
+
+    expect(result.items[0]).toStrictEqual({
+      id: "c1",
+      matchStrength: "WEAK",
+      displayName: "李*",
+      relation: { status: "REUSE", clientId: "c1" },
+    });
+  });
+
+  it("只有姓名时仍按规范化姓名返回强疑似重复", async () => {
+    const harness = createHarness();
+    harness.findIndividualCandidates.mockResolvedValue([
+      {
+        id: "c1",
+        name: "张\u200B三",
+        phone: null,
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    const result = await searchSalesIndividualDuplicates(
+      { name: "张\u200B三", phone: "暂无" },
+      harness.deps,
+    );
+
+    expect(result.items[0]).toMatchObject({
+      id: "c1",
+      matchStrength: "STRONG",
+      displayName: "张三",
+    });
+    const findArgs = harness.findIndividualCandidates.mock.calls[0][0];
+    expect(findArgs.where.OR).toEqual([
+      { name: { equals: "张三", mode: "insensitive" } },
+    ]);
+  });
+
+  it("内存复核过滤误命中且不泄露电话、负责人或线索内部字段", async () => {
+    const harness = createHarness();
+    const otherLeadId = "cmcrmlead000000000099";
+    harness.findIndividualCandidates.mockResolvedValue([
+      {
+        id: "c1",
+        name: "张三",
+        phone: "13800000000",
+        deletedAt: null,
+        notes: "TOP_SECRET_NOTE",
+        idNumber: "TOP_SECRET_ID",
+        salesLeads: [
+          {
+            id: otherLeadId,
+            ownerId: OTHER_USER_ID,
+            closedAt: null,
+          },
+        ],
+      },
+      {
+        id: "c2",
+        name: "李四",
+        phone: "13900000000",
+        deletedAt: null,
+        salesLeads: [],
+      },
+      {
+        id: "deleted-client",
+        name: "张三",
+        phone: "13800000000",
+        deletedAt: new Date("2026-12-01T00:00:00.000Z"),
+        salesLeads: [],
+      },
+    ]);
+
+    const result = await searchSalesIndividualDuplicates(
+      { name: "张三", phone: "13800000000" },
+      harness.deps,
+    );
+
+    expect(result.items).toStrictEqual([
+      {
+        id: "c1",
+        matchStrength: "STRONG",
+        displayName: "张三",
+        relation: { status: "OTHER_OPEN" },
+      },
+    ]);
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain("13800000000");
+    expect(serialized).not.toContain("TOP_SECRET");
+    expect(serialized).not.toContain(OTHER_USER_ID);
+    expect(serialized).not.toContain(otherLeadId);
   });
 });
