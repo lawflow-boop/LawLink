@@ -45,7 +45,7 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
     <div className="mx-auto max-w-3xl space-y-4">
       <header>
         <p className="text-xs font-medium text-[var(--teal)]">客户经营</p>
-        <h1 className="mt-1 text-2xl font-semibold text-foreground">客户</h1>
+        <h1 className="mt-1 text-2xl font-semibold text-foreground">销售机会</h1>
         <p className="mt-1 text-sm text-[var(--t-muted)]">
           共 {overdueOnly ? items.length : data.total} 个销售机会
         </p>
@@ -73,8 +73,8 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
               defaultValue={params.scope ?? "mine"}
               className="mt-1 min-h-11 w-full rounded-[9px] border border-[var(--bd-default)] bg-card px-2 text-sm text-foreground"
             >
-              <option value="mine">我的客户</option>
-              <option value="all">全部可见</option>
+              <option value="mine">我的机会</option>
+              <option value="all">全部可见机会</option>
             </select>
           </label>
           <label className="text-xs text-[var(--t-muted)]">
@@ -121,13 +121,13 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
           className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-[9px] bg-[var(--navy)] text-sm font-medium text-white"
         >
           <SlidersHorizontal aria-hidden="true" size={15} />
-          筛选客户
+          筛选销售机会
         </button>
       </form>
 
       {items.length === 0 ? (
         <div className="rounded-[14px] border border-dashed border-[var(--bd-default)] bg-card px-4 py-10 text-center">
-          <p className="text-sm font-medium text-foreground">没有符合条件的客户</p>
+          <p className="text-sm font-medium text-foreground">没有符合条件的销售机会</p>
           <p className="mt-1 text-xs text-[var(--t-muted)]">
             可放宽筛选条件，或从企业档案和客户资料创建销售机会。
           </p>
@@ -171,7 +171,7 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
         href="/crm/pool"
         className="flex min-h-12 items-center justify-center rounded-[10px] border border-[var(--bd-default)] bg-card text-sm font-medium text-[var(--teal)] no-underline"
       >
-        查看公海客户
+        查看公海机会
       </Link>
     </div>
   );

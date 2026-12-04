@@ -5,15 +5,15 @@ import { usePathname } from "next/navigation";
 import {
   CalendarClock,
   PhoneCall,
+  Target,
   UserRound,
-  Users,
   Waves,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const CRM_LINKS = [
-  { href: "/crm", label: "今日", icon: PhoneCall },
-  { href: "/crm/leads", label: "客户", icon: Users },
+  { href: "/crm", label: "经营", icon: PhoneCall },
+  { href: "/crm/leads", label: "机会", icon: Target },
   { href: "/crm/pool", label: "公海", icon: Waves },
   { href: "/crm/follow-ups", label: "跟进", icon: CalendarClock },
   { href: "/crm/me", label: "我的", icon: UserRound },

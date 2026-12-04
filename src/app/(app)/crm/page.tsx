@@ -101,7 +101,7 @@ export default async function CrmTodayPage() {
           今日行动
         </h1>
         <p className="mt-1 text-sm text-[var(--t-muted)]">
-          先处理逾期和即将进入公海的客户，再安排今天的新机会。
+          先处理逾期和即将进入公海的销售机会，再安排今天的新机会。
         </p>
       </header>
 
@@ -237,18 +237,18 @@ export default async function CrmTodayPage() {
 
       <section className="rounded-[14px] border border-[var(--bd-default)] bg-card p-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-foreground">预警客户</h2>
+          <h2 className="text-sm font-semibold text-foreground">预警销售机会</h2>
           <Link
             href="/crm/leads?scope=mine"
             className="flex min-h-11 items-center text-xs text-[var(--teal)] no-underline"
           >
-            查看客户
+            查看机会
             <ChevronRight aria-hidden="true" size={14} />
           </Link>
         </div>
         {warnings.length === 0 ? (
           <p className="mt-2 text-sm text-[var(--t-muted)]">
-            暂无即将回收的客户。
+            暂无即将回收的销售机会。
           </p>
         ) : (
           <div className="mt-2 space-y-2">

@@ -11,7 +11,7 @@ describe("客户顾问底部导航", () => {
   it("包含五个不超过拇指触达范围的入口", () => {
     render(<MobileBottomNav isClientAdvisor />);
 
-    for (const label of ["今日", "客户", "公海", "跟进", "我的"]) {
+    for (const label of ["经营", "机会", "公海", "跟进", "我的"]) {
       expect(screen.getByRole("link", { name: label })).toBeVisible();
     }
     expect(screen.getByRole("link", { name: "公海" })).toHaveAttribute(
