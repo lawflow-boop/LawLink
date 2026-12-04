@@ -1,0 +1,360 @@
+// @vitest-environment node
+process.env.STORAGE_ENCRYPTION_KEY ??=
+  Buffer.alloc(32, 7).toString("base64");
+
+import { describe, expect, it, vi } from "vitest";
+import { ActionError } from "@/lib/action-error";
+import { blindEnterpriseUscc } from "@/lib/enterprise/contact-crypto";
+import {
+  previewSalesEnterpriseCandidate,
+  searchSalesEnterpriseCandidates,
+  type SalesCustomerSearchDeps,
+} from "@/server/crm/customer-entry/search";
+
+const USER_ID = "cmcrmuser0000000000000001";
+const OTHER_USER_ID = "cmcrmuser0000000000000002";
+const FULL_USCC = "91440300MA5T000001";
+const NOW = new Date("2026-12-04T08:00:00.000Z");
+
+function enterpriseItem(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "cmcrmarchive000000000001",
+    name: "测试企业有限公司",
+    unifiedSocialCreditCode: FULL_USCC,
+    legalRepresentative: "张三",
+    registrationStatus: "存续",
+    province: "广东省",
+    city: "深圳市",
+    district: "南山区",
+    industry: "软件",
+    maskedPrimaryPhone: "***0000",
+    rank: 1000,
+    updatedAt: NOW,
+    ...overrides,
+  };
+}
+
+function clientRow(
+  id: string,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    id,
+    enterpriseArchiveId: "cmcrmarchive000000000001",
+    idType: "USCC",
+    idNumberBlind: blindEnterpriseUscc(FULL_USCC),
+    deletedAt: null,
+    salesLeads: [],
+    ...overrides,
+  };
+}
+
+function createHarness() {
+  const requireCrmSession = vi.fn().mockResolvedValue({
+    session: { user: { id: USER_ID, role: "LAWYER" } },
+    scope: "OWN",
+  });
+  const requireEnterpriseSession = vi.fn().mockResolvedValue({
+    user: { id: USER_ID, role: "LAWYER" },
+  });
+  const searchEnterprises = vi.fn().mockResolvedValue({
+    items: [enterpriseItem()],
+    total: 1,
+    page: 1,
+    pageSize: 30,
+    atLimit: false,
+  });
+  const findClients = vi.fn().mockResolvedValue([]);
+  const findEnterprise = vi.fn();
+  const decryptUscc = vi.fn((ciphertext: string) =>
+    ciphertext === "sealed-uscc" ? FULL_USCC : ciphertext,
+  );
+  const deps = {
+    requireCrmSession,
+    requireEnterpriseSession,
+    searchEnterprises,
+    db: {
+      client: { findMany: findClients },
+      enterpriseArchive: { findFirst: findEnterprise },
+    },
+    decryptUscc,
+  } as unknown as SalesCustomerSearchDeps;
+
+  return {
+    deps,
+    decryptUscc,
+    findClients,
+    findEnterprise,
+    requireCrmSession,
+    requireEnterpriseSession,
+    searchEnterprises,
+  };
+}
+
+describe("销售客户企业候选检索", () => {
+  it("检索企业时要求 crm.write 和 enterprise.read", async () => {
+    const harness = createHarness();
+
+    await searchSalesEnterpriseCandidates(
+      { query: "测试企业" },
+      harness.deps,
+    );
+
+    expect(harness.requireCrmSession).toHaveBeenCalledWith("crm.write");
+    expect(harness.requireEnterpriseSession).toHaveBeenCalledWith(
+      "enterprise.read",
+    );
+    expect(harness.searchEnterprises).toHaveBeenCalledWith({
+      query: "测试企业",
+      page: 1,
+    });
+  });
+
+  it("任一权限缺失时拒绝且不进入企业搜索", async () => {
+    const crmDenied = createHarness();
+    crmDenied.requireCrmSession.mockRejectedValue(
+      new ActionError("当前岗位无权执行客户经营操作"),
+    );
+
+    await expect(
+      searchSalesEnterpriseCandidates(
+        { query: "测试企业" },
+        crmDenied.deps,
+      ),
+    ).rejects.toThrow("当前岗位无权执行客户经营操作");
+    expect(crmDenied.requireEnterpriseSession).not.toHaveBeenCalled();
+    expect(crmDenied.searchEnterprises).not.toHaveBeenCalled();
+
+    const enterpriseDenied = createHarness();
+    enterpriseDenied.requireEnterpriseSession.mockRejectedValue(
+      new ActionError("当前角色无权访问企业档案功能"),
+    );
+
+    await expect(
+      searchSalesEnterpriseCandidates(
+        { query: "测试企业" },
+        enterpriseDenied.deps,
+      ),
+    ).rejects.toThrow("当前角色无权访问企业档案功能");
+    expect(enterpriseDenied.searchEnterprises).not.toHaveBeenCalled();
+  });
+
+  it("单字符查询返回空结果且不检索企业或客户", async () => {
+    const harness = createHarness();
+
+    const result = await searchSalesEnterpriseCandidates(
+      { query: " 企 " },
+      harness.deps,
+    );
+
+    expect(result.items).toEqual([]);
+    expect(result.total).toBe(0);
+    expect(harness.searchEnterprises).not.toHaveBeenCalled();
+    expect(harness.findClients).not.toHaveBeenCalled();
+  });
+
+  it("按企业档案 ID 或 USCC 盲索引批量关联客户并返回安全状态", async () => {
+    const harness = createHarness();
+    const closedAt = new Date("2026-12-01T00:00:00.000Z");
+    harness.findClients.mockResolvedValue([
+      clientRow("c1", {
+        enterpriseArchiveId: null,
+        idNumberBlind: blindEnterpriseUscc(FULL_USCC),
+      }),
+      clientRow("retired-client", {
+        deletedAt: closedAt,
+      }),
+    ]);
+
+    const result = await searchSalesEnterpriseCandidates(
+      { query: " 测试企业有限公司 " },
+      harness.deps,
+    );
+
+    expect(harness.searchEnterprises).toHaveBeenCalledWith({
+      query: "测试企业有限公司",
+      page: 1,
+    });
+    expect(harness.findClients).toHaveBeenCalledTimes(1);
+    const findArgs = harness.findClients.mock.calls[0][0];
+    expect(findArgs.where.OR).toEqual([
+      {
+        enterpriseArchiveId: {
+          in: ["cmcrmarchive000000000001"],
+        },
+      },
+      {
+        idType: "USCC",
+        idNumberBlind: {
+          in: [blindEnterpriseUscc(FULL_USCC)],
+        },
+      },
+    ]);
+    expect(findArgs.select.salesLeads).toEqual({
+      where: { closedAt: null },
+      select: { id: true, ownerId: true, closedAt: true },
+      take: 1,
+    });
+    expect(result.items[0]).toMatchObject({
+      id: "cmcrmarchive000000000001",
+      relation: { status: "REUSE", clientId: "c1" },
+    });
+  });
+
+  it("不返回负责人 ID 或他人机会 ID", async () => {
+    const harness = createHarness();
+    const otherLeadId = "cmcrmlead000000000009";
+    harness.searchEnterprises.mockResolvedValue({
+      items: [
+        enterpriseItem({
+          ownerId: USER_ID,
+          leadId: otherLeadId,
+        }),
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 30,
+      atLimit: false,
+    });
+    harness.findClients.mockResolvedValue([
+      clientRow("c1", {
+        salesLeads: [
+          {
+            id: otherLeadId,
+            ownerId: OTHER_USER_ID,
+            closedAt: null,
+          },
+        ],
+      }),
+    ]);
+
+    const result = await searchSalesEnterpriseCandidates(
+      { query: "测试企业有限公司" },
+      harness.deps,
+    );
+
+    expect(result.items[0].relation).toStrictEqual({
+      status: "OTHER_OPEN",
+    });
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain("ownerId");
+    expect(serialized).not.toContain(USER_ID);
+    expect(serialized).not.toContain(OTHER_USER_ID);
+    expect(serialized).not.toContain(otherLeadId);
+  });
+
+  it("预览重查双权限并只返回列明的公开企业字段", async () => {
+    const harness = createHarness();
+    harness.findEnterprise.mockResolvedValue({
+      id: "cmcrmarchive000000000001",
+      name: "测试企业有限公司",
+      unifiedSocialCreditCodeEncrypted: "sealed-uscc",
+      legalRepresentative: "张三",
+      registrationStatus: "存续",
+      province: "广东省",
+      city: "深圳市",
+      district: "南山区",
+      registeredAddress: "深圳市南山区测试路 1 号",
+      industry: "软件",
+      deletedAt: null,
+      notes: "TOP_SECRET_NOTE",
+      contacts: [{ phone: "TOP_SECRET_CONTACT" }],
+      matters: [{ id: "TOP_SECRET_MATTER" }],
+      clients: [{ internalCode: "TOP_SECRET_CLIENT_LINK" }],
+      phones: [{ last4: "0000" }],
+    });
+    harness.findClients.mockResolvedValue([clientRow("c1")]);
+
+    const result = await previewSalesEnterpriseCandidate(
+      "cmcrmarchive000000000001",
+      harness.deps,
+    );
+
+    expect(harness.requireCrmSession).toHaveBeenCalledWith("crm.write");
+    expect(harness.requireEnterpriseSession).toHaveBeenCalledWith(
+      "enterprise.read",
+    );
+    expect(result).toStrictEqual({
+      id: "cmcrmarchive000000000001",
+      name: "测试企业有限公司",
+      unifiedSocialCreditCode: FULL_USCC,
+      legalRepresentative: "张三",
+      registrationStatus: "存续",
+      province: "广东省",
+      city: "深圳市",
+      district: "南山区",
+      registeredAddress: "深圳市南山区测试路 1 号",
+      industry: "软件",
+      maskedPrimaryPhone: "***0000",
+      relation: { status: "REUSE", clientId: "c1" },
+    });
+
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain("TOP_SECRET");
+    expect(serialized).not.toContain("ownerId");
+    expect(serialized).not.toContain("contacts");
+    expect(serialized).not.toContain("matters");
+    expect(serialized).not.toContain("linkedClients");
+
+    const select = harness.findEnterprise.mock.calls[0][0].select;
+    expect(select).not.toHaveProperty("notes");
+    expect(select).not.toHaveProperty("contacts");
+    expect(select).not.toHaveProperty("matters");
+    expect(select).not.toHaveProperty("clients");
+    expect(select.phones.select).toEqual({ last4: true });
+  });
+
+  it("已删除企业预览抛出企业档案不存在", async () => {
+    const harness = createHarness();
+    harness.findEnterprise.mockResolvedValue({
+      id: "cmcrmarchive000000000001",
+      deletedAt: new Date("2026-12-01T00:00:00.000Z"),
+    });
+
+    await expect(
+      previewSalesEnterpriseCandidate(
+        "cmcrmarchive000000000001",
+        harness.deps,
+      ),
+    ).rejects.toThrow("企业档案不存在");
+    expect(harness.decryptUscc).not.toHaveBeenCalled();
+    expect(harness.findClients).not.toHaveBeenCalled();
+  });
+
+  it("多个有效关联客户返回 MULTIPLE_CLIENTS", async () => {
+    const harness = createHarness();
+    harness.findEnterprise.mockResolvedValue({
+      id: "cmcrmarchive000000000001",
+      name: "测试企业有限公司",
+      unifiedSocialCreditCodeEncrypted: "sealed-uscc",
+      legalRepresentative: "张三",
+      registrationStatus: "存续",
+      province: "广东省",
+      city: "深圳市",
+      district: "南山区",
+      registeredAddress: "深圳市南山区测试路 1 号",
+      industry: "软件",
+      deletedAt: null,
+      phones: [],
+    });
+    harness.findClients.mockResolvedValue([
+      clientRow("c1"),
+      clientRow("c2", {
+        enterpriseArchiveId: "cmcrmarchive000000000001",
+        idNumberBlind: null,
+        idType: "USCC",
+      }),
+    ]);
+
+    const result = await previewSalesEnterpriseCandidate(
+      "cmcrmarchive000000000001",
+      harness.deps,
+    );
+
+    expect(result.relation).toStrictEqual({
+      status: "MULTIPLE_CLIENTS",
+    });
+    expect(JSON.stringify(result)).not.toContain("c1");
+    expect(JSON.stringify(result)).not.toContain("c2");
+  });
+});
