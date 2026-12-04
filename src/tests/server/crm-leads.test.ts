@@ -92,6 +92,106 @@ function customCrmSession(readScope: "OWN" | "ALL", writeScope: "OWN" | "ALL") {
   };
 }
 
+type JsonRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): JsonRecord | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as JsonRecord)
+    : null;
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function findSearchWhere(where: unknown, search: string): JsonRecord {
+  const root = asRecord(where);
+  for (const clause of asArray(root?.AND)) {
+    const record = asRecord(clause);
+    const hasSearchText = asArray(record?.OR).some((branch) => {
+      const title = asRecord(asRecord(branch)?.title);
+      return title?.contains === search;
+    });
+    if (hasSearchText && record) return record;
+  }
+  throw new Error("未找到搜索谓词分支");
+}
+
+function findGuardedPhoneBranch(
+  searchWhere: JsonRecord,
+): JsonRecord {
+  for (const branch of asArray(searchWhere.OR)) {
+    const record = asRecord(branch);
+    if (record && Array.isArray(record.AND)) return record;
+  }
+  throw new Error("未找到受守卫的电话分支");
+}
+
+function isPhonePredicate(value: unknown): boolean {
+  const record = asRecord(value);
+  if (!record) return false;
+  const contactPhone = asRecord(record.contactPhone);
+  if (typeof contactPhone?.contains === "string") return true;
+  const client = asRecord(record.client);
+  const phone = asRecord(client?.phone);
+  return typeof phone?.contains === "string";
+}
+
+function collectPhonePaths(value: unknown, path: unknown[] = []): unknown[][] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => collectPhonePaths(item, [...path, value]));
+  }
+  const record = asRecord(value);
+  if (!record) return [];
+
+  const nextPath = [...path, value];
+  const paths = isPhonePredicate(record) ? [nextPath] : [];
+  for (const child of Object.values(record)) {
+    paths.push(...collectPhonePaths(child, nextPath));
+  }
+  return paths;
+}
+
+function isNonPoolGuard(value: unknown): boolean {
+  const record = asRecord(value);
+  const poolStatus = asRecord(record?.poolStatus);
+  return (
+    Object.keys(record ?? {}).length === 1 &&
+    poolStatus?.not === "POOL" &&
+    Object.keys(poolStatus).length === 1
+  );
+}
+
+function isOwnerGuard(value: unknown, ownerId: string | null): boolean {
+  const record = asRecord(value);
+  if (!record || Object.keys(record).length !== 1) return false;
+  if (ownerId === null) {
+    const owner = asRecord(record.ownerId);
+    return owner?.not === null && Object.keys(owner).length === 1;
+  }
+  return record.ownerId === ownerId;
+}
+
+function phonePredicatesAreGuarded(
+  where: unknown,
+  ownerId: string | null,
+): boolean {
+  const paths = collectPhonePaths(where);
+  return (
+    paths.length === 2 &&
+    paths.every((path) =>
+      path.some((node) => {
+        const record = asRecord(node);
+        const and = asArray(record?.AND);
+        return (
+          and.some(isNonPoolGuard) &&
+          and.some((item) => isOwnerGuard(item, ownerId))
+        );
+      }),
+    )
+  );
+}
+
 describe("SalesLead 输入校验", () => {
   it("新销售机会必须有客户和标题", () => {
     expect(
@@ -496,13 +596,20 @@ describe("SalesLead 服务端行为", () => {
     });
 
     const query = mocks.prisma.salesLead.findMany.mock.calls[0][0];
-    const where = JSON.stringify(query.where);
-    expect(where).toContain('"poolStatus":{"not":"POOL"}');
-    expect(where).toContain(`"ownerId":"${USER_ID}"`);
-    expect(where).toContain('"phone":{"contains":"13800000000"');
-    expect(where).toContain(
-      '"contactPhone":{"contains":"13800000000"',
-    );
+    const searchWhere = findSearchWhere(query.where, "13800000000");
+    expect(findGuardedPhoneBranch(searchWhere)).toEqual({
+      AND: [
+        { poolStatus: { not: "POOL" } },
+        { ownerId: USER_ID },
+        {
+          OR: [
+            { client: { phone: { contains: "13800000000" } } },
+            { contactPhone: { contains: "13800000000" } },
+          ],
+        },
+      ],
+    });
+    expect(phonePredicatesAreGuarded(query.where, USER_ID)).toBe(true);
   });
 
   it("scope=all 且 crm.write=ALL 时 phone predicate 仅守卫已领取 Lead", async () => {
@@ -518,14 +625,20 @@ describe("SalesLead 服务端行为", () => {
     });
 
     const query = mocks.prisma.salesLead.findMany.mock.calls[0][0];
-    const where = JSON.stringify(query.where);
-    expect(where).toContain('"poolStatus":{"not":"POOL"}');
-    expect(where).toContain('"ownerId":{"not":null}');
-    expect(where).not.toContain(`"ownerId":"${USER_ID}"`);
-    expect(where).toContain('"phone":{"contains":"13800000000"');
-    expect(where).toContain(
-      '"contactPhone":{"contains":"13800000000"',
-    );
+    const searchWhere = findSearchWhere(query.where, "13800000000");
+    expect(findGuardedPhoneBranch(searchWhere)).toEqual({
+      AND: [
+        { poolStatus: { not: "POOL" } },
+        { ownerId: { not: null } },
+        {
+          OR: [
+            { client: { phone: { contains: "13800000000" } } },
+            { contactPhone: { contains: "13800000000" } },
+          ],
+        },
+      ],
+    });
+    expect(phonePredicatesAreGuarded(query.where, null)).toBe(true);
   });
 
   it("本人已领取 Lead 可继续按 client.phone 和 contactPhone 搜索", async () => {
@@ -538,12 +651,30 @@ describe("SalesLead 服务端行为", () => {
     });
 
     const query = mocks.prisma.salesLead.findMany.mock.calls[0][0];
-    const where = JSON.stringify(query.where);
-    expect(where).toContain('"poolStatus":{"not":"POOL"}');
-    expect(where).toContain(`"ownerId":"${USER_ID}"`);
-    expect(where).toContain('"phone":{"contains":"13800000000"');
-    expect(where).toContain(
-      '"contactPhone":{"contains":"13800000000"',
-    );
+    const searchWhere = findSearchWhere(query.where, "13800000000");
+    expect(findGuardedPhoneBranch(searchWhere)).toEqual({
+      AND: [
+        { poolStatus: { not: "POOL" } },
+        { ownerId: USER_ID },
+        {
+          OR: [
+            { client: { phone: { contains: "13800000000" } } },
+            { contactPhone: { contains: "13800000000" } },
+          ],
+        },
+      ],
+    });
+    expect(phonePredicatesAreGuarded(query.where, USER_ID)).toBe(true);
+  });
+
+  it("递归守卫器拒绝把 phone predicate 移出受守卫 AND", () => {
+    const unguarded = {
+      OR: [
+        { client: { phone: { contains: "13800000000" } } },
+        { contactPhone: { contains: "13800000000" } },
+      ],
+    };
+
+    expect(phonePredicatesAreGuarded(unguarded, null)).toBe(false);
   });
 });
