@@ -65,6 +65,18 @@
 - `listEnterpriseImportBatches`
 - `getEnterpriseImportBatchStatus`
 
+导入页读取并校验会话后，把同一会话注入批次服务，避免一次页面渲染重复查询会话。
+
+### 旧角色兼容
+
+数据库可能保留已下线的 `enterprise.import` 授权字符串。角色列表读取时统一通过
+`validGrants()` 过滤当前权限目录之外的记录，因此：
+
+- 旧角色不会显示“未知权限”。
+- 编辑表单不会提交已下线权限。
+- 下次保存该角色时，旧权限行被正常替换并清理。
+- 不执行破坏性数据库迁移。
+
 ### UI 入口
 
 - 企业档案页 Server Component 读取当前系统角色。
