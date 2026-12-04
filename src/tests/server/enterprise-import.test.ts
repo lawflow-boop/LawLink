@@ -81,15 +81,11 @@ describe("企业导入安全摘要", () => {
 });
 
 describe("企业导入入口契约", () => {
-  it("权限目录注册企业导入全所权限", () => {
+  it("企业导入不再是可配置业务权限", () => {
     const matches = PERMISSIONS.filter(
       (item) => item.key === "enterprise.import",
     );
-    expect(matches).toHaveLength(1);
-    expect(matches[0]).toMatchObject({
-      group: "企业档案",
-      scopes: ["ALL"],
-    });
+    expect(matches).toHaveLength(0);
   });
 
   it("预览在解析前拒绝非标准 MIME 类型", async () => {

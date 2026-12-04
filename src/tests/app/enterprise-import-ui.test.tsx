@@ -62,8 +62,6 @@ import {
 } from "@/lib/enterprise/import-policy";
 import {
   adminNavigation,
-  adminWorkspaceHomeHref,
-  adminWorkspaceModeLabel,
   canSeeAdminNavItem,
 } from "@/components/layout/admin-shell";
 
@@ -743,7 +741,7 @@ describe("企业档案导入历史", () => {
 });
 
 describe("企业档案导入权限", () => {
-  it("系统接入导航仅对 enterprise.import 可见", () => {
+  it("系统接入导航仅对系统超级管理员可见", () => {
     const group = adminNavigation.find((entry) =>
       entry.items.some((item) => item.href === "/admin/enterprise-import"),
     );
@@ -755,23 +753,20 @@ describe("企业档案导入权限", () => {
 
     expect(
       canSeeAdminNavItem(item!, {
-        canImportEnterprise: true,
-        canUseAdminWorkspace: false,
-        isSystemAdmin: false,
+        canUseAdminWorkspace: true,
+        isSystemAdmin: true,
       }),
     ).toBe(true);
     expect(
       canSeeAdminNavItem(item!, {
-        canImportEnterprise: false,
         canUseAdminWorkspace: true,
-        isSystemAdmin: true,
+        isSystemAdmin: false,
       }),
     ).toBe(false);
     expect(
       canSeeAdminNavItem(item!, {
-        canImportEnterprise: false,
-        canUseAdminWorkspace: true,
-        isSystemAdmin: false,
+        canUseAdminWorkspace: false,
+        isSystemAdmin: true,
       }),
     ).toBe(false);
 
@@ -780,45 +775,22 @@ describe("企业档案导入权限", () => {
       .find((entry) => entry.href === "/admin");
     expect(
       canSeeAdminNavItem(overview!, {
-        canImportEnterprise: true,
-        canUseAdminWorkspace: false,
-        isSystemAdmin: false,
-      }),
-    ).toBe(false);
-    expect(
-      canSeeAdminNavItem(overview!, {
-        canImportEnterprise: false,
         canUseAdminWorkspace: true,
         isSystemAdmin: false,
       }),
     ).toBe(true);
-    expect(adminWorkspaceHomeHref(false)).toBe(
-      "/admin/enterprise-import",
-    );
-    expect(adminWorkspaceHomeHref(true)).toBe("/admin");
-    expect(adminWorkspaceModeLabel(false)).toBe("数据导入模式");
-    expect(adminWorkspaceModeLabel(true)).toBe("系统管理模式");
   });
 
-  it("页面未登录 redirect 登录，lawyer/manager-only 无权限 redirect /admin", async () => {
+  it("页面未登录 redirect 登录，非超级管理员 redirect /admin", async () => {
     mocks.getSession.mockResolvedValueOnce(null);
     await expect(EnterpriseImportPage()).rejects.toThrow("REDIRECT:/login");
 
     for (const user of [
       { id: "u1", role: "LAWYER" },
       { id: "u2", role: "LAWYER", managerAuthorized: true },
-    ]) {
-      mocks.getSession.mockResolvedValueOnce({ user });
-      await expect(EnterpriseImportPage()).rejects.toThrow("REDIRECT:/admin");
-    }
-    expect(mocks.list).not.toHaveBeenCalled();
-  });
-
-  it("principal 与 custom import 用户可加载最近20批历史", async () => {
-    for (const user of [
-      { id: "u1", role: "PRINCIPAL_LAWYER" },
+      { id: "u3", role: "PRINCIPAL_LAWYER" },
       {
-        id: "u2",
+        id: "u4",
         role: "CUSTOM",
         rolePermissions: [
           { permissionKey: "enterprise.import", scope: "ALL" },
@@ -826,13 +798,30 @@ describe("企业档案导入权限", () => {
       },
     ]) {
       mocks.getSession.mockResolvedValueOnce({ user });
-      const page = await EnterpriseImportPage();
-      expect(page).toBeTruthy();
-      expect(mocks.list).toHaveBeenLastCalledWith({ take: 20 });
+      await expect(EnterpriseImportPage()).rejects.toThrow("REDIRECT:/admin");
     }
+    expect(mocks.list).not.toHaveBeenCalled();
   });
 
-  it("仅企业导入权限用户访问 /admin 时转到企业导入页", async () => {
+  it("系统超级管理员可加载最近20批历史", async () => {
+    mocks.getSession.mockResolvedValueOnce({
+      user: {
+        id: "admin-1",
+        role: "CUSTOM",
+        systemRole: "SUPER_ADMIN",
+      },
+    });
+    const page = await EnterpriseImportPage();
+    expect(page).toBeTruthy();
+    expect(mocks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        take: 20,
+        requireEnterpriseImportAdmin: expect.any(Function),
+      }),
+    );
+  });
+
+  it("遗留企业导入权限用户访问 /admin 时转到个人设置", async () => {
     mocks.getSession.mockResolvedValueOnce({
       user: {
         id: "u-import",
@@ -843,7 +832,7 @@ describe("企业档案导入权限", () => {
       },
     });
     await expect(AdminHomePage()).rejects.toThrow(
-      "REDIRECT:/admin/enterprise-import",
+      "REDIRECT:/settings/profile",
     );
   });
 });

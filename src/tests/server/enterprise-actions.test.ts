@@ -532,7 +532,17 @@ describe("企业搜索服务", () => {
 const PII_PHONE = "13800000000";
 
 describe("企业导入批次服务", () => {
-  function createBatchHarness(role = "PRINCIPAL_LAWYER") {
+  function requireImportAdmin() {
+    return vi.fn(async () => ({
+      user: {
+        id: "admin-1",
+        role: "CUSTOM",
+        systemRole: "SUPER_ADMIN",
+      },
+    }));
+  }
+
+  function createBatchHarness() {
     const findMany = vi.fn(
       async (
         _args: Parameters<
@@ -561,7 +571,7 @@ describe("企业导入批次服务", () => {
       },
     );
     const deps = {
-      requireEnterpriseSession: requireFor(role),
+      requireEnterpriseImportAdmin: requireImportAdmin(),
       db: {
         enterpriseImportBatch: { findMany },
       },
@@ -570,13 +580,21 @@ describe("企业导入批次服务", () => {
     return { deps, findMany };
   }
 
-  it("只接受 enterprise.import，read-only 角色拒绝", async () => {
-    const readOnly = createBatchHarness("CLIENT_ADVISOR");
+  it("统一导入守卫拒绝时不读取数据库", async () => {
+    const findMany = vi.fn();
+    const requireEnterpriseImportAdmin = vi.fn(async () => {
+      throw new ActionError("仅系统超级管理员可导入企业档案");
+    });
 
     await expect(
-      listEnterpriseImportBatches(readOnly.deps),
-    ).rejects.toThrow("无权访问企业档案");
-    expect(readOnly.findMany).not.toHaveBeenCalled();
+      listEnterpriseImportBatches({
+        requireEnterpriseImportAdmin,
+        db: {
+          enterpriseImportBatch: { findMany },
+        },
+      }),
+    ).rejects.toThrow("仅系统超级管理员可导入企业档案");
+    expect(findMany).not.toHaveBeenCalled();
   });
 
   it("返回安全批次元数据且不返回 storagePath、hash 或原始 issues", async () => {
@@ -584,9 +602,7 @@ describe("企业导入批次服务", () => {
 
     const batches = await listEnterpriseImportBatches(harness.deps);
 
-    expect(harness.deps.requireEnterpriseSession).toHaveBeenCalledWith(
-      "enterprise.import",
-    );
+    expect(harness.deps.requireEnterpriseImportAdmin).toHaveBeenCalledOnce();
     expect(batches).toEqual([
       {
         id: "batch-1",

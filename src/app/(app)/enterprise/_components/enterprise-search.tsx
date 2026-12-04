@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Building2,
+  FileSpreadsheet,
   Filter,
   LoaderCircle,
   RotateCcw,
@@ -98,7 +100,11 @@ function groupResults(items: EnterpriseSearchItem[]): ResultGroup[] {
   return groups.filter((group) => group.items.length > 0);
 }
 
-export function EnterpriseSearch() {
+export function EnterpriseSearch({
+  canImportEnterprise = false,
+}: {
+  canImportEnterprise?: boolean;
+}) {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -198,6 +204,16 @@ export function EnterpriseSearch() {
       <PageHeader
         title="企业档案"
         sub="按企业名称、简称、统一社会信用代码、完整电话或法定代表人检索。"
+        actions={
+          canImportEnterprise ? (
+            <Button asChild size="sm" variant="outline">
+              <Link href="/admin/enterprise-import">
+                <FileSpreadsheet aria-hidden />
+                导入爱企查数据
+              </Link>
+            </Button>
+          ) : undefined
+        }
       />
 
       <section className="card mb-4 min-w-0 p-4 sm:p-5" aria-labelledby="enterprise-search-title">

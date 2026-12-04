@@ -11,6 +11,7 @@ import {
   enterprisePhoneRevealValueLockQuery,
   getEnterpriseSession,
   isEnterpriseAccessDenied,
+  requireEnterpriseImportAdmin,
   requireEnterpriseSession,
   revealEnterpriseEmail,
   revealEnterprisePhone,
@@ -281,6 +282,47 @@ function renderSql(query: Prisma.Sql) {
 }
 
 describe("企业档案服务端授权", () => {
+  it("企业导入统一守卫只接受系统超级管理员", async () => {
+    const adminSource = vi.fn(async () => ({
+      user: {
+        id: "admin-1",
+        role: "CUSTOM",
+        systemRole: "SUPER_ADMIN",
+      },
+    }));
+
+    await expect(
+      requireEnterpriseImportAdmin({
+        requireSystemAdmin: adminSource,
+      }),
+    ).resolves.toMatchObject({
+      user: { id: "admin-1", systemRole: "SUPER_ADMIN" },
+    });
+    expect(adminSource).toHaveBeenCalledOnce();
+  });
+
+  it("企业导入统一守卫对非超级管理员 fail-closed", async () => {
+    const stalePermissionSource = vi.fn(async () => ({
+      user: {
+        id: "user-1",
+        role: "CUSTOM",
+        rolePermissions: [
+          {
+            permissionKey: "enterprise.import",
+            scope: "ALL",
+          } as RoleGrant,
+        ],
+        systemRole: null,
+      },
+    }));
+
+    await expect(
+      requireEnterpriseImportAdmin({
+        requireSystemAdmin: stalePermissionSource,
+      }),
+    ).rejects.toThrow("仅系统超级管理员可导入企业档案");
+  });
+
   it("API-safe helper 未登录返回 null，不触发 redirect", async () => {
     const lookup = vi.fn(async () => null);
 

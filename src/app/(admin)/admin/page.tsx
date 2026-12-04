@@ -1,10 +1,9 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, BellRing, BookOpenCheck, Bot, Building2, FileUp, KeyRound, Layers, ListChecks, Package, ScrollText, ShieldCheck, Users } from "lucide-react";
+import { ArrowRight, BellRing, BookOpenCheck, Bot, Building2, FileSpreadsheet, FileUp, KeyRound, Layers, ListChecks, Package, ScrollText, ShieldCheck, Users } from "lucide-react";
 
 import { getSession } from "@/lib/auth/session";
 import { canEnterAdminWorkspace, isSystemAdmin } from "@/lib/auth/system-role";
-import { enterpriseScopeFor } from "@/lib/roles/catalog";
 import { PageHeader } from "@/components/patterns/moan";
 
 const adminGroups = [
@@ -35,7 +34,8 @@ const adminGroups = [
       { href: "/admin/ai", label: "AI 与元典", icon: Bot },
       { href: "/admin/express", label: "快递接入", icon: Package },
       { href: "/admin/reminders", label: "期限规则库", icon: BellRing },
-      { href: "/admin/import", label: "批量导入", icon: FileUp }
+      { href: "/admin/import", label: "批量导入", icon: FileUp },
+      { href: "/admin/enterprise-import", label: "企业档案导入", icon: FileSpreadsheet }
     ]
   },
   {
@@ -49,11 +49,8 @@ export default async function AdminHomePage() {
   const session = await getSession();
   if (!session?.user) redirect("/login");
   const canUseAdminWorkspace = canEnterAdminWorkspace(session.user);
-  const canImportEnterprise = Boolean(
-    enterpriseScopeFor(session.user, "enterprise.import"),
-  );
-  if (!canUseAdminWorkspace && canImportEnterprise) {
-    redirect("/admin/enterprise-import");
+  if (!canUseAdminWorkspace) {
+    redirect("/settings/profile");
   }
   const systemAdmin = isSystemAdmin(session.user);
   const { TextBackfillCard } = await import("./_components/text-backfill-card");

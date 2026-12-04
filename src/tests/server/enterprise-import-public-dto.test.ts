@@ -6,11 +6,11 @@ const mocks = vi.hoisted(() => ({
   apply: vi.fn(),
   getStatus: vi.fn(),
   preview: vi.fn(),
-  requireSession: vi.fn(),
+  requireSystemAdmin: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/session", () => ({
-  requireSession: mocks.requireSession,
+  requireSystemAdmin: mocks.requireSystemAdmin,
 }));
 vi.mock("@/server/enterprise/importer", () => ({
   applyEnterpriseImport: mocks.apply,
@@ -93,8 +93,12 @@ function internalSummary(): EnterpriseImportSummary {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.requireSession.mockResolvedValue({
-    user: { id: "user-1", role: "PRINCIPAL_LAWYER" },
+  mocks.requireSystemAdmin.mockResolvedValue({
+    user: {
+      id: "admin-1",
+      role: "CUSTOM",
+      systemRole: "SUPER_ADMIN",
+    },
   });
   mocks.preview.mockResolvedValue(internalSummary());
   mocks.apply.mockResolvedValue({

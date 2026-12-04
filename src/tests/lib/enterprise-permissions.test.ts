@@ -13,7 +13,6 @@ import {
 const enterpriseKeys = [
   "enterprise.read",
   "enterprise.write",
-  "enterprise.import",
   "enterprise.export",
   "enterprise.sensitive.reveal",
 ] as const;
@@ -23,10 +22,13 @@ function user(role: string, rolePermissions?: RoleGrant[], managerAuthorized = f
 }
 
 describe("企业档案权限", () => {
-  it("五个企业权限各注册一次，且保留既有 import", () => {
+  it("四个普通企业权限各注册一次，导入不再可配置", () => {
     for (const key of enterpriseKeys) {
       expect(PERMISSIONS.filter((permission) => permission.key === key)).toHaveLength(1);
     }
+    expect(
+      PERMISSIONS.some((permission) => permission.key === "enterprise.import"),
+    ).toBe(false);
   });
 
   it("客户顾问可读并仅对本人企业揭开敏感联系方式", () => {
@@ -39,12 +41,11 @@ describe("企业档案权限", () => {
     expect(
       enterpriseScopeFor(advisor, "enterprise.sensitive.reveal"),
     ).toBe("OWN");
-    expect(enterpriseScopeFor(advisor, "enterprise.import")).toBeUndefined();
     expect(enterpriseScopeFor(advisor, "enterprise.write")).toBeUndefined();
     expect(enterpriseScopeFor(advisor, "enterprise.export")).toBeUndefined();
   });
 
-  it("合伙人获得完整企业权限", () => {
+  it("合伙人获得四项普通企业权限但不含导入", () => {
     const principal = user("PRINCIPAL_LAWYER");
 
     for (const key of enterpriseKeys) {
@@ -53,6 +54,11 @@ describe("企业档案权限", () => {
     expect(
       PRINCIPAL_ENTERPRISE_GRANTS.map((grant) => grant.permissionKey),
     ).toEqual(enterpriseKeys);
+    expect(
+      PRINCIPAL_ENTERPRISE_GRANTS.some(
+        (grant) => grant.permissionKey === "enterprise.import",
+      ),
+    ).toBe(false);
   });
 
   it.each([
@@ -71,12 +77,14 @@ describe("企业档案权限", () => {
   it("自定义角色严格按配置获得范围", () => {
     const custom = user("CUSTOM", [
       { permissionKey: "enterprise.read", scope: "ALL" },
-      { permissionKey: "enterprise.import", scope: "ALL" },
+      {
+        permissionKey: "enterprise.import",
+        scope: "ALL",
+      } as unknown as RoleGrant,
       { permissionKey: "enterprise.sensitive.reveal", scope: "OWN" },
     ]);
 
     expect(enterpriseScopeFor(custom, "enterprise.read")).toBe("ALL");
-    expect(enterpriseScopeFor(custom, "enterprise.import")).toBe("ALL");
     expect(
       enterpriseScopeFor(custom, "enterprise.sensitive.reveal"),
     ).toBe("OWN");
@@ -89,7 +97,10 @@ describe("企业档案权限", () => {
       "LAWYER",
       [
         { permissionKey: "enterprise.write", scope: "ALL" },
-        { permissionKey: "enterprise.import", scope: "ALL" },
+        {
+          permissionKey: "enterprise.import",
+          scope: "ALL",
+        } as unknown as RoleGrant,
         { permissionKey: "enterprise.export", scope: "ALL" },
         { permissionKey: "enterprise.sensitive.reveal", scope: "ALL" },
       ],
@@ -111,6 +122,9 @@ describe("企业档案权限", () => {
         1,
       );
     }
+    expect(
+      grants.some((grant) => grant.permissionKey === "enterprise.import"),
+    ).toBe(false);
   });
 
   it("客户顾问复制模板合并 CRM 与企业固定权限", () => {

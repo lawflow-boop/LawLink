@@ -17,7 +17,7 @@ import {
   canSeeEnterpriseNavigation,
   primaryNav,
 } from "@/components/layout/nav-config";
-import type { RoleUser } from "@/lib/roles/catalog";
+import type { RoleGrant, RoleUser } from "@/lib/roles/catalog";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -48,7 +48,12 @@ describe("企业档案导航", () => {
     [
       {
         role: "CUSTOM",
-        rolePermissions: [{ permissionKey: "enterprise.import", scope: "ALL" }],
+        rolePermissions: [
+          {
+            permissionKey: "enterprise.import",
+            scope: "ALL",
+          } as unknown as RoleGrant,
+        ],
       },
       false,
     ],

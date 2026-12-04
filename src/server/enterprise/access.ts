@@ -1,7 +1,12 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
-import { getSession, requireSession } from "@/lib/auth/session";
+import {
+  getSession,
+  requireSession,
+  requireSystemAdmin,
+} from "@/lib/auth/session";
+import { isSystemAdmin } from "@/lib/auth/system-role";
 import {
   decryptEnterpriseContact,
 } from "@/lib/enterprise/contact-crypto";
@@ -14,7 +19,11 @@ import {
 import { auditTx } from "@/server/audit";
 
 export type EnterpriseSession = {
-  user: RoleUser & { id: string };
+  user: RoleUser & { id: string; systemRole?: string | null };
+};
+
+export type EnterpriseImportAdminDeps = {
+  requireSystemAdmin?: () => Promise<EnterpriseSession>;
 };
 
 export type EnterpriseSessionSource = (
@@ -112,6 +121,7 @@ export type EnterpriseEmailRevealDeps = {
 };
 
 const ENTERPRISE_ACCESS_DENIED = "当前角色无权访问企业档案功能";
+const ENTERPRISE_IMPORT_ADMIN_REQUIRED = "仅系统超级管理员可导入企业档案";
 const ENTERPRISE_REVEAL_DENIED = "当前角色无权查看该企业联系方式";
 const ENTERPRISE_CONTACT_ID_INVALID = "企业联系方式编号无效";
 const ENTERPRISE_CONTACT_READ_FAILED = "企业联系方式读取失败";
@@ -152,6 +162,24 @@ function enterpriseSessionFor(
 ): EnterpriseSession {
   if (!session?.user?.id || !enterpriseScopeFor(session.user, permission)) {
     throw new ActionError(ENTERPRISE_ACCESS_DENIED);
+  }
+  return { user: session.user };
+}
+
+export async function requireEnterpriseImportAdmin(
+  deps: EnterpriseImportAdminDeps = {},
+): Promise<EnterpriseSession> {
+  let session: EnterpriseSession;
+  try {
+    session = await (deps.requireSystemAdmin ?? requireSystemAdmin)();
+  } catch (error) {
+    if (error instanceof ActionError) {
+      throw new ActionError(ENTERPRISE_IMPORT_ADMIN_REQUIRED);
+    }
+    throw error;
+  }
+  if (!isSystemAdmin(session.user)) {
+    throw new ActionError(ENTERPRISE_IMPORT_ADMIN_REQUIRED);
   }
   return { user: session.user };
 }

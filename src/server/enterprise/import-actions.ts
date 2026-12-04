@@ -17,10 +17,10 @@ import {
   applyEnterpriseImport,
   previewEnterpriseImport,
 } from "@/server/enterprise/importer";
-import { requireEnterpriseSession } from "@/server/enterprise/access";
+import { requireEnterpriseImportAdmin } from "@/server/enterprise/access";
 
 async function requireEnterpriseImporter() {
-  return requireEnterpriseSession("enterprise.import");
+  return requireEnterpriseImportAdmin();
 }
 
 const pollEnterpriseImportSchema = z
@@ -68,12 +68,15 @@ export async function applyEnterpriseImportAction(input: {
 export async function pollEnterpriseImportBatchAction(input: {
   batchId: string;
 }): Promise<PublicEnterpriseImportSummary | null> {
+  const session = await requireEnterpriseImporter();
   const parsed = pollEnterpriseImportSchema.safeParse(input);
   if (!parsed.success) {
     throw new ActionError("企业导入批次参数无效");
   }
   const status = await getEnterpriseImportBatchStatus({
     batchId: parsed.data.batchId,
+  }, {
+    requireEnterpriseImportAdmin: async () => session,
   });
   return status ? toPublicEnterpriseImportSummary(status) : null;
 }

@@ -1,18 +1,21 @@
 import { redirect } from "next/navigation";
 import { AdminPageHeader } from "@/components/layout/admin-page-header";
 import { getSession } from "@/lib/auth/session";
-import { enterpriseScopeFor } from "@/lib/roles/catalog";
+import { isSystemAdmin } from "@/lib/auth/system-role";
 import { listEnterpriseImportBatches } from "@/server/enterprise/actions";
 import { EnterpriseImportView } from "./_components/enterprise-import-view";
 
 export default async function EnterpriseImportPage() {
   const session = await getSession();
   if (!session?.user) redirect("/login");
-  if (!enterpriseScopeFor(session.user, "enterprise.import")) {
+  if (!isSystemAdmin(session.user)) {
     redirect("/admin");
   }
 
-  const history = await listEnterpriseImportBatches({ take: 20 });
+  const history = await listEnterpriseImportBatches({
+    take: 20,
+    requireEnterpriseImportAdmin: async () => ({ user: session.user }),
+  });
   return (
     <div className="space-y-5">
       <AdminPageHeader

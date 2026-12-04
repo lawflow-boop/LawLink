@@ -53,6 +53,32 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("企业档案直达页面权限", () => {
+  it("按系统角色决定是否向企业档案页传入导入入口", async () => {
+    mocks.requireEnterpriseSession.mockResolvedValueOnce({
+      user: {
+        id: "admin-1",
+        role: "CUSTOM",
+        systemRole: "SUPER_ADMIN",
+      },
+    });
+    const adminPage = await EnterprisePage();
+    expect(adminPage).toMatchObject({
+      props: { canImportEnterprise: true },
+    });
+
+    mocks.requireEnterpriseSession.mockResolvedValueOnce({
+      user: {
+        id: "principal-1",
+        role: "PRINCIPAL_LAWYER",
+        systemRole: null,
+      },
+    });
+    const principalPage = await EnterprisePage();
+    expect(principalPage).toMatchObject({
+      props: { canImportEnterprise: false },
+    });
+  });
+
   it("已登录无 enterprise.read 时搜索页进入真实 forbidden 边界", async () => {
     mocks.requireEnterpriseSession.mockRejectedValueOnce(
       new ActionError(ACCESS_DENIED),

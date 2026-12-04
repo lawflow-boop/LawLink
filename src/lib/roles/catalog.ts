@@ -15,7 +15,6 @@ export const PERMISSIONS = [
   { key: "crm.analytics", label: "查看客户经营分析", group: "客户经营", scopes: ["OWN", "ALL"] },
   { key: "enterprise.read", label: "查看企业档案", group: "企业档案", scopes: ["ALL"] },
   { key: "enterprise.write", label: "维护企业档案", group: "企业档案", scopes: ["ALL"] },
-  { key: "enterprise.import", label: "导入企业档案", group: "企业档案", scopes: ["ALL"] },
   { key: "enterprise.export", label: "导出企业档案", group: "企业档案", scopes: ["ALL"] },
   { key: "enterprise.sensitive.reveal", label: "查看完整企业联系方式", group: "企业档案", scopes: ["OWN", "ALL"] },
   { key: "documents.read", label: "查看材料目录", group: "材料", scopes: ["OWN"] },
@@ -85,7 +84,6 @@ export const CLIENT_ADVISOR_ENTERPRISE_GRANTS: RoleGrant[] = [
 export const PRINCIPAL_ENTERPRISE_GRANTS: RoleGrant[] = [
   { permissionKey: "enterprise.read", scope: "ALL" },
   { permissionKey: "enterprise.write", scope: "ALL" },
-  { permissionKey: "enterprise.import", scope: "ALL" },
   { permissionKey: "enterprise.export", scope: "ALL" },
   { permissionKey: "enterprise.sensitive.reveal", scope: "ALL" },
 ];
@@ -138,7 +136,9 @@ export function hasCrmPermission(user: RoleUser, key: CrmPermissionKey): boolean
   return Boolean(crmScopeFor(user, key));
 }
 export function validGrants(rows: { permissionKey: string; scope: string }[]): RoleGrant[] {
-  return rows.filter(row => PERMISSIONS.some(p => p.key === row.permissionKey && (p.scopes as readonly string[]).includes(row.scope))) as RoleGrant[];
+  return rows
+    .filter(row => PERMISSIONS.some(p => p.key === row.permissionKey && (p.scopes as readonly string[]).includes(row.scope)))
+    .map(row => ({ permissionKey: row.permissionKey as PermissionKey, scope: row.scope as RoleScope }));
 }
 /**
  * 读取授权范围。
@@ -154,7 +154,7 @@ export function scopeFor(user: RoleUser, key: PermissionKey): RoleScope | undefi
 }
 /**
  * 企业档案使用独立的内置角色矩阵。
- * managerAuthorized 合成的 rolePermissions 不得自动扩大企业写、导入、导出或敏感查看。
+ * managerAuthorized 合成的 rolePermissions 不得自动扩大企业写、导出或敏感查看。
  */
 export function enterpriseScopeFor(
   user: RoleUser,

@@ -68,6 +68,19 @@ afterEach(() => {
 });
 
 describe("企业档案搜索", () => {
+  it("仅超级管理员显示爱企查导入入口", () => {
+    const { rerender } = render(<EnterpriseSearch canImportEnterprise />);
+
+    expect(
+      screen.getByRole("link", { name: "导入爱企查数据" }),
+    ).toHaveAttribute("href", "/admin/enterprise-import");
+
+    rerender(<EnterpriseSearch canImportEnterprise={false} />);
+    expect(
+      screen.queryByRole("link", { name: "导入爱企查数据" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("搜索框有可见标签和可访问名称，空结果显示下一步建议", async () => {
     render(<EnterpriseSearch />);
 

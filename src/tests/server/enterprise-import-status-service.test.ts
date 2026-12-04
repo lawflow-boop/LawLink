@@ -49,16 +49,20 @@ describe("企业导入批次状态服务", () => {
     const db = {
       enterpriseImportBatch: { findUnique },
     } as unknown as EnterpriseImportBatchStatusDatabase;
-    const requireEnterpriseSession = vi.fn(async () => ({
-      user: { id: "user-1", role: "PRINCIPAL_LAWYER" },
+    const requireEnterpriseImportAdmin = vi.fn(async () => ({
+      user: {
+        id: "admin-1",
+        role: "CUSTOM",
+        systemRole: "SUPER_ADMIN",
+      },
     }));
 
     const result = await getEnterpriseImportBatchStatus(
       { batchId: " batch-1 " },
-      { db, requireEnterpriseSession },
+      { db, requireEnterpriseImportAdmin },
     );
 
-    expect(requireEnterpriseSession).toHaveBeenCalledWith("enterprise.import");
+    expect(requireEnterpriseImportAdmin).toHaveBeenCalledOnce();
     expect(findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "batch-1" } }),
     );
@@ -100,22 +104,44 @@ describe("企业导入批次状态服务", () => {
     const db = {
       enterpriseImportBatch: { findUnique },
     } as unknown as EnterpriseImportBatchStatusDatabase;
-    const requireEnterpriseSession = vi.fn(async () => ({
-      user: { id: "user-1", role: "PRINCIPAL_LAWYER" },
+    const requireEnterpriseImportAdmin = vi.fn(async () => ({
+      user: {
+        id: "admin-1",
+        role: "CUSTOM",
+        systemRole: "SUPER_ADMIN",
+      },
     }));
 
     await expect(
       getEnterpriseImportBatchStatus(
         { batchId: "   " },
-        { db, requireEnterpriseSession },
+        { db, requireEnterpriseImportAdmin },
       ),
     ).rejects.toThrow("企业导入批次参数无效");
     expect(findUnique).not.toHaveBeenCalled();
     await expect(
       getEnterpriseImportBatchStatus(
         { batchId: "missing" },
-        { db, requireEnterpriseSession },
+        { db, requireEnterpriseImportAdmin },
       ),
     ).resolves.toBeNull();
+  });
+
+  it("批次守卫拒绝时不读取数据库", async () => {
+    const findUnique = vi.fn(async () => null);
+    const db = {
+      enterpriseImportBatch: { findUnique },
+    } as unknown as EnterpriseImportBatchStatusDatabase;
+    const requireEnterpriseImportAdmin = vi.fn(async () => {
+      throw new Error("仅系统超级管理员可导入企业档案");
+    });
+
+    await expect(
+      getEnterpriseImportBatchStatus(
+        { batchId: "batch-1" },
+        { db, requireEnterpriseImportAdmin },
+      ),
+    ).rejects.toThrow("仅系统超级管理员可导入企业档案");
+    expect(findUnique).not.toHaveBeenCalled();
   });
 });

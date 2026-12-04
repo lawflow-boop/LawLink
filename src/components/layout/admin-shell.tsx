@@ -33,7 +33,6 @@ export type AdminNavItem = {
   label: string;
   icon: typeof LayoutDashboard;
   adminOnly?: boolean;
-  enterpriseImportOnly?: boolean;
 };
 
 export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = [
@@ -72,7 +71,7 @@ export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = 
         href: "/admin/enterprise-import",
         label: "企业档案导入",
         icon: FileSpreadsheet,
-        enterpriseImportOnly: true
+        adminOnly: true
       }
     ]
   },
@@ -90,21 +89,11 @@ export function canSeeAdminNavItem(
   item: AdminNavItem,
   access: {
     isSystemAdmin: boolean;
-    canImportEnterprise: boolean;
     canUseAdminWorkspace: boolean;
   },
 ) {
-  if (item.enterpriseImportOnly) return access.canImportEnterprise;
   if (!access.canUseAdminWorkspace) return false;
   return access.isSystemAdmin || !item.adminOnly;
-}
-
-export function adminWorkspaceHomeHref(canUseAdminWorkspace: boolean) {
-  return canUseAdminWorkspace ? "/admin" : "/admin/enterprise-import";
-}
-
-export function adminWorkspaceModeLabel(canUseAdminWorkspace: boolean) {
-  return canUseAdminWorkspace ? "系统管理模式" : "数据导入模式";
 }
 
 export function AdminShell({
@@ -112,14 +101,12 @@ export function AdminShell({
   firmName,
   user,
   isSystemAdmin,
-  canImportEnterprise,
   canUseAdminWorkspace
 }: {
   children: React.ReactNode;
   firmName: string;
   user: { name: string; roleName: string; avatar?: string | null };
   isSystemAdmin: boolean;
-  canImportEnterprise: boolean;
   canUseAdminWorkspace: boolean;
 }) {
   const pathname = usePathname();
@@ -129,7 +116,6 @@ export function AdminShell({
       items: group.items.filter((item) =>
         canSeeAdminNavItem(item, {
           isSystemAdmin,
-          canImportEnterprise,
           canUseAdminWorkspace,
         }),
       ),
@@ -142,7 +128,7 @@ export function AdminShell({
     <div className="mo-rules min-h-screen bg-[var(--bg-canvas)]">
       <aside className="sidebar fixed left-0 top-0 z-30 hidden w-[228px] md:flex" aria-label="管理后台导航">
         <div className="flex h-full w-full flex-col">
-          <Link href={adminWorkspaceHomeHref(canUseAdminWorkspace)} className="brand no-underline hover:bg-[var(--bg-hover)]">
+          <Link href="/admin" className="brand no-underline hover:bg-[var(--bg-hover)]">
             <BrandMark name={firmName} />
             <div className="min-w-0">
               <div className="brand-name truncate text-[var(--t-primary)]">LawLink 管理后台</div>
@@ -175,7 +161,7 @@ export function AdminShell({
               )}
               <div className="user-meta">
                 <div className="user-name truncate">{user.name}</div>
-                <div className="user-role truncate">{isSystemAdmin ? "超级管理员" : user.roleName} · {adminWorkspaceModeLabel(canUseAdminWorkspace)}</div>
+                <div className="user-role truncate">{isSystemAdmin ? "超级管理员" : user.roleName} · 系统管理模式</div>
               </div>
               <button type="button" onClick={() => signOut({ callbackUrl: "/login" })} className="btn btn-ghost btn-icon btn-sm" aria-label="退出登录" title="退出登录">
                 <LogOut />
@@ -188,11 +174,9 @@ export function AdminShell({
       <div className="md:pl-[228px]">
         <div className="admin-strip sticky top-0 z-20">
           <ShieldCheck className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-          <span className="badge">{adminWorkspaceModeLabel(canUseAdminWorkspace)}</span>
+          <span className="badge">系统管理模式</span>
           <span className="hidden truncate sm:inline" style={{ color: "rgba(255,255,255,0.55)" }}>
-            {canUseAdminWorkspace
-              ? "当前修改影响全所规则，保存将记录审计"
-              : "仅显示企业档案导入与安全批次状态"}
+            当前修改影响全所规则，保存将记录审计
           </span>
           <Link href="/" className="back no-underline">
             返回业务系统

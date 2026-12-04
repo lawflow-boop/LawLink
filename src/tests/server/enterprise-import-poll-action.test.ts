@@ -1,9 +1,14 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionError } from "@/lib/action-error";
 
 const mocks = vi.hoisted(() => ({
   getStatus: vi.fn(),
+  requireSystemAdmin: vi.fn(),
+}));
+
+vi.mock("@/lib/auth/session", () => ({
+  requireSystemAdmin: mocks.requireSystemAdmin,
 }));
 
 vi.mock("@/server/enterprise/actions", async (importOriginal) => {
@@ -16,6 +21,16 @@ vi.mock("@/server/enterprise/actions", async (importOriginal) => {
 });
 
 import * as actions from "@/server/enterprise/import-actions";
+
+beforeEach(() => {
+  mocks.requireSystemAdmin.mockResolvedValue({
+    user: {
+      id: "admin-1",
+      role: "CUSTOM",
+      systemRole: "SUPER_ADMIN",
+    },
+  });
+});
 
 describe("企业导入轮询 Server Action", () => {
   it("模块只导出 async 函数", () => {
@@ -53,7 +68,12 @@ describe("企业导入轮询 Server Action", () => {
         batchId: " batch-1 ",
       }),
     ).resolves.toMatchObject({ batchId: "batch-1", status: "RUNNING" });
-    expect(mocks.getStatus).toHaveBeenCalledWith({ batchId: "batch-1" });
+    expect(mocks.getStatus).toHaveBeenCalledWith(
+      { batchId: "batch-1" },
+      expect.objectContaining({
+        requireEnterpriseImportAdmin: expect.any(Function),
+      }),
+    );
 
     for (const input of [
       { batchId: "   " },

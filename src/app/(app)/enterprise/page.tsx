@@ -3,12 +3,15 @@ import {
   isEnterpriseAccessDenied,
   requireEnterpriseSession,
 } from "@/server/enterprise/access";
+import { isSystemAdmin } from "@/lib/auth/system-role";
 import { EnterpriseSearch } from "./_components/enterprise-search";
 
 export default async function EnterprisePage() {
   let accessDenied = false;
+  let canImportEnterprise = false;
   try {
-    await requireEnterpriseSession("enterprise.read");
+    const session = await requireEnterpriseSession("enterprise.read");
+    canImportEnterprise = isSystemAdmin(session.user);
   } catch (error) {
     if (isEnterpriseAccessDenied(error)) {
       accessDenied = true;
@@ -17,5 +20,5 @@ export default async function EnterprisePage() {
     }
   }
   if (accessDenied) forbidden();
-  return <EnterpriseSearch />;
+  return <EnterpriseSearch canImportEnterprise={canImportEnterprise} />;
 }

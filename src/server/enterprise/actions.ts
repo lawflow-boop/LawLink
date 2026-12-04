@@ -16,6 +16,7 @@ import {
   type EnterpriseSearchResult,
 } from "@/server/enterprise/search";
 import {
+  requireEnterpriseImportAdmin,
   requireEnterpriseSession,
   type EnterpriseSession,
 } from "@/server/enterprise/access";
@@ -369,9 +370,7 @@ export type EnterpriseImportBatchStatusDatabase = {
 };
 
 export type ListEnterpriseImportBatchesDeps = {
-  requireEnterpriseSession?: (
-    permission: "enterprise.import",
-  ) => Promise<EnterpriseSession>;
+  requireEnterpriseImportAdmin?: typeof requireEnterpriseImportAdmin;
   db?: EnterpriseImportBatchDatabase;
   take?: number;
 };
@@ -400,9 +399,7 @@ export type EnterpriseImportBatchStatusSummary = {
 };
 
 export type EnterpriseImportBatchStatusDeps = {
-  requireEnterpriseSession?: (
-    permission: "enterprise.import",
-  ) => Promise<EnterpriseSession>;
+  requireEnterpriseImportAdmin?: typeof requireEnterpriseImportAdmin;
   db?: EnterpriseImportBatchStatusDatabase;
 };
 
@@ -489,8 +486,8 @@ export async function listEnterpriseImportBatches(
   deps: ListEnterpriseImportBatchesDeps = {},
 ): Promise<EnterpriseImportBatchSummary[]> {
   await (
-    deps.requireEnterpriseSession ?? requireEnterpriseSession
-  )("enterprise.import");
+    deps.requireEnterpriseImportAdmin ?? requireEnterpriseImportAdmin
+  )();
   const parsedTake = z
     .object({
       take: z.number().int().min(1).max(100).default(50),
@@ -558,8 +555,8 @@ export async function getEnterpriseImportBatchStatus(
   deps: EnterpriseImportBatchStatusDeps = {},
 ): Promise<EnterpriseImportBatchStatusSummary | null> {
   await (
-    deps.requireEnterpriseSession ?? requireEnterpriseSession
-  )("enterprise.import");
+    deps.requireEnterpriseImportAdmin ?? requireEnterpriseImportAdmin
+  )();
   const parsed = z
     .object({
       batchId: z
