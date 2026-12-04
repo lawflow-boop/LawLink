@@ -1083,6 +1083,7 @@ git commit -m "feat: add sales customer entry point"
 - Create: `src/tests/app/crm-forbidden-boundary.test.ts`
 - Create: `src/tests/app/crm-forbidden.test.tsx`
 - Create: `src/tests/app/crm-customer-create-page.test.tsx`
+- Create: `src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts`
 - Modify: `src/tests/app/customer-workspace-nav.test.tsx`
 - Modify: `vitest.config.ts` only to remove any temporary global `server-only`
   alias; do not replace it with a global stub.
@@ -1131,7 +1132,8 @@ Cover:
 **Step 2: Confirm failure**
 
 ```powershell
-npx vitest run `
+npx.cmd vitest run `
+  src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts `
   src/tests/lib/crm-page-session.test.ts `
   src/tests/app/crm-forbidden-boundary.test.ts `
   src/tests/app/crm-forbidden.test.tsx `
@@ -1208,7 +1210,8 @@ Client shell:
 **Step 4: Run green test**
 
 ```powershell
-npx vitest run `
+npx.cmd vitest run `
+  src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts `
   src/tests/lib/crm-page-session.test.ts `
   src/tests/app/crm-forbidden-boundary.test.ts `
   src/tests/app/crm-forbidden.test.tsx `
@@ -1228,6 +1231,7 @@ git add -- `
   "src/components/layout/customer-workspace-nav.tsx" `
   "src/lib/crm/page-session.ts" `
   "src/lib/crm/session.ts" `
+  "src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts" `
   "src/tests/lib/crm-page-session.test.ts" `
   "src/tests/app/crm-forbidden-boundary.test.ts" `
   "src/tests/app/crm-forbidden.test.tsx" `
@@ -1838,7 +1842,8 @@ git commit -m "docs: verify sales customer quick create"
 **Step 1: Run targeted suites**
 
 ```powershell
-npx vitest run `
+npx.cmd vitest run `
+  src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts `
   src/tests/server/crm-customer-entry-schema.test.ts `
   src/tests/server/crm-customer-entry-status.test.ts `
   src/tests/server/crm-customer-entry-actions.test.ts `
