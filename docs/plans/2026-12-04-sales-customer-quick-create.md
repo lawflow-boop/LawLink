@@ -431,6 +431,9 @@ git commit -m "feat: search enterprise candidates for sales"
 
 - Modify: `src/server/crm/customer-entry/search.ts`
 - Modify: `src/tests/server/crm-customer-entry-search.test.ts`
+- Modify: `src/lib/audit-labels.ts`
+- Modify: `src/tests/lib/audit-labels.test.ts`
+- Modify: `src/tests/integration/crm-customer-entry-search.postgres.test.ts`
 
 **Step 1: Write the failing test**
 
@@ -487,8 +490,12 @@ Expected: function not exported.
 1. Require `crm.write`.
 2. Normalize phone with `normalizeEnterprisePhone`.
 3. Require at least a name or valid phone.
-4. Query at most 10 active `INDIVIDUAL` clients by exact name or phone containment.
-5. Compare normalized name and phone in memory.
+4. Use parameterized PostgreSQL expression matching for normalized names and
+   phones, including NFKC, invisible characters, full-width digits, `+86`/`0086`,
+   landline trunk prefixes and 1–6 digit extensions.
+5. Order true strong name+phone matches before weak matches, then limit the
+   result to 10 active `INDIVIDUAL` clients. Compare normalized fields in memory
+   again before returning.
 6. Return only:
    ```ts
    {
@@ -500,6 +507,9 @@ Expected: function not exported.
    ```
 7. Mask display name for weak phone-only matches.
 8. Reuse `resolveCustomerRelation`.
+9. Write strict `CRM_CUSTOMER_SEARCH` audit metadata and fail closed on audit
+   errors. No normalized-column migration is required for Task 4; document the
+   full-scan trade-off and revisit if client volume makes it measurable.
 
 **Step 4: Run green test**
 
@@ -512,8 +522,11 @@ Expected: PASS.
 **Step 5: Commit**
 
 ```powershell
-git add src/server/crm/customer-entry/search.ts src/tests/server/crm-customer-entry-search.test.ts
-git commit -m "feat: detect individual customer duplicates"
+git add src/server/crm/customer-entry/search.ts `
+  src/tests/server/crm-customer-entry-search.test.ts `
+  src/tests/integration/crm-customer-entry-search.postgres.test.ts `
+  src/lib/audit-labels.ts src/tests/lib/audit-labels.test.ts
+git commit -m "fix: prevent duplicate search misses"
 ```
 
 ---

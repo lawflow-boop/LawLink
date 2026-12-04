@@ -33,6 +33,7 @@ function mobileNumber(prefix: string): string {
 async function createIndividual(input: {
   name: string;
   phone: string | null;
+  updatedAt?: Date;
 }) {
   const client = await prisma.client.create({
     data: {
@@ -40,6 +41,7 @@ async function createIndividual(input: {
       type: "INDIVIDUAL",
       phone: input.phone,
       tags: [],
+      updatedAt: input.updatedAt,
     },
     select: { id: true },
   });
@@ -103,6 +105,12 @@ describe.skipIf(postgresConfig.mode !== "run")(
         name: `李${suffix}四`,
         phone: `+86 (${phone.slice(0, 3)}) ${phone.slice(3, 7)}-${phone.slice(7)}`,
       });
+      const fullWidthExtensionId = await createIndividual({
+        name: `周${suffix}六`,
+        phone: `${phone
+          .replace(/\d/g, (digit) => String.fromCharCode(digit.charCodeAt(0) + 0xfee0))
+          .slice(0, 11)}-１２３`,
+      });
 
       const result = await searchSalesIndividualDuplicates(
         {
@@ -128,8 +136,45 @@ describe.skipIf(postgresConfig.mode !== "run")(
         matchStrength: "WEAK",
       });
       expect(
+        result.items.find((item) => item.id === fullWidthExtensionId),
+      ).toMatchObject({
+        matchStrength: "WEAK",
+      });
+      expect(
         result.items.find((item) => item.id === phoneOnlyId)?.displayName,
       ).not.toContain(suffix);
+    });
+
+    it("强命中排在弱命中之前再应用 LIMIT", async () => {
+      const suffix = randomUUID().replace(/-/g, "").slice(0, 8);
+      const normalizedName = `精确${suffix}客户`;
+      const phone = mobileNumber("136");
+      const strongId = await createIndividual({
+        name: normalizedName,
+        phone: `${phone.slice(0, 3)}-${phone.slice(3, 7)}-${phone.slice(7)}`,
+        updatedAt: new Date("2025-01-01T00:00:00.000Z"),
+      });
+
+      for (let index = 0; index < 12; index += 1) {
+        await createIndividual({
+          name: normalizedName,
+          phone: mobileNumber("135"),
+          updatedAt: new Date(
+            `2026-12-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+          ),
+        });
+      }
+
+      const result = await searchSalesIndividualDuplicates(
+        { name: normalizedName, phone },
+        searchDeps(),
+      );
+
+      expect(result.items).toHaveLength(10);
+      expect(result.items[0]).toMatchObject({
+        id: strongId,
+        matchStrength: "STRONG",
+      });
     });
 
     it("LIMIT 只作用于数据库已确认的真实命中", async () => {

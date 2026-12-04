@@ -357,8 +357,13 @@ function individualPhoneAliases(
   return chinaPhoneAliases(normalized);
 }
 
-function digitsOnly(value: string | null | undefined): string {
-  return value?.replace(/\D/g, "") ?? "";
+function sanitizeIndividualDisplayName(value: string): string {
+  const cleaned = value
+    .normalize("NFKC")
+    .replace(/[\p{Cc}\p{Cf}]+/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return cleaned || "***";
 }
 
 function maskIndividualName(name: string | null): string {
@@ -449,6 +454,10 @@ export async function searchSalesIndividualDuplicates(
   let items: SalesIndividualDuplicate[];
 
   try {
+    // Client stores names and phone numbers in display form and has no normalized
+    // expression indexes. Keep this full-scan semantic predicate in Task 4 rather
+    // than adding a schema migration; revisit with functional indexes if client
+    // volume makes this endpoint measurable in production.
     const nameMatches = normalizedName
       ? Prisma.sql`
           regexp_replace(
@@ -459,21 +468,28 @@ export async function searchSalesIndividualDuplicates(
           ) = ${normalizedName}
         `
       : Prisma.sql`FALSE`;
+    const normalizedStoredPhone = Prisma.sql`
+      regexp_replace(
+        normalize(c."phone", NFKC),
+        '[^0-9]',
+        '',
+        'g'
+      )
+    `;
     const phoneMatches =
       phoneAliases.length > 0
         ? Prisma.sql`
-            regexp_replace(
-              c."phone",
-              '[^0-9]',
-              '',
-              'g'
-            ) IN (${Prisma.join(phoneAliases)})
+            (
+              ${normalizedStoredPhone} IN (${Prisma.join(phoneAliases)})
+              OR ${normalizedStoredPhone} ~
+                ${`^(?:${phoneAliases.join("|")})[0-9]{1,6}$`}
+            )
           `
         : Prisma.sql`FALSE`;
     const candidateRows = await db.$queryRaw<
       IndividualDuplicateCandidateIdRow[]
     >(Prisma.sql`
-      WITH "candidate" AS (
+      WITH "matched" AS (
         SELECT
           c."id",
           c."updatedAt",
@@ -482,11 +498,20 @@ export async function searchSalesIndividualDuplicates(
         FROM "Client" AS c
         WHERE c."type" = 'INDIVIDUAL'::"ClientType"
           AND c."deletedAt" IS NULL
+      ),
+      "candidate" AS (
+        SELECT
+          "id",
+          "updatedAt",
+          "nameMatches",
+          "phoneMatches",
+          ("nameMatches" AND "phoneMatches") AS "isStrong"
+        FROM "matched"
       )
       SELECT "id"
       FROM "candidate"
       WHERE "nameMatches" OR "phoneMatches"
-      ORDER BY "updatedAt" DESC, "id" ASC
+      ORDER BY "isStrong" DESC, "updatedAt" DESC, "id" ASC
       LIMIT ${INDIVIDUAL_DUPLICATE_LIMIT}
     `);
     if (candidateRows.length === 0) {
@@ -504,6 +529,7 @@ export async function searchSalesIndividualDuplicates(
         select: individualDuplicateSelect,
       });
       const rowsById = new Map(rows.map((row) => [row.id, row]));
+      const inputPhoneAliases = new Set(phoneAliases);
       items = [];
 
       for (const id of candidateIds) {
@@ -515,14 +541,16 @@ export async function searchSalesIndividualDuplicates(
           normalizedName !== null && candidateName === normalizedName;
         const phoneMatch =
           phoneAliases.length > 0 &&
-          phoneAliases.includes(digitsOnly(row.phone));
+          individualPhoneAliases(row.phone).some((alias) =>
+            inputPhoneAliases.has(alias),
+          );
         if (!nameMatch && !phoneMatch) continue;
 
-        const trimmedName = row.name.trim();
+        const safeDisplayName = sanitizeIndividualDisplayName(row.name);
         items.push({
           id: row.id,
           displayName: nameMatch
-            ? trimmedName
+            ? safeDisplayName
             : maskIndividualName(candidateName),
           matchStrength: nameMatch && phoneMatch ? "STRONG" : "WEAK",
           relation: resolveCustomerRelation([row], session.user.id),
@@ -541,16 +569,20 @@ export async function searchSalesIndividualDuplicates(
       : normalizedName
         ? "NAME"
         : "PHONE";
-  await (deps.auditStrict ?? auditStrict)({
-    userId: session.user.id,
-    action: "CRM_CUSTOMER_SEARCH",
-    targetType: "Client",
-    detail: {
-      matchType,
-      resultCount: items.length,
-      matchedClientIds: items.map((item) => item.id),
-    },
-  });
+  try {
+    await (deps.auditStrict ?? auditStrict)({
+      userId: session.user.id,
+      action: "CRM_CUSTOMER_SEARCH",
+      targetType: "Client",
+      detail: {
+        matchType,
+        resultCount: items.length,
+        matchedClientIds: items.map((item) => item.id),
+      },
+    });
+  } catch {
+    throw new ActionError(INDIVIDUAL_DUPLICATE_SEARCH_FAILED);
+  }
   return result;
 }
 

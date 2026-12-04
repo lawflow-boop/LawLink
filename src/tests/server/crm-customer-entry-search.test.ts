@@ -439,7 +439,7 @@ describe("销售个人客户疑似重复检索", () => {
     harness.findClients.mockResolvedValue([
       {
         id: "c1",
-        name: " 张 三 ",
+        name: " \u202E张\u200B 三\u2066 ",
         phone: "138-0000-0000",
         deletedAt: null,
         salesLeads: [],
@@ -464,9 +464,11 @@ describe("销售个人客户疑似重复检索", () => {
     };
     const querySql = query.strings.join(" ");
     expect(querySql).toContain('normalize(c."name", NFKC)');
+    expect(querySql).toContain('normalize(c."phone", NFKC)');
     expect(querySql).toContain("regexp_replace(");
     expect(querySql).toContain('c."phone"');
     expect(querySql).toContain("'[^0-9]'");
+    expect(querySql).toContain('ORDER BY "isStrong" DESC');
     expect(querySql).toContain("LIMIT");
     expect(harness.findClients).toHaveBeenCalledWith({
       where: {
@@ -623,6 +625,31 @@ describe("销售个人客户疑似重复检索", () => {
     expect(query.values).toContain("861012345678");
   });
 
+  it("全角数字和分机存储按 normalizeEnterprisePhone 语义匹配", async () => {
+    const harness = createHarness();
+    harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
+    harness.findClients.mockResolvedValue([
+      {
+        id: "c1",
+        name: "赵六",
+        phone: "１３８－００００－００００-１２３",
+        deletedAt: null,
+        salesLeads: [],
+      },
+    ]);
+
+    const result = await searchSalesIndividualDuplicates(
+      { phone: "13800000000" },
+      harness.deps,
+    );
+
+    expect(result.items[0]).toMatchObject({
+      id: "c1",
+      matchStrength: "WEAK",
+      displayName: "赵*",
+    });
+  });
+
   it("只加载数据库确认的候选 ID，内存复核后不泄露内部字段", async () => {
     const harness = createHarness();
     const otherLeadId = "cmcrmlead000000000099";
@@ -675,7 +702,7 @@ describe("销售个人客户疑似重复检索", () => {
     expect(serialized).not.toContain(otherLeadId);
   });
 
-  it("严格审计写入失败时拒绝返回敏感检索结果", async () => {
+  it("严格审计写入失败时映射为统一检索错误且不返回结果", async () => {
     const harness = createHarness();
     harness.queryRaw.mockResolvedValue([{ id: "c1" }]);
     harness.findClients.mockResolvedValue([
@@ -694,6 +721,9 @@ describe("销售个人客户疑似重复检索", () => {
         { name: "张三", phone: "13800000000" },
         harness.deps,
       ),
-    ).rejects.toThrow("audit unavailable");
+    ).rejects.toMatchObject({
+      name: "ActionError",
+      message: "个人客户疑似重复检索失败",
+    });
   });
 });

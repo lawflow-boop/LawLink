@@ -314,6 +314,8 @@ createSalesCustomerWithLead(input)
 审计明细只保存安全标识：
 
 - `matchType`
+- `resultCount`
+- `matchedClientIds`
 - `enterpriseArchiveId`
 - `clientId`
 - `salesLeadId`
