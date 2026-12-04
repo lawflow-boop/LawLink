@@ -8,7 +8,7 @@ export type CustomerRelation =
 
 type CustomerRelationLead = {
   readonly id: string;
-  readonly ownerId: string;
+  readonly ownerId: string | null;
   readonly closedAt: Date | null;
 };
 
@@ -67,7 +67,9 @@ export function resolveCustomerRelation(
   const openLeads = [...client.salesLeads.values()].filter(
     (lead) => lead.closedAt === null,
   );
-  const ownLead = openLeads.find((lead) => lead.ownerId === userId);
+  const ownLead = openLeads.find(
+    (lead) => lead.ownerId !== null && lead.ownerId === userId,
+  );
 
   if (ownLead) {
     return {

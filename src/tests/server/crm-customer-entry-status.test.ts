@@ -1,11 +1,20 @@
-import { describe, expect, it } from "vitest";
-import { resolveCustomerRelation } from "@/server/crm/customer-entry/status";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import { resolveCustomerRelation } from "../../server/crm/customer-entry/status";
 
 const userId = "cmcrmuser0000000000000001";
 
-function lead(ownerId: string, closedAt: Date | null = null) {
+type CustomerRelationOwnerId =
+  Parameters<
+    typeof resolveCustomerRelation
+  >[0][number]["salesLeads"][number]["ownerId"];
+
+function lead(
+  ownerId: string | null,
+  closedAt: Date | null = null,
+  id = "cmcrmlead0000000000000001",
+) {
   return {
-    id: "cmcrmlead0000000000000001",
+    id,
     ownerId,
     closedAt,
   };
@@ -113,5 +122,87 @@ describe("销售客户关系状态", () => {
       leadId: ownLead.id,
     });
     expect(JSON.stringify(relation)).not.toContain("other");
+  });
+
+  it("未分配负责人的开放机会归为他人机会", () => {
+    expectTypeOf<CustomerRelationOwnerId>().toEqualTypeOf<string | null>();
+
+    expect(
+      resolveCustomerRelation(
+        [{ id: "c1", deletedAt: null, salesLeads: [lead(null)] }],
+        userId,
+      ),
+    ).toStrictEqual({ status: "OTHER_OPEN" });
+  });
+
+  it("停用客户即使存在开放机会也只返回裸状态", () => {
+    expect(
+      resolveCustomerRelation(
+        [
+          {
+            id: "c1",
+            deletedAt: new Date("2026-12-01T00:00:00Z"),
+            salesLeads: [
+              lead(userId, null, "cmcrmlead0000000000000001"),
+              lead("other", null, "cmcrmlead0000000000000002"),
+              lead(null, null, "cmcrmlead0000000000000003"),
+            ],
+          },
+        ],
+        userId,
+      ),
+    ).toStrictEqual({ status: "INACTIVE" });
+  });
+
+  it("多客户即使存在开放机会也只返回裸状态", () => {
+    expect(
+      resolveCustomerRelation(
+        [
+          {
+            id: "c1",
+            deletedAt: null,
+            salesLeads: [
+              lead(userId, null, "cmcrmlead0000000000000001"),
+              lead(null, null, "cmcrmlead0000000000000002"),
+            ],
+          },
+          {
+            id: "c2",
+            deletedAt: null,
+            salesLeads: [
+              lead("other", null, "cmcrmlead0000000000000003"),
+            ],
+          },
+        ],
+        userId,
+      ),
+    ).toStrictEqual({ status: "MULTIPLE_CLIENTS" });
+  });
+
+  it("重复机会行的开放记录覆盖已关闭记录", () => {
+    const closedLead = lead(
+      "other",
+      new Date("2026-12-01T00:00:00Z"),
+      "cmcrmlead0000000000000001",
+    );
+    const openLead = {
+      ...closedLead,
+      ownerId: userId,
+      closedAt: null,
+    };
+
+    expect(
+      resolveCustomerRelation(
+        [
+          { id: "c1", deletedAt: null, salesLeads: [closedLead] },
+          { id: "c1", deletedAt: null, salesLeads: [openLead] },
+        ],
+        userId,
+      ),
+    ).toStrictEqual({
+      status: "OWN_OPEN",
+      clientId: "c1",
+      leadId: openLead.id,
+    });
   });
 });
