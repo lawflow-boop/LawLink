@@ -5,7 +5,6 @@ import {
   fireEvent,
   render,
   screen,
-  within,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -473,11 +472,7 @@ describe("个人客户录入与重复客户确认", () => {
     fireEvent.change(nameInput(), { target: { value: "张三" } });
     expect(liveStatus()).toHaveTextContent("等待输入停顿后检查重复客户");
     expect(liveStatus()).toHaveAttribute("aria-live", "polite");
-    expect(
-      within(screen.getByRole("form", { name: /个人客户/ })).getAllByRole(
-        "status",
-      ),
-    ).toHaveLength(1);
+    expect(screen.getAllByRole("status")).toHaveLength(1);
 
     await advance(299);
     expect(mocks.searchIndividual).not.toHaveBeenCalled();
@@ -576,11 +571,7 @@ describe("个人客户录入与重复客户确认", () => {
       await flushMicrotasks();
 
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(
-        within(screen.getByRole("form", { name: /个人客户/ })).getAllByRole(
-          "status",
-        ),
-      ).toHaveLength(1);
+      expect(screen.getAllByRole("status")).toHaveLength(1);
       expect(liveStatus()).toHaveTextContent(expected);
       expect(screen.queryByText(raw)).not.toBeInTheDocument();
       expect(selectionValue().submissionState).toBe("BLOCKED");

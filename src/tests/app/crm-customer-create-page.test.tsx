@@ -297,7 +297,7 @@ describe("新增客户真实访问权限", () => {
     const layout = screen.getByTestId("sales-customer-layout");
     expect(layout.className).toContain("max-w-6xl");
     expect(layout.className).toContain(
-      "pb-[calc(6rem+env(safe-area-inset-bottom))]",
+      "pb-[calc(9rem+env(safe-area-inset-bottom))]",
     );
     expect(layout.className).toContain("md:pb-8");
 

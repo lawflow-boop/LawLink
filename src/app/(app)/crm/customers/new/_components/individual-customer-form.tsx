@@ -609,8 +609,6 @@ export function IndividualCustomerForm({
 
   return (
     <div
-      role="form"
-      aria-label="个人客户信息表单"
       data-submission-state={value.submissionState}
       className="space-y-4"
     >

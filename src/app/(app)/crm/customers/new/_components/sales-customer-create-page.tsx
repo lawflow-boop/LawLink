@@ -3,6 +3,7 @@
 import {
   type FormEvent,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -174,6 +175,19 @@ export function SalesCustomerCreatePage({
   canSearchEnterprise: boolean;
 }) {
   const router = useRouter();
+  const idPrefix = useId().replaceAll(":", "");
+  const enterpriseTypeId = `${idPrefix}-enterprise-type`;
+  const enterpriseTypeLabelId = `${enterpriseTypeId}-label`;
+  const enterpriseTypeDescriptionId =
+    `${enterpriseTypeId}-description`;
+  const individualTypeId = `${idPrefix}-individual-type`;
+  const individualTypeLabelId = `${individualTypeId}-label`;
+  const individualTypeDescriptionId =
+    `${individualTypeId}-description`;
+  const offlineNoteId = `${idPrefix}-offline-note`;
+  const customerEntryTitleId = `${idPrefix}-customer-entry-title`;
+  const customerConfirmTitleId =
+    `${idPrefix}-customer-confirm-title`;
   const [customerType, setCustomerType] = useState<CustomerType>(
     canSearchEnterprise ? "ENTERPRISE" : "INDIVIDUAL",
   );
@@ -219,10 +233,6 @@ export function SalesCustomerCreatePage({
       ),
     [customerType, enterpriseValue, individualValue, leadValue],
   );
-  const currentFormValid = Boolean(
-    currentPayload && Object.keys(leadErrors).length === 0,
-  );
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -356,7 +366,7 @@ export function SalesCustomerCreatePage({
   return (
     <div
       data-testid="sales-customer-layout"
-      className="mx-auto min-h-[100dvh] max-w-6xl pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8"
+      className="mx-auto max-w-6xl pb-[calc(9rem+env(safe-area-inset-bottom))] md:pb-8"
     >
       <PageHeader
         title="新增客户"
@@ -372,6 +382,7 @@ export function SalesCustomerCreatePage({
           </legend>
           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label
+              htmlFor={enterpriseTypeId}
               className={cn(
                 "flex min-h-12 items-center gap-3 rounded-[10px] border px-4 text-sm transition-colors motion-reduce:transition-none",
                 enterpriseSelected
@@ -382,17 +393,14 @@ export function SalesCustomerCreatePage({
               )}
             >
               <input
+                id={enterpriseTypeId}
                 type="radio"
                 name="customer-type"
                 value="ENTERPRISE"
                 checked={enterpriseSelected}
                 disabled={pending || !canSearchEnterprise}
-                aria-label="企业客户"
-                aria-describedby={
-                  canSearchEnterprise
-                    ? undefined
-                    : "enterprise-permission-note"
-                }
+                aria-labelledby={enterpriseTypeLabelId}
+                aria-describedby={enterpriseTypeDescriptionId}
                 onChange={() => selectCustomerType("ENTERPRISE")}
                 className="size-4 shrink-0 accent-[var(--teal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2"
               />
@@ -402,13 +410,14 @@ export function SalesCustomerCreatePage({
                 size={18}
               />
               <span className="min-w-0 flex-1">
-                <span className="block font-medium">企业客户</span>
                 <span
-                  id={
-                    canSearchEnterprise
-                      ? undefined
-                      : "enterprise-permission-note"
-                  }
+                  id={enterpriseTypeLabelId}
+                  className="block font-medium"
+                >
+                  企业客户
+                </span>
+                <span
+                  id={enterpriseTypeDescriptionId}
                   className="mt-0.5 block text-xs text-[var(--t-muted)]"
                 >
                   {canSearchEnterprise
@@ -419,6 +428,7 @@ export function SalesCustomerCreatePage({
             </label>
 
             <label
+              htmlFor={individualTypeId}
               className={cn(
                 "flex min-h-12 items-center gap-3 rounded-[10px] border px-4 text-sm transition-colors motion-reduce:transition-none",
                 !enterpriseSelected
@@ -427,12 +437,14 @@ export function SalesCustomerCreatePage({
               )}
             >
               <input
+                id={individualTypeId}
                 type="radio"
                 name="customer-type"
                 value="INDIVIDUAL"
                 checked={!enterpriseSelected}
                 disabled={pending}
-                aria-label="个人客户"
+                aria-labelledby={individualTypeLabelId}
+                aria-describedby={individualTypeDescriptionId}
                 onChange={() => selectCustomerType("INDIVIDUAL")}
                 className="size-4 shrink-0 accent-[var(--teal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2"
               />
@@ -442,8 +454,16 @@ export function SalesCustomerCreatePage({
                 size={18}
               />
               <span className="min-w-0">
-                <span className="block font-medium">个人客户</span>
-                <span className="mt-0.5 block text-xs text-[var(--t-muted)]">
+                <span
+                  id={individualTypeLabelId}
+                  className="block font-medium"
+                >
+                  个人客户
+                </span>
+                <span
+                  id={individualTypeDescriptionId}
+                  className="mt-0.5 block text-xs text-[var(--t-muted)]"
+                >
                   姓名与手机号快速建档
                 </span>
               </span>
@@ -459,7 +479,7 @@ export function SalesCustomerCreatePage({
         </p>
         {!online ? (
           <p
-            id="customer-offline-note"
+            id={offlineNoteId}
             role="status"
             aria-label="联网状态"
             className="mt-3 rounded-[9px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-[12.5px] text-[var(--amber)]"
@@ -502,7 +522,7 @@ export function SalesCustomerCreatePage({
             className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]"
           >
           <section
-            aria-labelledby="customer-entry-title"
+            aria-labelledby={customerEntryTitleId}
             className="min-w-0 rounded-[14px] border border-[var(--bd-default)] bg-card p-4"
           >
             <div className="flex items-start gap-3">
@@ -518,7 +538,7 @@ export function SalesCustomerCreatePage({
                   客户来源
                 </p>
                 <h2
-                  id="customer-entry-title"
+                  id={customerEntryTitleId}
                   className="mt-1 text-base font-semibold text-foreground"
                 >
                   {enterpriseSelected
@@ -556,7 +576,7 @@ export function SalesCustomerCreatePage({
           </section>
 
           <section
-            aria-labelledby="customer-confirm-title"
+            aria-labelledby={customerConfirmTitleId}
             className="min-w-0 rounded-[14px] border border-[var(--bd-default)] bg-card p-4"
           >
             <div className="flex items-start gap-3">
@@ -568,7 +588,7 @@ export function SalesCustomerCreatePage({
                   下一步
                 </p>
                 <h2
-                  id="customer-confirm-title"
+                  id={customerConfirmTitleId}
                   className="mt-1 text-base font-semibold text-foreground"
                 >
                   客户确认与销售机会
@@ -606,12 +626,10 @@ export function SalesCustomerCreatePage({
             >
               <Button
                 type="submit"
-                disabled={pending || !online || !currentFormValid}
-                aria-disabled={
-                  pending || !online || !currentFormValid
-                }
+                disabled={pending || !online}
+                aria-disabled={pending || !online}
                 aria-describedby={
-                  !online ? "customer-offline-note" : undefined
+                  !online ? offlineNoteId : undefined
                 }
                 className="min-h-11 w-full"
               >

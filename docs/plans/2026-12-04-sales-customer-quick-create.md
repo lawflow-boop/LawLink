@@ -1505,6 +1505,10 @@ not add a second submit-field type or spread UI-only state into the action.
 - Modify: `src/app/(app)/crm/customers/new/_components/individual-customer-form.tsx`
 - Modify: `src/app/(app)/crm/customers/new/_components/customer-lead-fields.tsx`
 - Test: `src/tests/app/crm-customer-create-accessibility.test.tsx`
+- Modify: `src/tests/app/crm-customer-create-page.test.tsx`
+- Modify: `src/tests/app/crm-customer-create-submit.test.tsx`
+- Modify: `src/tests/app/crm-customer-individual-form.test.tsx`
+- Update: `docs/plans/2026-12-04-sales-customer-quick-create.md`
 
 **Step 1: Write failing accessibility tests**
 
@@ -1520,7 +1524,15 @@ Cover:
 - Touch target classes include `min-h-11` on mobile actions.
 - The `PageHeader` back link has a touch area of at least 44×44px while
   preserving its visible compact typography.
-- The page uses `dvh`, not a fixed `vh`-only height.
+- Invalid submits remain mouse/touch clickable so the validation summary
+  appears and receives focus.
+- The page has one top-level form; nested regions use non-form landmarks.
+- Customer component IDs come from `useId`, including errors, status,
+  result lists and enterprise previews.
+- Native customer-type radios use visible labels and descriptions.
+- The CRM parent supplies `min-h-dvh`; the page avoids its own `100vh` or
+  `100dvh` height.
+- Mobile content padding clears both the fixed submit bar and bottom nav.
 
 **Step 2: Confirm failure**
 
@@ -1535,10 +1547,18 @@ npx vitest run src/tests/app/crm-customer-create-accessibility.test.tsx
 - Add `aria-live="polite"` for loading and result count.
 - Ensure tab order follows visual order.
 - Confirm `prefers-reduced-motion` behavior.
+- Disable submit only for pending or offline states; validation still runs on
+  click and focuses the page error summary.
+- Remove nested form semantics and prevent search Enter from submitting the
+  customer form.
+- Scope all customer-component IDs and semantic references with `useId`.
+- Remove overriding `aria-label` values from native customer-type radios.
 - Add an optional `PageHeader.backClassName` (or an equivalently scoped prop)
   and use `min-h-11` for this page's back link. Do not change the shared
   `.mo-back` geometry in this task, because that would silently alter every
   page using `PageHeader`.
+- Rely on the CRM layout's `min-h-dvh` and reserve `9rem` above the safe area
+  for the fixed submit bar above bottom navigation.
 
 **Step 4: Run green test**
 
@@ -1555,8 +1575,12 @@ git add -- `
   "src/app/(app)/crm/customers/new/_components/enterprise-customer-picker.tsx" `
   "src/app/(app)/crm/customers/new/_components/individual-customer-form.tsx" `
   "src/app/(app)/crm/customers/new/_components/customer-lead-fields.tsx" `
-  "src/tests/app/crm-customer-create-accessibility.test.tsx"
-git commit -m "fix: harden customer entry accessibility"
+  "src/tests/app/crm-customer-create-accessibility.test.tsx" `
+  "src/tests/app/crm-customer-create-page.test.tsx" `
+  "src/tests/app/crm-customer-create-submit.test.tsx" `
+  "src/tests/app/crm-customer-individual-form.test.tsx" `
+  "docs/plans/2026-12-04-sales-customer-quick-create.md"
+git commit -m "fix: correct customer entry accessibility semantics"
 ```
 
 Before committing, run `git status --short`. If Task14 actually modified any

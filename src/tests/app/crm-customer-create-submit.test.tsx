@@ -114,10 +114,12 @@ function submitButton() {
   });
 }
 
-function pageForm() {
-  return screen.getByRole("form", {
-    name: "新增客户与销售机会",
-  });
+function individualFormState() {
+  const form = document.querySelector<HTMLElement>(
+    "[data-submission-state]",
+  );
+  if (!form) throw new Error("缺少个人客户表单状态");
+  return form;
 }
 
 function leadTitleInput() {
@@ -155,11 +157,10 @@ async function flushMicrotasks() {
 async function waitForCleanIndividualDuplicateSearch() {
   await advanceTimers();
   await flushMicrotasks();
-  expect(
-    screen.getByRole("form", {
-      name: "个人客户信息表单",
-    }),
-  ).toHaveAttribute("data-submission-state", "READY_NEW");
+  expect(individualFormState()).toHaveAttribute(
+    "data-submission-state",
+    "READY_NEW",
+  );
 }
 
 async function fillReadyIndividual(
@@ -307,11 +308,12 @@ describe("Task13 新增客户与销售机会提交", () => {
     fireEvent.blur(leadTitleInput());
 
     expect(screen.getByText("请填写咨询事项")).toBeVisible();
-    expect(submitButton()).toBeDisabled();
-    fireEvent.submit(pageForm());
+    expect(submitButton()).toBeEnabled();
+    fireEvent.click(submitButton());
 
     expect(mocks.createCustomer).not.toHaveBeenCalled();
     expect(crypto.randomUUID).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveFocus();
   });
 
   it("个人输入经投影后只附带 kind、operationId 与 lead", async () => {
@@ -454,27 +456,29 @@ describe("Task13 新增客户与销售机会提交", () => {
     }
   });
 
-  it("未选企业或可信关系不可用时禁用提交且不生成操作编号", async () => {
+  it("未选企业或可信关系不可用时可点击提交并显示校验摘要", async () => {
     render(<SalesCustomerCreatePage canSearchEnterprise />);
 
-    expect(submitButton()).toBeDisabled();
-    fireEvent.submit(pageForm());
+    expect(submitButton()).toBeEnabled();
+    fireEvent.click(submitButton());
     expect(mocks.createCustomer).not.toHaveBeenCalled();
     expect(crypto.randomUUID).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveFocus();
 
     cleanup();
     render(<SalesCustomerCreatePage canSearchEnterprise />);
     await selectEnterprise(RELATIONS.OTHER_OPEN);
 
-    expect(submitButton()).toBeDisabled();
+    expect(submitButton()).toBeEnabled();
     expect(
       screen.getByText(
         "该企业当前不可继续提交，请按上方关系提示处理。",
       ),
     ).toBeVisible();
-    fireEvent.submit(pageForm());
+    fireEvent.click(submitButton());
     expect(mocks.createCustomer).not.toHaveBeenCalled();
     expect(crypto.randomUUID).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveFocus();
   });
 
   it("企业联系人电话非法时显示内联错误并阻断提交", async () => {
@@ -492,10 +496,11 @@ describe("Task13 新增客户与销售机会提交", () => {
       screen.getByText("联系人电话格式不正确"),
     ).toBeVisible();
     expect(phone).toHaveAttribute("aria-invalid", "true");
-    expect(submitButton()).toBeDisabled();
-    fireEvent.submit(pageForm());
+    expect(submitButton()).toBeEnabled();
+    fireEvent.click(submitButton());
     expect(mocks.createCustomer).not.toHaveBeenCalled();
     expect(crypto.randomUUID).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveFocus();
   });
 
   it.each([
@@ -518,13 +523,14 @@ describe("Task13 新增客户与销售机会提交", () => {
 
     expect(screen.getByText("请填写有效手机号")).toBeVisible();
     expect(phoneInput).toHaveAttribute("aria-invalid", "true");
-    expect(submitButton()).toBeDisabled();
+    expect(submitButton()).toBeEnabled();
     await advanceTimers();
     expect(mocks.searchIndividual).not.toHaveBeenCalled();
-    fireEvent.submit(pageForm());
+    fireEvent.click(submitButton());
 
     expect(mocks.createCustomer).not.toHaveBeenCalled();
     expect(crypto.randomUUID).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveFocus();
   });
 
   it.each([
@@ -548,13 +554,14 @@ describe("Task13 新增客户与销售机会提交", () => {
 
     expect(screen.getByText("请填写有效手机号")).toBeVisible();
     expect(phoneInput).toHaveAttribute("aria-invalid", "true");
-    expect(submitButton()).toBeDisabled();
+    expect(submitButton()).toBeEnabled();
     await advanceTimers();
     expect(mocks.searchIndividual).not.toHaveBeenCalled();
-    fireEvent.submit(pageForm());
+    fireEvent.click(submitButton());
 
     expect(mocks.createCustomer).not.toHaveBeenCalled();
     expect(crypto.randomUUID).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveFocus();
   });
 
   it("强重复客户在明确选择前阻断，选择 OWN_OPEN 后提交并跳转返回的已有机会", async () => {
@@ -583,9 +590,10 @@ describe("Task13 新增客户与销售机会提交", () => {
     const existing = screen.getByRole("radio", {
       name: /孙\*.*继续跟进/,
     });
-    expect(submitButton()).toBeDisabled();
-    fireEvent.submit(pageForm());
+    expect(submitButton()).toBeEnabled();
+    fireEvent.click(submitButton());
     expect(mocks.createCustomer).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveFocus();
 
     fireEvent.click(existing);
     expect(submitButton()).toBeEnabled();
@@ -622,9 +630,10 @@ describe("Task13 新增客户与销售机会提交", () => {
     const confirmation = screen.getByRole("checkbox", {
       name: "仍按新客户创建",
     });
-    expect(submitButton()).toBeDisabled();
-    fireEvent.submit(pageForm());
+    expect(submitButton()).toBeEnabled();
+    fireEvent.click(submitButton());
     expect(mocks.createCustomer).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveFocus();
 
     fireEvent.click(confirmation);
     expect(submitButton()).toBeEnabled();
@@ -859,10 +868,13 @@ describe("Task13 新增客户与销售机会提交", () => {
         screen.getByText("新增客户需要联网完成"),
       ).toBeVisible();
       expect(submitButton()).toBeDisabled();
-      expect(submitButton()).toHaveAttribute(
+      const offlineDescription = submitButton().getAttribute(
         "aria-describedby",
-        "customer-offline-note",
       );
+      expect(offlineDescription).toBeTruthy();
+      expect(
+        document.getElementById(offlineDescription!),
+      ).toHaveTextContent("新增客户需要联网完成");
       fireEvent.click(submitButton());
 
       expect(mocks.createCustomer).not.toHaveBeenCalled();
@@ -938,6 +950,6 @@ describe("Task13 新增客户与销售机会提交", () => {
     expect(
       screen.queryByRole("textbox", { name: /姓名/ }),
     ).not.toBeInTheDocument();
-    expect(submitButton()).toBeDisabled();
+    expect(submitButton()).toBeEnabled();
   });
 });

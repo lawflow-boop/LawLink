@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   AlertCircle,
   Building2,
@@ -238,6 +238,19 @@ function EnterpriseCustomerPickerContent({
   value,
   onValueChange,
 }: EnterpriseCustomerPickerProps) {
+  const idPrefix = useId().replaceAll(":", "");
+  const queryId = `${idPrefix}-query`;
+  const searchHelpId = `${idPrefix}-search-help`;
+  const statusId = `${idPrefix}-status`;
+  const queryErrorId = `${idPrefix}-query-error`;
+  const searchErrorId = `${idPrefix}-search-error`;
+  const previewErrorId = `${idPrefix}-preview-error`;
+  const previewTitleId = `${idPrefix}-preview-title`;
+  const previewWarningId = `${idPrefix}-preview-warning`;
+  const contactNameId = `${idPrefix}-contact-name`;
+  const contactPhoneId = `${idPrefix}-contact-phone`;
+  const contactPhoneErrorId =
+    `${idPrefix}-contact-phone-error`;
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<SalesEnterpriseCandidate[]>(
     [],
@@ -536,9 +549,9 @@ function EnterpriseCustomerPickerContent({
       }`
     : phaseAnnouncement(phase);
   const searchDescriptionIds = [
-    "sales-enterprise-search-help",
-    queryTooShort ? "sales-enterprise-query-error" : null,
-    searchError ? "sales-enterprise-search-error-message" : null,
+    searchHelpId,
+    queryTooShort ? queryErrorId : null,
+    searchError ? searchErrorId : null,
   ]
     .filter(Boolean)
     .join(" ");
@@ -546,7 +559,7 @@ function EnterpriseCustomerPickerContent({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label htmlFor="sales-enterprise-query">搜索企业</Label>
+        <Label htmlFor={queryId}>搜索企业</Label>
         {canClear ? (
           <Button
             type="button"
@@ -567,7 +580,7 @@ function EnterpriseCustomerPickerContent({
         />
         <Input
           ref={searchRef}
-          id="sales-enterprise-query"
+          id={queryId}
           type="search"
           name="enterprise-search"
           inputMode="search"
@@ -592,14 +605,14 @@ function EnterpriseCustomerPickerContent({
         />
       </div>
       <p
-        id="sales-enterprise-search-help"
+        id={searchHelpId}
         className="text-[11.5px] leading-5 text-[var(--t-muted)]"
       >
         支持企业名称、简称、曾用名、统一社会信用代码、完整电话或法定代表人检索。
         请至少输入 2 个字符。
       </p>
       <p
-        id="sales-enterprise-status"
+        id={statusId}
         role="status"
         aria-live="polite"
         aria-atomic="true"
@@ -613,7 +626,7 @@ function EnterpriseCustomerPickerContent({
       </p>
       {phase.kind === "tooShort" ? (
         <p
-          id="sales-enterprise-query-error"
+          id={queryErrorId}
           className="text-[11.5px] text-[var(--amber)]"
         >
           请至少输入 2 个字符
@@ -642,14 +655,14 @@ function EnterpriseCustomerPickerContent({
               className="mt-0.5 size-4 shrink-0"
             />
             <div className="min-w-0 flex-1">
-              <p id="sales-enterprise-search-error-message">
+              <p id={searchErrorId}>
                 {searchError}
               </p>
               <Button
                 type="button"
                 variant="outline"
                 className="mt-2 min-h-11"
-                aria-describedby="sales-enterprise-search-error-message"
+                aria-describedby={searchErrorId}
                 onClick={() => {
                   void runSearch(query, "retry");
                   searchRef.current?.focus();
@@ -690,7 +703,7 @@ function EnterpriseCustomerPickerContent({
           ) : null}
           <ul
             aria-label="企业搜索结果"
-            aria-describedby="sales-enterprise-status"
+            aria-describedby={statusId}
             className="space-y-2"
           >
             {candidates.map((item) => {
@@ -700,7 +713,8 @@ function EnterpriseCustomerPickerContent({
                 !meta.selectable ||
                 Boolean(previewingId) ||
                 searchLoading;
-              const reasonId = `sales-enterprise-candidate-${item.id}-reason`;
+              const reasonId =
+                `${idPrefix}-candidate-${item.id}-reason`;
               return (
                 <li key={item.id}>
                   <button
@@ -782,7 +796,7 @@ function EnterpriseCustomerPickerContent({
 
       {previewError ? (
         <div className="rounded-[10px] border border-[var(--red-line)] bg-[var(--red-bg)] px-4 py-3 text-[13px] text-[var(--red)]">
-          <p id="sales-enterprise-preview-error-message">
+          <p id={previewErrorId}>
             {previewError}
           </p>
           {lastPreviewCandidate ? (
@@ -790,7 +804,7 @@ function EnterpriseCustomerPickerContent({
               type="button"
               variant="outline"
               className="mt-2 min-h-11"
-              aria-describedby="sales-enterprise-preview-error-message"
+              aria-describedby={previewErrorId}
               onClick={() => {
                 void selectCandidate(
                   lastPreviewCandidate,
@@ -807,7 +821,7 @@ function EnterpriseCustomerPickerContent({
 
       {trustedPreview ? (
         <section
-          aria-labelledby="trusted-enterprise-preview-title"
+          aria-labelledby={previewTitleId}
           className="rounded-[10px] border border-[var(--bd-default)] bg-[var(--bg-sunken)] p-3"
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -817,11 +831,11 @@ function EnterpriseCustomerPickerContent({
               </p>
               <h3
                 ref={previewTitleRef}
-                id="trusted-enterprise-preview-title"
+                id={previewTitleId}
                 tabIndex={-1}
                 aria-describedby={
                   previewIsBlocked
-                    ? "trusted-enterprise-preview-warning"
+                    ? previewWarningId
                     : undefined
                 }
                 className="mt-1 text-sm font-semibold text-foreground"
@@ -858,7 +872,7 @@ function EnterpriseCustomerPickerContent({
 
           {previewIsBlocked ? (
             <p
-              id="trusted-enterprise-preview-warning"
+              id={previewWarningId}
               className="mt-3 rounded-[8px] border border-[var(--red-line)] bg-[var(--red-bg)] px-3 py-2 text-[12.5px] text-[var(--red)]"
             >
               该企业当前不可继续提交，请按上方关系提示处理。
@@ -866,11 +880,11 @@ function EnterpriseCustomerPickerContent({
           ) : (
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="sales-enterprise-contact-name">
+                <Label htmlFor={contactNameId}>
                   联系人姓名（选填）
                 </Label>
                 <Input
-                  id="sales-enterprise-contact-name"
+                  id={contactNameId}
                   value={value.contactName}
                   inputMode="text"
                   autoComplete="name"
@@ -886,11 +900,11 @@ function EnterpriseCustomerPickerContent({
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="sales-enterprise-contact-phone">
+                <Label htmlFor={contactPhoneId}>
                   联系人电话（选填）
                 </Label>
                 <Input
-                  id="sales-enterprise-contact-phone"
+                  id={contactPhoneId}
                   value={value.contactPhone}
                   inputMode="tel"
                   autoComplete="tel"
@@ -898,7 +912,7 @@ function EnterpriseCustomerPickerContent({
                   aria-invalid={Boolean(contactPhoneError)}
                   aria-describedby={
                     contactPhoneError
-                      ? "sales-enterprise-contact-phone-error"
+                      ? contactPhoneErrorId
                       : undefined
                   }
                   onChange={(event) =>
@@ -912,7 +926,7 @@ function EnterpriseCustomerPickerContent({
                 />
                 {contactPhoneError ? (
                   <p
-                    id="sales-enterprise-contact-phone-error"
+                    id={contactPhoneErrorId}
                     className="text-[11.5px] leading-5 text-[var(--red)]"
                   >
                     {contactPhoneError}

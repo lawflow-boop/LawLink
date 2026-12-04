@@ -1,11 +1,13 @@
 import {
   act,
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
   within,
 } from "@testing-library/react";
+import { useState } from "react";
 import {
   afterEach,
   beforeEach,
@@ -15,7 +17,12 @@ import {
   vi,
 } from "vitest";
 import { PageHeader } from "@/components/patterns/moan";
+import CrmLayout from "@/app/(app)/crm/layout";
 import { SalesCustomerCreatePage } from "@/app/(app)/crm/customers/new/_components/sales-customer-create-page";
+import {
+  EnterpriseCustomerPicker,
+  createEmptyEnterpriseCustomerSelection,
+} from "@/app/(app)/crm/customers/new/_components/enterprise-customer-picker";
 import type {
   SalesEnterpriseCandidate,
   SalesEnterprisePreview,
@@ -27,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   previewEnterprise: vi.fn(),
   push: vi.fn(),
   refresh: vi.fn(),
+  requireCrmSession: vi.fn(),
   searchEnterprise: vi.fn(),
   searchIndividual: vi.fn(),
 }));
@@ -43,6 +51,16 @@ vi.mock("@/server/crm/customer-entry/actions", () => ({
   previewSalesEnterpriseCandidateAction: mocks.previewEnterprise,
   searchSalesEnterpriseCandidatesAction: mocks.searchEnterprise,
   searchSalesIndividualDuplicatesAction: mocks.searchIndividual,
+}));
+
+vi.mock("@/lib/crm/page-session", () => ({
+  requireCrmPageSession: mocks.requireCrmSession,
+}));
+
+vi.mock("@/components/layout/customer-workspace-nav", () => ({
+  CustomerWorkspaceNav: () => (
+    <nav data-testid="customer-workspace-nav">客户工作区</nav>
+  ),
 }));
 
 const CLIENT_ID = "cmcrmclient0000000000000014";
@@ -148,12 +166,6 @@ async function flushMicrotasks() {
   });
 }
 
-function pageForm() {
-  return screen.getByRole("form", {
-    name: "新增客户与销售机会",
-  });
-}
-
 function searchbox() {
   return screen.getByRole("searchbox", {
     name: "搜索企业",
@@ -216,6 +228,56 @@ function expectBefore(first: Element, second: Element) {
   ).toBeTruthy();
 }
 
+function expectUniqueIdsAndValidReferences(root: HTMLElement) {
+  const idElements = Array.from(
+    root.querySelectorAll<HTMLElement>("[id]"),
+  );
+  const ids = idElements
+    .map((element) => element.id)
+    .filter(Boolean);
+  expect(new Set(ids).size).toBe(ids.length);
+  const idSet = new Set(ids);
+
+  for (const element of root.querySelectorAll<HTMLElement>(
+    "[aria-describedby], [aria-labelledby], label[for]",
+  )) {
+    const references = [
+      element.getAttribute("aria-describedby"),
+      element.getAttribute("aria-labelledby"),
+      element instanceof HTMLLabelElement
+        ? element.htmlFor
+        : null,
+    ]
+      .filter((value): value is string => Boolean(value))
+      .flatMap((value) => value.split(/\s+/))
+      .filter(Boolean);
+    for (const reference of references) {
+      expect(idSet.has(reference)).toBe(true);
+    }
+  }
+}
+
+function individualFormState() {
+  const form = document.querySelector<HTMLElement>(
+    "[data-submission-state]",
+  );
+  if (!form) throw new Error("缺少个人客户表单状态");
+  return form;
+}
+
+function PickerHarness() {
+  const [value, setValue] = useState(
+    createEmptyEnterpriseCustomerSelection,
+  );
+  return (
+    <EnterpriseCustomerPicker
+      canSearchEnterprise
+      value={value}
+      onValueChange={setValue}
+    />
+  );
+}
+
 async function showEnterpriseResults(total = 4) {
   mocks.searchEnterprise.mockResolvedValue(
     enterpriseSearchResult([candidate()], total),
@@ -248,11 +310,10 @@ async function fillReadyIndividual() {
   );
   await advanceTimers();
   await flushMicrotasks();
-  expect(
-    screen.getByRole("form", {
-      name: "个人客户信息表单",
-    }),
-  ).toHaveAttribute("data-submission-state", "READY_NEW");
+  expect(individualFormState()).toHaveAttribute(
+    "data-submission-state",
+    "READY_NEW",
+  );
 }
 
 beforeEach(() => {
@@ -266,6 +327,9 @@ beforeEach(() => {
     leadId: LEAD_ID,
   });
   mocks.previewEnterprise.mockResolvedValue(enterprisePreview());
+  mocks.requireCrmSession.mockResolvedValue({
+    session: { user: { id: "task14-user" } },
+  });
   mocks.searchEnterprise.mockResolvedValue(
     enterpriseSearchResult([]),
   );
@@ -324,6 +388,120 @@ describe("Task14 新增客户无障碍与响应式回归", () => {
       new Set(["customer-type"]),
     );
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("客户类型 radio 使用可见标题和说明，不覆盖原生标签语义", () => {
+    render(<SalesCustomerCreatePage canSearchEnterprise />);
+
+    const enterprise = screen.getByRole("radio", {
+      name: "企业客户",
+    });
+    const individual = screen.getByRole("radio", {
+      name: "个人客户",
+    });
+
+    for (const radio of [enterprise, individual]) {
+      expect(radio).not.toHaveAttribute("aria-label");
+      expect(radio).toHaveAttribute("aria-labelledby");
+      expect(radio).toHaveAttribute("aria-describedby");
+    }
+    expect(enterprise).toHaveAccessibleDescription(
+      "从本地企业档案检索",
+    );
+    expect(individual).toHaveAccessibleDescription(
+      "姓名与手机号快速建档",
+    );
+  });
+
+  it("页面只保留一个顶层 form，个人客户区域不是嵌套表单地标", () => {
+    render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
+
+    expect(screen.getAllByRole("form")).toHaveLength(1);
+    expect(document.querySelectorAll("form")).toHaveLength(1);
+    expect(
+      document.querySelectorAll('form, [role="form"]'),
+    ).toHaveLength(1);
+    expect(
+      screen.getByRole("group", { name: "个人客户信息" }),
+    ).toBeVisible();
+  });
+
+  it("企业搜索按 Enter 只执行检索并阻止外层客户表单提交", () => {
+    render(<SalesCustomerCreatePage canSearchEnterprise />);
+
+    const input = searchbox();
+    const enter = createEvent.keyDown(input, {
+      key: "Enter",
+      code: "Enter",
+    });
+    fireEvent(input, enter);
+
+    expect(enter.defaultPrevented).toBe(true);
+    expect(mocks.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it("两个企业选择器实例的 DOM ID 和所有语义引用都唯一有效", async () => {
+    mocks.searchEnterprise.mockResolvedValue(
+      enterpriseSearchResult([candidate()], 1),
+    );
+    const { container } = render(
+      <>
+        <PickerHarness />
+        <PickerHarness />
+      </>,
+    );
+
+    let inputs = screen.getAllByRole("searchbox", {
+      name: "搜索企业",
+    });
+    for (const input of inputs) {
+      fireEvent.change(input, { target: { value: "短" } });
+    }
+    expectUniqueIdsAndValidReferences(container);
+
+    inputs = screen.getAllByRole("searchbox", {
+      name: "搜索企业",
+    });
+    for (const input of inputs) {
+      fireEvent.change(input, {
+        target: { value: "双实例企业" },
+      });
+    }
+    await advanceTimers();
+    await flushMicrotasks();
+    expect(
+      screen.getAllByRole("list", { name: "企业搜索结果" }),
+    ).toHaveLength(2);
+
+    const candidates = screen.getAllByRole("button", {
+      name: /Task14 测试企业有限公司/,
+    });
+    fireEvent.click(candidates[0]);
+    await flushMicrotasks();
+    fireEvent.click(candidates[1]);
+    await flushMicrotasks();
+
+    expect(
+      screen.getAllByRole("heading", { name: "已选择企业" }),
+    ).toHaveLength(2);
+    const phones = screen.getAllByRole("textbox", {
+      name: /联系人电话/,
+    });
+    for (const phone of phones) {
+      fireEvent.change(phone, { target: { value: "待确认" } });
+    }
+    expectUniqueIdsAndValidReferences(container);
+  });
+
+  it("两个新增客户页实例的 DOM ID 与引用仍唯一", () => {
+    const { container } = render(
+      <>
+        <SalesCustomerCreatePage canSearchEnterprise={false} />
+        <SalesCustomerCreatePage canSearchEnterprise={false} />
+      </>,
+    );
+
+    expectUniqueIdsAndValidReferences(container);
   });
 
   it("企业结果列表由名称和唯一的实时数量区域共同描述", async () => {
@@ -400,10 +578,15 @@ describe("Task14 新增客户无障碍与响应式回归", () => {
     );
   });
 
-  it("页面校验失败摘要使用 alert、可编程聚焦且不是正向 tab 停靠点", () => {
+  it("无效表单提交按钮可点击并聚焦校验摘要", () => {
     render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
 
-    fireEvent.submit(pageForm());
+    const submit = submitButton();
+    expect(submit).toBeEnabled();
+    expect(submit).toHaveAttribute("aria-disabled", "false");
+    fireEvent.pointerDown(submit, { pointerType: "touch" });
+    fireEvent.pointerUp(submit, { pointerType: "touch" });
+    fireEvent.click(submit);
 
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(
@@ -469,16 +652,16 @@ describe("Task14 新增客户无障碍与响应式回归", () => {
     expect(back).not.toHaveClass("min-w-11");
   });
 
-  it("页面以 dvh 布局，单列移动端和双列桌面端及安全区提交栏保持结构", () => {
+  it("页面不再设置局部 dvh，单列移动端和双列桌面端及安全区提交栏保持结构", () => {
     render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
 
     const layout = screen.getByTestId("sales-customer-layout");
-    expect(layout).toHaveClass("min-h-[100dvh]");
+    expect(layout).not.toHaveClass("min-h-[100dvh]");
     expect(layout.className).not.toMatch(
-      /(?:^|\s)(?:min-)?h-screen\b|\[[^\]]*100vh/,
+      /(?:^|\s)(?:min-)?h-screen\b|\[[^\]]*100(?:d)?vh/,
     );
     expect(layout).toHaveClass(
-      "pb-[calc(6rem+env(safe-area-inset-bottom))]",
+      "pb-[calc(9rem+env(safe-area-inset-bottom))]",
       "md:pb-8",
     );
 
@@ -499,6 +682,16 @@ describe("Task14 新增客户无障碍与响应式回归", () => {
       "md:bg-transparent",
       "md:p-0",
     );
+  });
+
+  it("CRM 父布局负责页面最小视口高度", async () => {
+    const route = await CrmLayout({
+      children: <span data-testid="crm-layout-child" />,
+    });
+    const { container } = render(route);
+
+    expect(container.firstElementChild).toHaveClass("min-h-dvh");
+    expect(screen.getByTestId("crm-layout-child")).toBeVisible();
   });
 
   it("桌面双列结构中的 DOM 焦点顺序符合视觉阅读顺序且没有正向 tabIndex", async () => {
