@@ -109,4 +109,37 @@ describe("CRM 销售机会页面", () => {
       screen.queryByRole("link", { name: "新增客户" }),
     ).not.toBeInTheDocument();
   });
+
+  it("managerAuthorized=true 且仅 crm.read=ALL 时不显示新增客户入口", async () => {
+    mocks.requireCrmSession.mockResolvedValue({
+      session: {
+        user: {
+          id: "manager-reader-1",
+          role: "LAWYER",
+          rolePermissions: [
+            { permissionKey: "crm.read", scope: "ALL" },
+          ],
+          managerAuthorized: true,
+        },
+      },
+    });
+    mocks.listSalesLeads.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 100,
+    });
+
+    const page = await CrmLeadsPage({
+      searchParams: Promise.resolve({}),
+    });
+    render(page);
+
+    expect(
+      screen.getByRole("heading", { name: "销售机会" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: "新增客户" }),
+    ).not.toBeInTheDocument();
+  });
 });

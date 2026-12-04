@@ -18,6 +18,11 @@
 - Run commands from `D:\CODEX数据库\AI法律\.tmp\lawlink-upstream`.
 - Do not stage `.tmp/` or `100')`.
 - No production deployment in this plan.
+- Task 9 and Task 10 are one indivisible release unit. Do not deploy any build
+  containing the `/crm/customers/new` entry until Task 10's page and permission
+  gate are implemented and verified. Task 17 must confirm the target route
+  returns 200 for `crm.write` users, safely rejects users without `crm.write`,
+  and the visible entry does not lead to 404.
 
 ## Task 1: Define Input and Output Contracts
 
@@ -1063,7 +1068,10 @@ git commit -m "feat: add sales customer entry point"
 
 Cover:
 
-- `crm.write` is required on the server page.
+- A `crm.write` user can open `/crm/customers/new`, and the route renders the
+  page rather than rejecting the request.
+- A user without `crm.write` is safely rejected or redirected by the server
+  page's existing CRM permission gate; the create form must not render.
 - No `enterprise.read` disables only the enterprise type; personal remains available.
 - Page heading is “新增客户”.
 - Back link returns to `/crm/leads`.
@@ -1515,7 +1523,7 @@ git commit -m "docs: verify sales customer quick create"
 **Step 1: Run targeted suites**
 
 ```powershell
-npx vitest run src/tests/server/crm-customer-entry-schema.test.ts src/tests/server/crm-customer-entry-status.test.ts src/tests/server/crm-customer-entry-actions.test.ts src/tests/server/crm-customer-entry-search.test.ts src/tests/server/crm-customer-entry-create.test.ts src/tests/app/crm-customer-enterprise-picker.test.tsx src/tests/app/crm-customer-individual-form.test.tsx src/tests/app/crm-customer-create-submit.test.tsx
+npx vitest run src/tests/server/crm-customer-entry-schema.test.ts src/tests/server/crm-customer-entry-status.test.ts src/tests/server/crm-customer-entry-actions.test.ts src/tests/server/crm-customer-entry-search.test.ts src/tests/server/crm-customer-entry-create.test.ts src/tests/app/crm-customer-create-page.test.tsx src/tests/app/crm-customer-enterprise-picker.test.tsx src/tests/app/crm-customer-individual-form.test.tsx src/tests/app/crm-customer-create-submit.test.tsx
 ```
 
 **Step 2: Run regression suites**
@@ -1531,13 +1539,22 @@ npm run typecheck
 npm run lint
 ```
 
-**Step 4: Run production build**
+**Step 4: Verify the Task 9–Task 10 release gate**
+
+- Confirm `/crm/customers/new` returns 200 for a user with `crm.write`; the
+  entry from `/crm/leads` must navigate to that route and must not 404.
+- Confirm a user without `crm.write` is safely rejected or redirected by the
+  server page gate without rendering the create form.
+- Do not approve release if the route is missing, the entry 404s, or either
+  permission branch fails.
+
+**Step 5: Run production build**
 
 ```powershell
 npm run build
 ```
 
-**Step 5: Report**
+**Step 6: Report**
 
 Report:
 

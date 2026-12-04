@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Search, SlidersHorizontal, UserPlus } from "lucide-react";
+import { buttonVariants } from "@/components/ui/button";
 import { canWriteSalesLead } from "@/lib/crm/access";
 import {
   SALES_LEAD_STAGE_LABELS,
@@ -54,7 +55,12 @@ export default async function CrmLeadsPage({ searchParams }: Props) {
         {writeScope ? (
           <Link
             href="/crm/customers/new"
-            className="flex min-h-11 w-full shrink-0 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--navy)] px-4 text-sm font-medium text-white no-underline sm:w-auto"
+            className={buttonVariants({
+              variant: "default",
+              size: "lg",
+              className:
+                "min-h-11 w-full shrink-0 px-4 no-underline sm:w-auto",
+            })}
           >
             <UserPlus aria-hidden="true" size={16} />
             新增客户
