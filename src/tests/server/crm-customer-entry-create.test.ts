@@ -1660,6 +1660,19 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     mocks.tx.client.findMany.mockResolvedValue(rows);
   }
 
+  function sqlFalsePositiveRows() {
+    return Array.from({ length: 10 }, (_, index) =>
+      individualClientRow({
+        id: `false-client-${index + 1}`,
+        name: `张三先生${index + 1}`,
+        phone: `1390000000${index}`,
+        updatedAt: new Date(
+          `2026-12-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+        ),
+      }),
+    );
+  }
+
   it("个人新建只要求 crm.write，按规范字段创建客户与销售机会且审计不含 PII", async () => {
     const result = await createSalesCustomerWithLead(individualInput);
 
@@ -1678,10 +1691,8 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     expect(candidateQuery.text).toContain('c."type" = \'INDIVIDUAL\'');
     expect(candidateQuery.text).toContain('c."deletedAt" IS NULL');
     expect(candidateQuery.text).toContain('normalize(c."name", NFKC)');
-    expect(candidateQuery.text).toContain(
-      'normalize(coalesce(c."phone", \'\'), NFKC)',
-    );
-    expect(candidateQuery.text).toContain("LIMIT 10");
+    expect(candidateQuery.text).toContain('normalize(c."phone", NFKC)');
+    expect(candidateQuery.text).not.toContain("LIMIT");
 
     expect(mocks.tx.client.create).toHaveBeenCalledWith({
       data: {
@@ -1767,13 +1778,90 @@ describe("createSalesCustomerWithLead 个人客户", () => {
           ...individualInput,
           confirmPossibleDuplicate,
         }),
-      ).rejects.toThrow("已有疑似客户，请选择已有客户或确认新建");
+      ).rejects.toThrow("姓名和手机号均匹配已有客户，请选择已有客户");
       expect(mocks.tx.client.create).not.toHaveBeenCalled();
       expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
       expect(mocks.finishOperation).not.toHaveBeenCalled();
       expect(mocks.revalidatePath).not.toHaveBeenCalled();
     },
   );
+
+  it("10 条新假阳性不能挤掉较旧的真实强命中", async () => {
+    installIndividualRows([
+      ...sqlFalsePositiveRows(),
+      individualClientRow({
+        id: "true-strong-client",
+        name: " 张\u200B三 ",
+        phone: "+86 (138) 0000-0000",
+        updatedAt: new Date("2025-01-01T00:00:00.000Z"),
+      }),
+    ]);
+
+    const failure = createSalesCustomerWithLead({
+      ...individualInput,
+      confirmPossibleDuplicate: true,
+    }).catch((error) => error);
+
+    await expect(failure).resolves.toBeInstanceOf(ActionError);
+    const error = (await failure) as ActionError;
+    expect(error.message).toBe(
+      "姓名和手机号均匹配已有客户，请选择已有客户",
+    );
+    expect(error.message).not.toContain("张三");
+    expect(error.message).not.toContain(INDIVIDUAL_PHONE);
+    expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+  });
+
+  it("10 条新假阳性不能挤掉较旧的真实电话弱命中", async () => {
+    installIndividualRows([
+      ...sqlFalsePositiveRows(),
+      individualClientRow({
+        id: "true-weak-client",
+        name: "李四",
+        phone: "+86 (138) 0000-0000",
+        updatedAt: new Date("2025-01-01T00:00:00.000Z"),
+      }),
+    ]);
+
+    const failure = createSalesCustomerWithLead(individualInput).catch(
+      (error) => error,
+    );
+
+    await expect(failure).resolves.toBeInstanceOf(ActionError);
+    const error = (await failure) as ActionError;
+    expect(error.message).toBe(
+      "发现可能重复的客户，请确认是否仍按新客户创建",
+    );
+    expect(error.message).not.toContain("李四");
+    expect(error.message).not.toContain(INDIVIDUAL_PHONE);
+    expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+  });
+
+  it("较旧真实电话弱命中确认后仍可新建", async () => {
+    installIndividualRows([
+      ...sqlFalsePositiveRows(),
+      individualClientRow({
+        id: "true-weak-client",
+        name: "李四",
+        phone: "+86 (138) 0000-0000",
+        updatedAt: new Date("2025-01-01T00:00:00.000Z"),
+      }),
+    ]);
+
+    await expect(
+      createSalesCustomerWithLead({
+        ...individualInput,
+        confirmPossibleDuplicate: true,
+      }),
+    ).resolves.toMatchObject({
+      ok: true,
+      createdClient: true,
+      createdLead: true,
+    });
+    expect(mocks.tx.client.create).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ["仅姓名", individualClientRow({ phone: "13900000000" })],
@@ -1783,7 +1871,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
 
     await expect(
       createSalesCustomerWithLead(individualInput),
-    ).rejects.toThrow("已有疑似客户，请选择已有客户或确认新建");
+    ).rejects.toThrow("发现可能重复的客户，请确认是否仍按新客户创建");
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
   });
@@ -1854,6 +1942,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     ).toEqual(["CRM_CUSTOMER_REUSE", "CRM_SALES_LEAD_CREATE"]);
     const clientLock = mocks.tx.$queryRaw.mock.calls[0][0];
     expect(clientLock.text).toContain('FROM "Client"');
+    expect(clientLock.text).not.toContain('WITH "matched"');
     expect(clientLock.text).toContain('"type" = \'INDIVIDUAL\'::"ClientType"');
     expect(clientLock.text).toContain('"deletedAt" IS NULL');
     expect(clientLock.text).toContain("FOR SHARE");
@@ -1999,6 +2088,11 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.update).not.toHaveBeenCalled();
+    expect(mocks.tx.$queryRaw).toHaveBeenCalledTimes(1);
+    const clientLock = mocks.tx.$queryRaw.mock.calls[0][0];
+    expect(clientLock.text).toContain('WHERE "id" = $1');
+    expect(clientLock.text).not.toContain('FROM "Client" AS c');
+    expect(clientLock.values).toEqual([CLIENT_ID]);
     expect(mocks.finishOperation).not.toHaveBeenCalled();
   });
 
@@ -2014,12 +2108,40 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     });
     const candidateQuery = mocks.tx.$queryRaw.mock.calls[0][0];
     expect(candidateQuery.text).toContain('c."deletedAt" IS NULL');
+    expect(mocks.tx.client.findMany).not.toHaveBeenCalled();
+    expect(mocks.tx.client.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("个人候选按 id 排序 FOR SHARE 锁定后再读取关系", async () => {
+    const secondClientId = "cmcrmclient0000000000000002";
+    const callOrder: string[] = [];
+    mocks.tx.$queryRaw.mockImplementation(async (sql) => {
+      if (
+        sql.text.includes('FROM "Client"') &&
+        sql.text.includes("FOR SHARE")
+      ) {
+        callOrder.push("candidate-lock");
+        return [{ id: CLIENT_ID }, { id: secondClientId }];
+      }
+      throw new Error(`unexpected query: ${sql.text}`);
+    });
+    mocks.tx.client.findMany.mockImplementation(async () => {
+      callOrder.push("relation-read");
+      return [];
+    });
+
+    await createSalesCustomerWithLead(individualInput);
+
+    expect(callOrder).toEqual(["candidate-lock", "relation-read"]);
+    const lockSql = mocks.tx.$queryRaw.mock.calls[0][0];
+    expect(lockSql.text).toContain('FROM "Client"');
+    expect(lockSql.text).toContain('"type" = \'INDIVIDUAL\'::"ClientType"');
+    expect(lockSql.text).toContain('"deletedAt" IS NULL');
+    expect(lockSql.text).toContain('ORDER BY "id" ASC');
+    expect(lockSql.text).toContain("FOR SHARE");
     expect(mocks.tx.client.findMany).toHaveBeenCalledWith({
       where: {
-        OR: [
-          { name: INDIVIDUAL_NAME },
-          { phone: INDIVIDUAL_PHONE },
-        ],
+        id: { in: [CLIENT_ID, secondClientId] },
         type: "INDIVIDUAL",
         deletedAt: null,
       },
@@ -2030,8 +2152,42 @@ describe("createSalesCustomerWithLead 个人客户", () => {
         type: true,
         deletedAt: true,
       }),
-      take: 10,
+      orderBy: { id: "asc" },
     });
+    expect(mocks.tx.client.findMany.mock.calls[0][0]).not.toHaveProperty(
+      "take",
+    );
+  });
+
+  it("候选在等待锁期间被软删或改类型时不进入复核", async () => {
+    let candidateLockSql:
+      | { text: string; values: readonly unknown[] }
+      | undefined;
+    mocks.tx.$queryRaw.mockImplementation(async (sql) => {
+      if (
+        sql.text.includes('FROM "Client"') &&
+        sql.text.includes("FOR SHARE")
+      ) {
+        candidateLockSql = sql;
+        return [];
+      }
+      throw new Error(`unexpected query: ${sql.text}`);
+    });
+    mocks.tx.client.findMany.mockResolvedValue([individualClientRow()]);
+
+    await expect(
+      createSalesCustomerWithLead(individualInput),
+    ).resolves.toMatchObject({
+      ok: true,
+      createdClient: true,
+      clientId: CLIENT_ID,
+    });
+    expect(candidateLockSql?.text).toContain("FOR SHARE");
+    expect(candidateLockSql?.text).toContain('"deletedAt" IS NULL');
+    expect(candidateLockSql?.text).toContain(
+      '"type" = \'INDIVIDUAL\'::"ClientType"',
+    );
+    expect(mocks.tx.client.findMany).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).toHaveBeenCalledTimes(1);
   });
 

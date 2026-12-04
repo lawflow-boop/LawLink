@@ -5,7 +5,6 @@ import { normalizeIdNumber } from "@/lib/clients/identity";
 import { blindIdNumber } from "@/lib/clients/id-number-crypto";
 import { requireCrmSession } from "@/lib/crm/session";
 import { decryptEnterpriseUscc } from "@/lib/enterprise/contact-crypto";
-import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
 import { prisma } from "@/lib/prisma";
 import { auditStrict } from "@/server/audit";
 import {
@@ -24,8 +23,15 @@ import {
 } from "@/server/crm/customer-entry/status";
 import {
   customerRelationClientSelect,
-  openSalesLeadSelect,
 } from "@/server/crm/customer-entry/selectors";
+import {
+  buildIndividualDuplicateCandidateIdsQuery,
+  createIndividualIdentityMatcher,
+  INDIVIDUAL_DUPLICATE_LIMIT,
+  individualIdentityClientSelect,
+  individualPhoneAliases,
+  normalizeIndividualName,
+} from "@/server/crm/customer-entry/individual-match";
 
 const ENTERPRISE_NOT_FOUND = "企业档案不存在";
 const ENTERPRISE_SEARCH_INPUT_INVALID = "企业检索条件无效";
@@ -36,32 +42,6 @@ const INDIVIDUAL_DUPLICATE_INPUT_INVALID =
   "请至少填写姓名或有效手机号";
 const INDIVIDUAL_DUPLICATE_SEARCH_FAILED = "个人客户疑似重复检索失败";
 const MAX_QUERY_LENGTH = 100;
-const MAX_INDIVIDUAL_NAME_LENGTH = 120;
-const INDIVIDUAL_DUPLICATE_LIMIT = 10;
-const INDIVIDUAL_NAME_IGNORABLE_CHARACTERS = [
-  0x00ad,
-  0x061c,
-  0x180e,
-  0x200b,
-  0x200c,
-  0x200d,
-  0x200e,
-  0x200f,
-  0x202a,
-  0x202b,
-  0x202c,
-  0x202d,
-  0x202e,
-  ...Array.from({ length: 16 }, (_, index) => 0x2060 + index),
-  0xfeff,
-]
-  .map((codePoint) => String.fromCodePoint(codePoint))
-  .join("");
-const INDIVIDUAL_NAME_IGNORABLE = new RegExp(
-  `[\\s${INDIVIDUAL_NAME_IGNORABLE_CHARACTERS}]+`,
-  "gu",
-);
-const INDIVIDUAL_NAME_SQL_IGNORABLE = `[\\s${INDIVIDUAL_NAME_IGNORABLE_CHARACTERS}]+`;
 
 const searchInputSchema = z
   .object({
@@ -88,12 +68,8 @@ const enterpriseIdSchema = z
   .pipe(z.string().min(1).max(100, ENTERPRISE_PREVIEW_INPUT_INVALID));
 
 const individualDuplicateSelect = {
-  id: true,
-  name: true,
-  phone: true,
+  ...individualIdentityClientSelect,
   updatedAt: true,
-  deletedAt: true,
-  salesLeads: openSalesLeadSelect,
 } satisfies Prisma.ClientSelect;
 
 const previewEnterpriseSelect = {
@@ -284,65 +260,6 @@ function clientIdentityBlind(value: string): string {
   return blindIdNumber(normalizeIdNumber(value) ?? "");
 }
 
-function normalizeIndividualName(
-  value: string | null | undefined,
-): string | null {
-  const cleaned =
-    value?.normalize("NFKC").replace(INDIVIDUAL_NAME_IGNORABLE, "").trim() ??
-    "";
-  if (!cleaned || [...cleaned].length > MAX_INDIVIDUAL_NAME_LENGTH) {
-    return null;
-  }
-  return cleaned;
-}
-
-function chinaPhoneAliases(nationalNumber: string): string[] {
-  // Client.phone stores user formatting verbatim. PostgreSQL strips punctuation
-  // before comparison; these aliases cover national, +86 and 0086 forms.
-  // Mobile/service numbers keep their national digits. Landlines are canonicalized
-  // to the domestic 0-prefixed number because +86 forms commonly omit the trunk 0.
-  const aliases = new Set<string>();
-  const isMobile = /^1[3-9]\d{9}$/.test(nationalNumber);
-  const isServiceNumber = /^(?:400|800)\d{7}$/.test(nationalNumber);
-  let national = nationalNumber;
-
-  if (!isMobile && !isServiceNumber && !national.startsWith("0")) {
-    national = `0${national}`;
-  }
-
-  aliases.add(national);
-  if (isMobile || isServiceNumber) {
-    aliases.add(`86${national}`);
-    aliases.add(`0086${national}`);
-    return [...aliases];
-  }
-
-  const trunkless = national.startsWith("0")
-    ? national.slice(1)
-    : national;
-  if (trunkless) aliases.add(trunkless);
-  aliases.add(`86${national}`);
-  aliases.add(`0086${national}`);
-  aliases.add(`86${trunkless}`);
-  aliases.add(`0086${trunkless}`);
-
-  return [...aliases];
-}
-
-function individualPhoneAliases(
-  value: string | null | undefined,
-): string[] {
-  const normalized = normalizeEnterprisePhone(value);
-  if (!normalized) return [];
-  if (normalized.startsWith("+86")) {
-    return chinaPhoneAliases(normalized.slice("+86".length));
-  }
-  if (normalized.startsWith("+")) {
-    return [normalized.slice(1)];
-  }
-  return chinaPhoneAliases(normalized);
-}
-
 function sanitizeIndividualDisplayName(value: string): string {
   const cleaned = value
     .normalize("NFKC")
@@ -445,50 +362,12 @@ export async function searchSalesIndividualDuplicates(
     // can include extension-format false positives that must receive the exact
     // normalizeEnterprisePhone review in memory before the final top-10 slice.
     // Revisit with functional indexes/statement limits if client volume grows.
-    const nameMatches = normalizedName
-      ? Prisma.sql`
-          regexp_replace(
-            normalize(c."name", NFKC),
-            ${INDIVIDUAL_NAME_SQL_IGNORABLE},
-            '',
-            'g'
-          ) = ${normalizedName}
-        `
-      : Prisma.sql`FALSE`;
-    const normalizedStoredPhone = Prisma.sql`
-      regexp_replace(
-        normalize(c."phone", NFKC),
-        '[^0-9]',
-        '',
-        'g'
-      )
-    `;
-    const phoneMatches =
-      phoneAliases.length > 0
-        ? Prisma.sql`
-            (
-              ${normalizedStoredPhone} IN (${Prisma.join(phoneAliases)})
-              OR ${normalizedStoredPhone} ~
-                ${`^(?:${phoneAliases.join("|")})[0-9]{1,6}$`}
-            )
-          `
-        : Prisma.sql`FALSE`;
     const candidateRows = await db.$queryRaw<
       IndividualDuplicateCandidateIdRow[]
-    >(Prisma.sql`
-      WITH "matched" AS (
-        SELECT
-          c."id",
-          ${nameMatches} AS "nameMatches",
-          ${phoneMatches} AS "phoneMatches"
-        FROM "Client" AS c
-        WHERE c."type" = 'INDIVIDUAL'::"ClientType"
-          AND c."deletedAt" IS NULL
-      )
-      SELECT "id"
-      FROM "matched"
-      WHERE "nameMatches" OR "phoneMatches"
-    `);
+    >(buildIndividualDuplicateCandidateIdsQuery({
+      normalizedName,
+      phoneAliases,
+    }));
     if (candidateRows.length === 0) {
       items = [];
     } else {
@@ -504,31 +383,29 @@ export async function searchSalesIndividualDuplicates(
         select: individualDuplicateSelect,
       });
       const rowsById = new Map(rows.map((row) => [row.id, row]));
-      const inputPhoneAliases = new Set(phoneAliases);
+      const identityMatcher = createIndividualIdentityMatcher(
+        normalizedName,
+        phoneAliases,
+      );
       const ranked: RankedIndividualDuplicate[] = [];
 
       for (const id of candidateIds) {
         const row = rowsById.get(id);
         if (!row) continue;
 
-        const candidateName = normalizeIndividualName(row.name);
-        const nameMatch =
-          normalizedName !== null && candidateName === normalizedName;
-        const phoneMatch =
-          phoneAliases.length > 0 &&
-          individualPhoneAliases(row.phone).some((alias) =>
-            inputPhoneAliases.has(alias),
-          );
-        if (!nameMatch && !phoneMatch) continue;
+        const match = identityMatcher(row);
+        if (!match.matchStrength) continue;
 
         const safeDisplayName = sanitizeIndividualDisplayName(row.name);
-        const strong = nameMatch && phoneMatch;
+        const strong = match.matchStrength === "STRONG";
         ranked.push({
           item: {
             id: row.id,
-            displayName: nameMatch
+            displayName: match.nameMatch
               ? safeDisplayName
-              : maskIndividualName(candidateName),
+              : maskIndividualName(
+                  normalizeIndividualName(row.name),
+                ),
             matchStrength: strong ? "STRONG" : "WEAK",
             relation: resolveCustomerRelation([row], session.user.id),
           },

@@ -6,7 +6,6 @@ import { blindIdNumber, sealIdNumber } from "@/lib/clients/id-number-crypto";
 import { normalizeIdNumber } from "@/lib/clients/identity";
 import { requireCrmSession } from "@/lib/crm/session";
 import { decryptEnterpriseUscc } from "@/lib/enterprise/contact-crypto";
-import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
 import { prisma } from "@/lib/prisma";
 import { auditTx } from "@/server/audit";
 import { generateClientCode } from "@/server/clients/code-generator";
@@ -22,6 +21,14 @@ import {
   type SalesCustomerCreateInput,
 } from "@/server/crm/customer-entry/schemas";
 import {
+  buildIndividualDuplicateCandidateIdsQuery,
+  createIndividualIdentityMatcher,
+  individualIdentityClientSelect,
+  individualPhoneAliases,
+  normalizeIndividualName,
+  normalizeIndividualPhone,
+} from "@/server/crm/customer-entry/individual-match";
+import {
   resolveCustomerRelation,
   type CustomerRelation,
 } from "@/server/crm/customer-entry/status";
@@ -31,40 +38,8 @@ type RelationClient = Prisma.ClientGetPayload<{
   select: typeof customerRelationClientSelect;
 }>;
 
-const INDIVIDUAL_CANDIDATE_LIMIT = 10;
-const INDIVIDUAL_NAME_IGNORABLE_CHARACTERS = [
-  0x00ad,
-  0x061c,
-  0x180e,
-  0x200b,
-  0x200c,
-  0x200d,
-  0x200e,
-  0x200f,
-  0x202a,
-  0x202b,
-  0x202c,
-  0x202d,
-  0x202e,
-  ...Array.from({ length: 16 }, (_, index) => 0x2060 + index),
-  0xfeff,
-]
-  .map((codePoint) => String.fromCodePoint(codePoint))
-  .join("");
-const INDIVIDUAL_NAME_IGNORABLE = new RegExp(
-  `[\\s${INDIVIDUAL_NAME_IGNORABLE_CHARACTERS}]+`,
-  "gu",
-);
-const INDIVIDUAL_NAME_SQL_IGNORABLE = `[\\s${INDIVIDUAL_NAME_IGNORABLE_CHARACTERS}]+`;
-const individualClientSelect = {
-  ...customerRelationClientSelect,
-  name: true,
-  phone: true,
-  type: true,
-} satisfies Prisma.ClientSelect;
-
 type IndividualClient = Prisma.ClientGetPayload<{
-  select: typeof individualClientSelect;
+  select: typeof individualIdentityClientSelect;
 }>;
 
 type LockedEnterprise = {
@@ -123,162 +98,53 @@ function retryExhaustedError() {
   );
 }
 
-function individualDuplicateError() {
-  return new ActionError("已有疑似客户，请选择已有客户或确认新建");
+function strongIndividualDuplicateError() {
+  return new ActionError(
+    "姓名和手机号均匹配已有客户，请选择已有客户",
+  );
+}
+
+function weakIndividualDuplicateError() {
+  return new ActionError(
+    "发现可能重复的客户，请确认是否仍按新客户创建",
+  );
 }
 
 function individualSelectionError() {
   return new ActionError("所选客户不可用，请重新选择");
 }
 
-function normalizeIndividualName(value: string | null | undefined) {
-  const cleaned =
-    value?.normalize("NFKC").replace(INDIVIDUAL_NAME_IGNORABLE, "").trim() ??
-    "";
-  return cleaned || null;
-}
-
-function chinaIndividualPhoneAliases(nationalNumber: string): string[] {
-  const aliases = new Set<string>();
-  const isMobile = /^1[3-9]\d{9}$/.test(nationalNumber);
-  const isServiceNumber = /^(?:400|800)\d{7}$/.test(nationalNumber);
-  let national = nationalNumber;
-
-  if (!isMobile && !isServiceNumber && !national.startsWith("0")) {
-    national = `0${national}`;
-  }
-
-  aliases.add(national);
-  if (isMobile || isServiceNumber) {
-    aliases.add(`86${national}`);
-    aliases.add(`0086${national}`);
-    return [...aliases];
-  }
-
-  const trunkless = national.startsWith("0")
-    ? national.slice(1)
-    : national;
-  if (trunkless) aliases.add(trunkless);
-  aliases.add(`86${national}`);
-  aliases.add(`0086${national}`);
-  aliases.add(`86${trunkless}`);
-  aliases.add(`0086${trunkless}`);
-  return [...aliases];
-}
-
-function individualPhoneAliases(
-  value: string | null | undefined,
-): string[] {
-  const normalized = normalizeEnterprisePhone(value);
-  if (!normalized) return [];
-  if (normalized.startsWith("+86")) {
-    return chinaIndividualPhoneAliases(
-      normalized.slice("+86".length),
-    );
-  }
-  if (normalized.startsWith("+")) {
-    return [normalized.slice(1)];
-  }
-  return chinaIndividualPhoneAliases(normalized);
-}
-
-function sameIndividualIdentity(
-  row: Pick<IndividualClient, "name" | "phone">,
-  normalizedName: string,
-  phoneAliases: readonly string[],
-) {
-  const rowName = normalizeIndividualName(row.name);
-  const rowPhoneAliases = individualPhoneAliases(row.phone);
-  const inputAliases = new Set(phoneAliases);
-  const nameMatch = rowName === normalizedName;
-  const phoneMatch =
-    phoneAliases.length > 0 &&
-    rowPhoneAliases.some((alias) => inputAliases.has(alias));
-  return { nameMatch, phoneMatch };
-}
-
 async function loadIndividualCandidates(
   tx: Prisma.TransactionClient,
-  displayName: string,
   normalizedName: string,
-  normalizedPhone: string,
   phoneAliases: readonly string[],
 ): Promise<IndividualClient[]> {
-  const storedPhone = Prisma.sql`
-    regexp_replace(
-      normalize(coalesce(c."phone", ''), NFKC),
-      '[^0-9]',
-      '',
-      'g'
-    )
-  `;
-  const phonePattern = `^(?:${phoneAliases.join("|")})[0-9]{1,6}$`;
   const candidateRows = await tx.$queryRaw<Array<{ id: string }>>(
-    Prisma.sql`
-      WITH "matched" AS (
-        SELECT
-          c."id",
-          regexp_replace(
-            normalize(c."name", NFKC),
-            ${INDIVIDUAL_NAME_SQL_IGNORABLE},
-            '',
-            'g'
-          ) = ${normalizedName} AS "nameMatches",
-          (
-            ${storedPhone} IN (${Prisma.join(phoneAliases)})
-            OR ${storedPhone} ~ ${phonePattern}
-          ) AS "phoneMatches",
-          c."updatedAt"
-        FROM "Client" AS c
-        WHERE c."type" = 'INDIVIDUAL'::"ClientType"
-          AND c."deletedAt" IS NULL
-      )
-      SELECT "id"
-      FROM "matched"
-      WHERE "nameMatches" OR "phoneMatches"
-      ORDER BY ("nameMatches" AND "phoneMatches") DESC,
-               "updatedAt" DESC,
-               "id" ASC
-      LIMIT 10
-    `,
+    buildIndividualDuplicateCandidateIdsQuery(
+      { normalizedName, phoneAliases },
+      { forShare: true },
+    ),
   );
-  const candidateIds = candidateRows.map((row) => row.id);
-  if (candidateIds.length > 0) {
-    await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      SELECT "id"
-      FROM "Client"
-      WHERE "id" IN (${Prisma.join(candidateIds)})
-        AND "type" = 'INDIVIDUAL'::"ClientType"
-        AND "deletedAt" IS NULL
-      ORDER BY "id" ASC
-      FOR SHARE
-    `);
+  const candidateIds = [
+    ...new Set(candidateRows.map((row) => row.id)),
+  ].sort();
+  if (candidateIds.length === 0) {
+    return [];
   }
+
   const rows = await tx.client.findMany({
-    where:
-      candidateIds.length > 0
-        ? {
-            id: { in: candidateIds },
-            type: "INDIVIDUAL",
-            deletedAt: null,
-          }
-        : {
-            OR: [
-              { name: displayName },
-              { phone: normalizedPhone },
-            ],
-            type: "INDIVIDUAL",
-            deletedAt: null,
-          },
-    select: individualClientSelect,
-    take: INDIVIDUAL_CANDIDATE_LIMIT,
+    where: {
+      id: { in: candidateIds },
+      type: "INDIVIDUAL",
+      deletedAt: null,
+    },
+    select: individualIdentityClientSelect,
+    orderBy: { id: "asc" },
   });
-  return rows
-    .filter(
-      (row) =>
-        row.type === "INDIVIDUAL" && row.deletedAt === null,
-    )
-    .slice(0, INDIVIDUAL_CANDIDATE_LIMIT);
+  return rows.filter(
+    (row) =>
+      row.type === "INDIVIDUAL" && row.deletedAt === null,
+  );
 }
 
 async function loadSelectedIndividualClient(
@@ -306,11 +172,14 @@ async function loadSelectedIndividualClient(
       type: "INDIVIDUAL",
       deletedAt: null,
     },
-    select: individualClientSelect,
+    select: individualIdentityClientSelect,
   });
   const row = rows.find((candidate) => candidate.id === clientId);
   const identityMatch = row
-    ? sameIndividualIdentity(row, normalizedName, phoneAliases)
+    ? createIndividualIdentityMatcher(
+        normalizedName,
+        phoneAliases,
+      )(row)
     : null;
   if (
     !row ||
@@ -757,23 +626,21 @@ async function createIndividualInTransaction(
   } else {
     const candidates = await loadIndividualCandidates(
       tx,
-      customerName,
       normalizedName,
-      normalizedPhone,
+      phoneAliases,
+    );
+    const matcher = createIndividualIdentityMatcher(
+      normalizedName,
       phoneAliases,
     );
     const matches = candidates
-      .map((client) => sameIndividualIdentity(
-        client,
-        normalizedName,
-        phoneAliases,
-      ))
-      .filter((match) => match.nameMatch || match.phoneMatch);
-    if (matches.some((match) => match.nameMatch && match.phoneMatch)) {
-      throw individualDuplicateError();
+      .map((client) => matcher(client))
+      .filter((match) => match.matchStrength !== null);
+    if (matches.some((match) => match.matchStrength === "STRONG")) {
+      throw strongIndividualDuplicateError();
     }
     if (matches.length > 0 && !data.confirmPossibleDuplicate) {
-      throw individualDuplicateError();
+      throw weakIndividualDuplicateError();
     }
 
     const client = await tx.client.create({
@@ -844,7 +711,7 @@ export async function createSalesCustomerWithLead(
     await requireEnterpriseSession("enterprise.read");
   } else {
     const normalizedName = normalizeIndividualName(data.name);
-    const normalizedPhone = normalizeEnterprisePhone(data.phone);
+    const normalizedPhone = normalizeIndividualPhone(data.phone);
     if (!normalizedName) {
       throw new ActionError("请填写客户姓名");
     }
