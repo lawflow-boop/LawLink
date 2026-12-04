@@ -60,7 +60,7 @@ export async function saveIntakeRevision(id:string,revision:number,input:IntakeC
    if(number&&idType&&await db.client.count({where:duplicateWhereInput({idType,idNumber:number})}))throw new ActionError('客户身份已存在，请选择已有客户');
    const c=await db.client.create({data:{name:data.clientName,type:data.clientType??'INDIVIDUAL',idType, ...(number?sealIdNumber(number):{}),address:data.clientAddress||null,legalRep:data.clientLegalRep||null,phone:data.contactPhone||null}});clientId=c.id;
   }
-  const update=Object.fromEntries(intakeFields.map(k=>[k,k==='title'?(data.title?.trim()||data.clientName||'待完善收案'):k==='clientId'?clientId:k==='ownerUserId'?nextOwnerUserId:k==='jurisdiction'?normalizeJurisdictionForAgency(data.firstAgency,data.jurisdiction):data[k]??null]));
+  const update=Object.fromEntries(intakeFields.map(k=>[k,k==='title'?(data.title?.trim()||data.clientName||'待完善收案'):k==='clientId'?clientId:k==='ownerUserId'?nextOwnerUserId:k==='jurisdiction'?normalizeJurisdictionForAgency(data.firstAgency,data.jurisdiction):k==='intakeAdvisorId'||k==='caseConsultantId'?(data[k]?.trim()||null):data[k]??null]));
   update.causeId=data.causeId||null;
   update.coUserIds=[...new Set(data.coUserIds)];update.counterclaim=data.counterclaim;
   await db.intake.update({where:{id},data:update as Prisma.IntakeUncheckedUpdateInput});
