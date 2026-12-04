@@ -1,11 +1,12 @@
 import { clientIdTypeLabel } from "@/lib/clients/person-id";
 import { requireSession } from "@/lib/auth/session";
-import { hasCustomPermission } from "@/lib/roles/catalog";
+import { hasCrmPermission, hasCustomPermission } from "@/lib/roles/catalog";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { ChevronLeft, Folder, Users, CreditCard, UserRound } from "lucide-react";
 import { getClientById, getClientFinanceSummary } from "@/server/clients/actions";
 import { getClientInsights } from "@/server/clients/insights";
+import { getClientCrmSummary } from "@/server/crm/client-summary";
 import { isManager } from "@/lib/permissions";
 import { decryptIdNumber } from "@/lib/clients/id-number-crypto";
 import { clientTypeLabel, cooperationStatusLabel, genderLabel, matterCategoryLabel, matterStatusLabel } from "@/lib/enums";
@@ -15,6 +16,10 @@ import { FieldGrid, FieldItem, InitialAvatar } from "@/components/patterns/moan"
 import { TopbarLinkAction } from "@/components/layout/topbar-link-action";
 import { ClientEditButton } from "./_components/client-edit-button";
 import { AddContactButton, MergeBanner } from "./_components/client-detail-parts";
+import {
+  ClientCrmSummaryPanel,
+  ClientDetailTabs,
+} from "./_components/client-detail-tabs";
 
 const COOP_BADGE: Record<string, string> = { POTENTIAL: "b-slate", NEGOTIATING: "b-amber", SIGNED: "b-teal", TERMINATED: "b-bronze" };
 const ACTIVE = new Set(["PENDING_ACCEPTANCE", "IN_PROGRESS", "ON_HOLD"]);
@@ -24,17 +29,28 @@ const yuan = (n: number) => `¥${Math.round(n).toLocaleString("zh-CN")}`;
 const ymd = (d: Date | string | null | undefined) => (d ? new Date(d).toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" }) : "—");
 const mmdd = (d: string) => new Date(d).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit", timeZone: "Asia/Shanghai" }).replace("/", "-");
 
-export default async function ClientDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ClientDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ tab?: string }>;
+}) {
   const { id } = await params;
+  const query = await searchParams;
   const client = await getClientById(id).catch(() => null);
   if (!client) notFound();
   const session = await requireSession("clients.read");
   const canReadFinance = hasCustomPermission(session.user, "finance.read");
+  const canReadCrm = hasCrmPermission(session.user, "crm.read");
+  const activeTab =
+    query.tab === "sales" && canReadCrm ? "sales" : "archive";
   const canWrite = hasCustomPermission(session.user, "clients.write");
   const canMerge = canWrite && (isManager(session.user) || session.user.role === "CUSTOM");
-  const [finance, insights] = await Promise.all([
+  const [finance, insights, crmSummary] = await Promise.all([
     canReadFinance ? getClientFinanceSummary(id) : Promise.resolve(null),
-    getClientInsights(id)
+    getClientInsights(id),
+    activeTab === "sales" ? getClientCrmSummary(id) : Promise.resolve(null),
   ]);
 
   const isIndividual = client.type === "INDIVIDUAL";
@@ -100,7 +116,19 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
         </div>
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_296px]">
+      <ClientDetailTabs
+        clientId={client.id}
+        showCrm={canReadCrm}
+        activeTab={activeTab}
+      />
+
+      {activeTab === "sales" ? (
+        <ClientCrmSummaryPanel
+          clientName={client.name}
+          summary={crmSummary}
+        />
+      ) : (
+        <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_296px]">
         <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
           <div className="card" style={{ overflow: "hidden" }}>
             <div className="panel-head">
@@ -243,7 +271,8 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
             </div>
           </div>
         </aside>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
