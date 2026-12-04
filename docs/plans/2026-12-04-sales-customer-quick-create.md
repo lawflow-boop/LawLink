@@ -1078,8 +1078,10 @@ git commit -m "feat: add sales customer entry point"
 - Create: `src/tests/lib/crm-page-session.test.ts`
 - Create: `src/tests/app/crm-forbidden-boundary.test.ts`
 - Create: `src/tests/app/crm-forbidden.test.tsx`
+- Create: `src/tests/stubs/server-only.ts`
 - Create: `src/tests/app/crm-customer-create-page.test.tsx`
 - Modify: `src/tests/app/customer-workspace-nav.test.tsx`
+- Modify: `vitest.config.ts`
 
 **Step 1: Write failing tests**
 
@@ -1170,6 +1172,13 @@ return (
   `data-forbidden-boundary="route-group"` from the parent boundary and
   `data-forbidden-boundary="crm-segment"` from the deeper fallback so real
   HTTP/browser verification can prove which layer rendered.
+- The route-group boundary is generic: title “403 · 无权访问此页面” and only
+  a “返回工作台” action to `/`; it must not link back to `/crm/leads`.
+  The CRM segment fallback keeps the customer-operation wording and may expose
+  both “返回销售机会” and “返回首页”.
+- `src/lib/crm/page-session.ts` must start with `import "server-only";`. The
+  vitest alias/stub only supports tests; it must not remove or weaken the
+  production server-only marker.
 - Keep service and Server Action permission failures on `ActionError`; do not
   call `forbidden()` outside Server Component page/layout guards.
 - Mark the “销售机会” workspace tab active for `/crm/leads` and
@@ -1213,8 +1222,10 @@ git add -- `
   "src/tests/lib/crm-page-session.test.ts" `
   "src/tests/app/crm-forbidden-boundary.test.ts" `
   "src/tests/app/crm-forbidden.test.tsx" `
+  "src/tests/stubs/server-only.ts" `
   "src/tests/app/crm-customer-create-page.test.tsx" `
-  "src/tests/app/customer-workspace-nav.test.tsx"
+  "src/tests/app/customer-workspace-nav.test.tsx" `
+  "vitest.config.ts"
 git commit -m "feat: add responsive sales customer page shell"
 ```
 
@@ -1584,6 +1595,10 @@ $env:NEXT_DIST_DIR='.next-dev'
 npx.cmd next dev
 ```
 
+Task 17's production build uses a one-off random `STORAGE_ENCRYPTION_KEY` only
+for the build process. It must not be logged, persisted, or reused for runtime
+data encryption.
+
 **Step 2: Use GEO browser**
 
 Verify with fictitious data only:
@@ -1612,11 +1627,14 @@ Verify with fictitious data only:
    - Custom write-only (`crm.write = OWN`, no `crm.read`): the complete route
      is rejected first by the parent CRM layout, returns HTTP 403, and renders
      the route-group forbidden boundary instead of the create shell. Confirm
-     the response/DOM contains `data-forbidden-boundary="route-group"`.
+     the response/DOM contains `data-forbidden-boundary="route-group"`, has no
+     “返回销售机会” link, contains “返回工作台” to `/`, and clicking it reaches
+     the workbench rather than another 403 loop.
    - Custom read-only (`crm.read`, no `crm.write`): no entry button; direct
      navigation reaches the page guard, returns HTTP 403, and renders the CRM
      segment fallback. Confirm the response/DOM contains
-     `data-forbidden-boundary="crm-segment"`.
+     `data-forbidden-boundary="crm-segment"` and exposes both “返回销售机会”
+     and “返回首页”.
    - Unauthenticated direct navigation redirects to `/login` and must not render
      the CRM 403 boundary.
    - Custom `crm.read + crm.write` without `enterprise.read`: personal path
@@ -1714,7 +1732,9 @@ npm run lint
   `data-forbidden-boundary="route-group"`；read-only 页面拒绝必须由
   `src/app/(app)/crm/forbidden.tsx` 渲染并包含
   `data-forbidden-boundary="crm-segment"`。两种情况均不得渲染客户页面壳或
-  创建表单，也不得返回 500。
+  创建表单，也不得返回 500。route-group 403 不得包含“返回销售机会”，只能
+  提供指向 `/` 的“返回工作台”，点击后不得再次进入 403 循环；CRM segment
+  可保留“返回销售机会”和“返回首页”。
 - 未登录直接访问必须保留 `requireSession` 的 `/login` redirect，不得被误转为
   CRM 403；验证 transport/session 的 redirect 错误原样传播。
 - Confirm a read+write user without `enterprise.read` can still use the
@@ -1736,11 +1756,47 @@ npm run lint
 **Step 5: Run production build**
 
 ```powershell
-$env:STORAGE_ENCRYPTION_KEY = [Convert]::ToBase64String([byte[]]::new(32))
-$env:NEXT_TELEMETRY_DISABLED = '1'
-$env:NEXT_DIST_DIR = '.next-build'
-npx.cmd next build --webpack
+$storageKeyWasSet = Test-Path Env:STORAGE_ENCRYPTION_KEY
+$storageKeyOriginal = if ($storageKeyWasSet) { $env:STORAGE_ENCRYPTION_KEY } else { $null }
+$telemetryWasSet = Test-Path Env:NEXT_TELEMETRY_DISABLED
+$telemetryOriginal = if ($telemetryWasSet) { $env:NEXT_TELEMETRY_DISABLED } else { $null }
+$distDirWasSet = Test-Path Env:NEXT_DIST_DIR
+$distDirOriginal = if ($distDirWasSet) { $env:NEXT_DIST_DIR } else { $null }
+
+try {
+  $env:STORAGE_ENCRYPTION_KEY = [Convert]::ToBase64String(
+    [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+  )
+  $env:NEXT_TELEMETRY_DISABLED = '1'
+  $env:NEXT_DIST_DIR = '.next-build'
+
+  npx.cmd next build --webpack
+  if ($LASTEXITCODE -ne 0) {
+    throw "next build failed with exit code $LASTEXITCODE"
+  }
+}
+finally {
+  if ($storageKeyWasSet) {
+    $env:STORAGE_ENCRYPTION_KEY = $storageKeyOriginal
+  } else {
+    Remove-Item Env:STORAGE_ENCRYPTION_KEY -ErrorAction SilentlyContinue
+  }
+  if ($telemetryWasSet) {
+    $env:NEXT_TELEMETRY_DISABLED = $telemetryOriginal
+  } else {
+    Remove-Item Env:NEXT_TELEMETRY_DISABLED -ErrorAction SilentlyContinue
+  }
+  if ($distDirWasSet) {
+    $env:NEXT_DIST_DIR = $distDirOriginal
+  } else {
+    Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
+  }
+}
 ```
+
+The random build key exists only in the build process. It must never be printed,
+persisted to a file, reused for runtime data encryption, or treated as a
+deployment secret. The `finally` block restores all three environment variables.
 
 **Step 6: Report**
 
