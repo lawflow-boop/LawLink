@@ -96,10 +96,10 @@ export function ClientCrmSummaryPanel({
       className="card overflow-hidden"
     >
       <div className="panel-head">
-        <div className="panel-title" id="client-crm-summary-title">
+        <h2 className="panel-title" id="client-crm-summary-title">
           <Target className="ic" strokeWidth={1.8} />
           销售机会与跟进
-        </div>
+        </h2>
         <Link
           href="/crm/leads"
           className="flex min-h-11 items-center gap-1 text-[12px] font-[550] text-[var(--teal-deep)] no-underline"

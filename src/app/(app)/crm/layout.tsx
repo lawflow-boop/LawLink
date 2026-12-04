@@ -9,7 +9,7 @@ export default async function CrmLayout({
   await requireCrmSession("crm.read");
   return (
     <div className="min-h-dvh">
-      <CustomerWorkspaceNav />
+      <CustomerWorkspaceNav className="hidden md:block" />
       {children}
     </div>
   );

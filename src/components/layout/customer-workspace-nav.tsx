@@ -67,7 +67,11 @@ const WORKSPACE_LINKS: WorkspaceLink[] = [
   },
 ];
 
-export function CustomerWorkspaceNav() {
+export function CustomerWorkspaceNav({
+  className,
+}: {
+  className?: string;
+} = {}) {
   const pathname = usePathname();
   const { data: session } = useSession();
   const user = session?.user as RoleUser | undefined;
@@ -77,7 +81,12 @@ export function CustomerWorkspaceNav() {
   if (links.length === 0) return null;
 
   return (
-    <div className="mx-auto mb-4 w-full max-w-5xl min-w-0">
+    <div
+      className={cn(
+        "mx-auto mb-4 w-full max-w-5xl min-w-0",
+        className,
+      )}
+    >
       <nav
         aria-label="客户工作区"
         className="overflow-x-auto rounded-[12px] border border-[var(--bd-default)] bg-card p-1 shadow-[var(--sh-card)]"
