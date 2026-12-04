@@ -32,6 +32,10 @@
 - 修复：两个锁键显式转换为 `integer`，提交 `d44a957`。
 - 使用隔离数据库和用户提供的真实爱企查 XLSX 完成端到端预检：
   9119 行解析成功，9054 行待新增、65 行校验失败、0 冲突。
+- 正式环境完成真实导入：批次 `cmx8irrnu00024aw457in6lk7`，
+  新增 9054 条、失败 65 条、0 冲突，耗时约 7 分 05 秒。
+- 导入过程逐批提交，每批 500 行；界面显示“正在导入”时数据库仍持续写入，
+  不应重复确认或关闭页面。
 
 ## 备份
 
@@ -39,6 +43,7 @@
 - 首次部署后快照：`/volume1/docker/lawlink/backups/post-importfix-20261204-20261204T035547Z`
 - 修正版部署前快照：`/volume1/docker/lawlink/backups/pre-importfix2-20261204-20261204T045938Z`
 - 修正版部署后快照：`/volume1/docker/lawlink/backups/post-importfix2-20261204-20261204T050041Z`
+- 爱企查正式导入后快照：`/volume1/docker/lawlink/backups/post-enterprise-import-20261204-20261204T051334Z`
 - 所有快照均通过 SHA256、`pg_restore --list`、runtime/storage/imports 压缩包完整性校验。
 
 ## 隔离演练
