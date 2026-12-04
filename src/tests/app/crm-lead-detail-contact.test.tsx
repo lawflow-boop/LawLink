@@ -128,14 +128,14 @@ beforeEach(() => {
 describe("销售机会详情联系人快照", () => {
   it("优先显示并拨打本次联系人快照电话", async () => {
     await renderDetail(
-      lead({ contactPhone: "139 0000 0000" }),
+      lead({ contactPhone: "010 12345678 转123" }),
     );
 
     expect(screen.getByText("王经理")).toBeVisible();
-    expect(screen.getByText("139 0000 0000")).toBeVisible();
+    expect(screen.getByText("010 12345678 转123")).toBeVisible();
     expect(
       screen.getByRole("link", { name: /打电话/ }),
-    ).toHaveAttribute("href", "tel:13900000000");
+    ).toHaveAttribute("href", "tel:01012345678;ext=123");
     expect(screen.queryByText("13800000000")).not.toBeInTheDocument();
   });
 
@@ -161,6 +161,26 @@ describe("销售机会详情联系人快照", () => {
     await renderDetail(lead({ contactPhone: "待确认" }));
 
     expect(screen.getByText("待确认")).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: /打电话/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("电话格式不可拨"),
+    ).toBeVisible();
+  });
+
+  it("已授权但完全没有电话时显示未留电话", async () => {
+    await renderDetail(
+      lead({
+        contactPhone: null,
+        client: {
+          name: "某企业有限公司",
+          phone: null,
+        },
+      }),
+    );
+
+    expect(screen.getByText("未留电话")).toBeVisible();
     expect(
       screen.queryByRole("link", { name: /打电话/ }),
     ).not.toBeInTheDocument();

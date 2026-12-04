@@ -201,15 +201,6 @@ export function normalizeEnterprisePhone(
   return normalizeChinaNumber(cleaned, compact, false);
 }
 
-/** 严格面向用户输入/拨号的安全电话归一化；拒绝控制字符。 */
-export function normalizeDialablePhone(
-  value: string | null | undefined,
-): string | null {
-  const text = value?.trim();
-  if (!text || /\p{Cc}/u.test(text)) return null;
-  return normalizeEnterprisePhone(text);
-}
-
 export function splitEnterpriseMultiValue(
   value: string | null | undefined,
 ): string[] {

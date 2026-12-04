@@ -18,7 +18,7 @@ import {
   SALES_LEAD_STAGE_LABELS,
 } from "@/lib/crm/display";
 import { requireCrmSession } from "@/lib/crm/session";
-import { normalizeDialablePhone } from "@/lib/enterprise/normalize";
+import { toTelHref } from "@/lib/enterprise/contact-phone";
 import { prisma } from "@/lib/prisma";
 import { crmScopeFor } from "@/lib/roles/catalog";
 import { CallOutcomeSheet } from "../../_components/call-outcome-sheet";
@@ -87,7 +87,7 @@ export default async function CrmLeadDetailPage({
   const contactPhone = canViewContact
     ? lead.contactPhone?.trim() || lead.client.phone
     : null;
-  const dialPhone = normalizeDialablePhone(contactPhone);
+  const telHref = toTelHref(contactPhone);
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -167,9 +167,9 @@ export default async function CrmLeadDetailPage({
 
         {canWrite ? (
           <div className="mt-4 grid grid-cols-2 gap-2">
-            {dialPhone ? (
+            {telHref ? (
               <a
-                href={`tel:${dialPhone}`}
+                href={telHref}
                 className="flex min-h-11 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--teal)] text-sm font-medium text-white no-underline"
               >
                 <Phone aria-hidden="true" size={15} />
@@ -177,7 +177,7 @@ export default async function CrmLeadDetailPage({
               </a>
             ) : (
               <span className="flex min-h-11 items-center justify-center rounded-[9px] bg-[var(--bg-sunken)] text-sm font-medium text-[var(--t-muted)]">
-                未留电话
+                {contactPhone ? "电话格式不可拨" : "未留电话"}
               </span>
             )}
             <CallOutcomeSheet

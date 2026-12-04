@@ -13,7 +13,7 @@ import {
   formatCrmDateTime,
   SALES_LEAD_STAGE_LABELS,
 } from "@/lib/crm/display";
-import { normalizeDialablePhone } from "@/lib/enterprise/normalize";
+import { toTelHref } from "@/lib/enterprise/contact-phone";
 import { CallOutcomeSheet } from "./call-outcome-sheet";
 
 export type LeadCardData = {
@@ -37,7 +37,8 @@ export function LeadCard({
   lead: LeadCardData;
   canWrite: boolean;
 }) {
-  const dialPhone = normalizeDialablePhone(lead.phone);
+  const storedPhone = lead.phone?.trim() ?? "";
+  const telHref = toTelHref(storedPhone);
   return (
     <article className="rounded-[14px] border border-[var(--bd-default)] bg-card p-4 shadow-[var(--sh-card)]">
       <div className="flex items-start gap-3">
@@ -107,9 +108,9 @@ export function LeadCard({
 
       {canWrite ? (
         <div className="mt-4 grid grid-cols-[1fr_auto_auto] gap-2">
-          {dialPhone ? (
+          {telHref ? (
             <a
-              href={`tel:${dialPhone}`}
+              href={telHref}
               className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--teal)] px-3 text-xs font-medium text-white no-underline"
             >
               <Phone aria-hidden="true" size={15} />
@@ -117,7 +118,7 @@ export function LeadCard({
             </a>
           ) : (
             <span className="inline-flex min-h-11 items-center justify-center rounded-[9px] bg-[var(--bg-sunken)] px-3 text-xs font-medium text-[var(--t-muted)]">
-              未留电话
+              {storedPhone ? "电话格式不可拨" : "未留电话"}
             </span>
           )}
           <CallOutcomeSheet

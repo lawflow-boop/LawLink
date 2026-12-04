@@ -18,7 +18,9 @@ import { Label } from "@/components/ui/label";
 import {
   userFacingActionErrorMessage,
 } from "@/lib/action-error";
-import { normalizeDialablePhone } from "@/lib/enterprise/normalize";
+import {
+  normalizeDialableContactPhone,
+} from "@/lib/enterprise/contact-phone";
 import { cn } from "@/lib/utils";
 import {
   previewSalesEnterpriseCandidateAction,
@@ -522,7 +524,7 @@ function EnterpriseCustomerPickerContent({
   );
   const contactPhoneError =
     value.contactPhone.trim() &&
-    !normalizeDialablePhone(value.contactPhone)
+    !normalizeDialableContactPhone(value.contactPhone)
       ? "联系人电话格式不正确"
       : null;
   const statusAnnouncement = phaseAnnouncement(phase);

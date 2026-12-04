@@ -1,8 +1,6 @@
 import { salesLeadFieldsSchema } from "@/server/crm/schemas";
-import {
-  normalizeDialablePhone,
-  normalizeEnterprisePhone,
-} from "@/lib/enterprise/normalize";
+import { normalizeDialableContactPhone } from "@/lib/enterprise/contact-phone";
+import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
 import { z } from "zod";
 
 export const INDIVIDUAL_DUPLICATE_INPUT_INVALID =
@@ -91,7 +89,7 @@ const optionalEnterpriseContactPhone = z
   .transform((value, ctx) => {
     const trimmed = value?.trim() ?? "";
     if (!trimmed) return undefined;
-    const normalized = normalizeDialablePhone(trimmed);
+    const normalized = normalizeDialableContactPhone(trimmed);
     if (!normalized) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

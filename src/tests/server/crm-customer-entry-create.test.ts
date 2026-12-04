@@ -548,6 +548,26 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     });
   });
 
+  it("企业联系人扩展号以规范格式持久化", async () => {
+    await createSalesCustomerWithLead({
+      ...enterpriseInput,
+      contactPhone: "010 12345678 转123",
+    });
+
+    expect(mocks.tx.client.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        phone: "01012345678;ext=123",
+      }),
+      select: { id: true },
+    });
+    expect(mocks.tx.salesLead.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        contactPhone: "01012345678;ext=123",
+      }),
+      select: { id: true, clientId: true },
+    });
+  });
+
   it("新企业创建客户、销售机会、归属事件和审计", async () => {
     const result = await createSalesCustomerWithLead(enterpriseInput);
 
@@ -1870,6 +1890,20 @@ describe("createSalesCustomerWithLead 个人客户", () => {
       clientId: CLIENT_ID,
     });
     mocks.tx.salesLeadOwnershipEvent.create.mockResolvedValue({});
+  });
+
+  it.each([
+    "13800000000 转123",
+    "13800000000 ext 123",
+    "13800000000-123",
+  ])("个人手机号路径不把扩展号当作合法手机号：%s", async (phone) => {
+    await expect(
+      createSalesCustomerWithLead({
+        ...individualInput,
+        phone,
+      }),
+    ).rejects.toThrow("请填写有效手机号");
+    expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
   });
 
   function installIndividualRows(

@@ -406,7 +406,11 @@ describe("Task13 新增客户与销售机会提交", () => {
     );
     fireEvent.change(
       screen.getByRole("textbox", { name: /联系人电话/ }),
-      { target: { value: " +86 136 0000 0000 " } },
+      {
+        target: {
+          value: " +86 136 0000 0000 ext 123 ",
+        },
+      },
     );
     fireEvent.click(submitButton());
 
@@ -418,7 +422,7 @@ describe("Task13 新增客户与销售机会提交", () => {
       kind: "ENTERPRISE",
       enterpriseArchiveId: enterpriseCandidate().id,
       contactName: "王经理",
-      contactPhone: "+8613600000000",
+      contactPhone: "+8613600000000;ext=123",
       operationId: OPERATION_ID,
       lead: {
         title: "法律咨询",
@@ -635,6 +639,33 @@ describe("Task13 新增客户与销售机会提交", () => {
     expect(
       screen.getByRole("button", { name: "正在提交…" }),
     ).toBeDisabled();
+  });
+
+  it("组件卸载后晚到成功不导航且不产生卸载警告", async () => {
+    const pending = deferred<ReturnType<typeof successResult>>();
+    mocks.createCustomer.mockReturnValue(pending.promise);
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const view = render(
+      <SalesCustomerCreatePage canSearchEnterprise={false} />,
+    );
+    await fillReadyIndividual();
+
+    fireEvent.click(submitButton());
+    expect(mocks.createCustomer).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    await act(async () => {
+      pending.resolve(successResult());
+      await pending.promise;
+    });
+    await flushMicrotasks();
+
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
   });
 
   it("相同失败载荷重试复用操作编号，修改销售机会后生成新编号", async () => {

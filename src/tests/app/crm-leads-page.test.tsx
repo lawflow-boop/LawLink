@@ -173,7 +173,7 @@ describe("CRM 销售机会页面", () => {
           id: "cmcrmlead0000000000000001",
           title: "劳动争议咨询",
           contactName: "王经理",
-          contactPhone: "+86 139 0000 0000",
+          contactPhone: "+86 139 0000 0000 ext 123",
           ownerId: "advisor-1",
           stage: "NEW",
           intentLevel: "A",
@@ -201,11 +201,14 @@ describe("CRM 销售机会页面", () => {
 
     expect(screen.getByText("王经理")).toBeVisible();
     expect(
-      screen.getByText("+86 139 0000 0000"),
+      screen.getByText("+86 139 0000 0000 ext 123"),
     ).toBeVisible();
     expect(
       screen.getByRole("link", { name: /打电话/ }),
-    ).toHaveAttribute("href", "tel:+8613900000000");
+    ).toHaveAttribute(
+      "href",
+      "tel:+8613900000000;ext=123",
+    );
     expect(screen.queryByText("13800000000")).not.toBeInTheDocument();
   });
 
@@ -305,5 +308,57 @@ describe("CRM 销售机会页面", () => {
     expect(
       screen.getByRole("link", { name: /打电话/ }),
     ).toHaveAttribute("href", "tel:13800000000");
+  });
+
+  it("列表对已存但不可拨的电话显示格式提示且不生成 tel", async () => {
+    mocks.requireCrmSession.mockResolvedValue({
+      session: {
+        user: {
+          id: "advisor-1",
+          role: "CLIENT_ADVISOR",
+          rolePermissions: [],
+          managerAuthorized: false,
+        },
+      },
+    });
+    mocks.listSalesLeads.mockResolvedValue({
+      items: [
+        {
+          id: "cmcrmlead0000000000000004",
+          title: "不可拨电话",
+          contactName: "钱经理",
+          contactPhone: "待确认",
+          ownerId: "advisor-1",
+          stage: "NEW",
+          intentLevel: null,
+          nextFollowUpAt: null,
+          lastEffectiveFollowUpAt: null,
+          poolStatus: "OWNED",
+          client: {
+            id: "cmcrmclient0000000000000004",
+            name: "不可拨企业有限公司",
+            type: "COMPANY",
+            phone: "13800000000",
+          },
+          source: null,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 100,
+    });
+
+    const page = await CrmLeadsPage({
+      searchParams: Promise.resolve({}),
+    });
+    render(page);
+
+    expect(screen.getByText("待确认")).toBeVisible();
+    expect(
+      screen.getByText("电话格式不可拨"),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: /打电话/ }),
+    ).not.toBeInTheDocument();
   });
 });

@@ -20,7 +20,9 @@ import { Button } from "@/components/ui/button";
 import {
   userFacingActionErrorMessage,
 } from "@/lib/action-error";
-import { normalizeDialablePhone } from "@/lib/enterprise/normalize";
+import {
+  normalizeDialableContactPhone,
+} from "@/lib/enterprise/contact-phone";
 import { cn } from "@/lib/utils";
 import {
   createSalesCustomerWithLeadAction,
@@ -114,7 +116,7 @@ function individualReady(value: IndividualCustomerFormValue) {
 function enterpriseReady(value: EnterpriseCustomerPickerValue) {
   const trimmedPhone = value.contactPhone.trim();
   const normalizedPhone = trimmedPhone
-    ? normalizeDialablePhone(trimmedPhone)
+    ? normalizeDialableContactPhone(trimmedPhone)
     : "";
   return Boolean(
     normalizedPhone !== null &&
@@ -135,7 +137,7 @@ function buildCustomerPayload(
     if (!enterpriseReady(enterpriseValue)) return null;
     const trimmedPhone = enterpriseValue.contactPhone.trim();
     const normalizedPhone = trimmedPhone
-      ? normalizeDialablePhone(trimmedPhone)
+      ? normalizeDialableContactPhone(trimmedPhone)
       : null;
     return {
       kind: "ENTERPRISE",
@@ -195,6 +197,7 @@ export function SalesCustomerCreatePage({
   const [individualSubmitError, setIndividualSubmitError] =
     useState<string | null>(null);
   const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
   const operationIdRef = useRef<string | null>(null);
   const operationSignatureRef = useRef<string | null>(null);
   const submittedCustomerTypeRef = useRef<CustomerType | null>(
@@ -219,6 +222,14 @@ export function SalesCustomerCreatePage({
   const currentFormValid = Boolean(
     currentPayload && Object.keys(leadErrors).length === 0,
   );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submittingRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const updateOnlineState = () => {
@@ -323,6 +334,7 @@ export function SalesCustomerCreatePage({
         operationId,
       });
     } catch (caught) {
+      if (!mountedRef.current) return;
       submittingRef.current = false;
       setPending(false);
       const message = userFacingActionErrorMessage(
@@ -337,6 +349,7 @@ export function SalesCustomerCreatePage({
       return;
     }
 
+    if (!mountedRef.current) return;
     router.push(`/crm/leads/${result.leadId}`);
   };
 

@@ -113,6 +113,31 @@ describe("销售快捷建档输入", () => {
     expect(parsed.contactPhone).toBe("+8613800000000");
   });
 
+  it.each([
+    [
+      "010-12345678-123",
+      "01012345678;ext=123",
+    ],
+    [
+      "010 12345678 转123",
+      "01012345678;ext=123",
+    ],
+    [
+      "+86 (010) 1234-5678 ext 123",
+      "+861012345678;ext=123",
+    ],
+  ])(
+    "企业联系人扩展号不被静默丢弃：%s",
+    (contactPhone, expected) => {
+      const parsed = enterpriseCustomerCreateSchema.parse({
+        ...enterpriseInput,
+        contactPhone,
+      });
+
+      expect(parsed.contactPhone).toBe(expected);
+    },
+  );
+
   it("企业联系人电话为空时输出 undefined", () => {
     const parsed = enterpriseCustomerCreateSchema.parse({
       ...enterpriseInput,
@@ -125,6 +150,7 @@ describe("销售快捷建档输入", () => {
   it.each([
     "待确认",
     "138000",
+    "123-45 ext 123",
     "138\u0000 0000 0000",
   ])("企业联系人非法电话被拒绝：%s", (contactPhone) => {
     const result = enterpriseCustomerCreateSchema.safeParse({
