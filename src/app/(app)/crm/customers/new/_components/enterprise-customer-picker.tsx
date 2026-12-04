@@ -135,6 +135,10 @@ function relationMeta(status: CustomerRelation["status"]) {
   return RELATION_META[status];
 }
 
+function isPreviewSelectable(preview: SalesEnterprisePreview) {
+  return relationMeta(preview.relation.status).selectable;
+}
+
 function candidateRegion(item: SalesEnterpriseCandidate) {
   return (
     [item.province, item.city, item.district]
@@ -249,6 +253,7 @@ function EnterpriseCustomerPickerContent({
     sequence: number;
   } | null>(null);
   const valueRef = useRef(value);
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const previewTitleRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
@@ -316,6 +321,7 @@ function EnterpriseCustomerPickerContent({
       return;
     }
 
+    clearIdentityState(true);
     const sequence = ++requestSequence.current;
     inFlightSearch.current = {
       query: normalizedQuery,
@@ -401,6 +407,7 @@ function EnterpriseCustomerPickerContent({
     setTrustedPreview(null);
     setLastPreviewCandidate(null);
     onValueChange(createEmptyEnterpriseCustomerSelection());
+    searchRef.current?.focus();
   };
 
   const selectCandidate = async (
@@ -437,15 +444,14 @@ function EnterpriseCustomerPickerContent({
       setTrustedPreview(preview);
       setCandidates([]);
       const previewMeta = relationMeta(preview.relation.status);
+      const selectable = isPreviewSelectable(preview);
       setPhase({
         kind: "selected",
         name: preview.name,
-        blocked: !previewMeta.selectable,
-        blockedReason: previewMeta.selectable
-          ? null
-          : previewMeta.label,
+        blocked: !selectable,
+        blockedReason: selectable ? null : previewMeta.label,
       });
-      if (previewMeta.selectable) {
+      if (selectable) {
         onValueChange({
           ...valueRef.current,
           enterpriseId: preview.id,
@@ -506,9 +512,16 @@ function EnterpriseCustomerPickerContent({
     phase.kind === "retryingPreview"
       ? phase.candidateId
       : null;
-  const previewIsBlocked =
-    phase.kind === "selected" && phase.blocked;
+  const previewIsBlocked = Boolean(
+    trustedPreview && !isPreviewSelectable(trustedPreview),
+  );
   const statusAnnouncement = phaseAnnouncement(phase);
+  const searchDescriptionIds = [
+    "sales-enterprise-search-help",
+    searchError ? "sales-enterprise-search-error-message" : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div className="space-y-3">
@@ -533,12 +546,14 @@ function EnterpriseCustomerPickerContent({
           className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[var(--t-faint)]"
         />
         <Input
+          ref={searchRef}
           id="sales-enterprise-query"
           type="search"
           name="enterprise-search"
           inputMode="search"
           autoComplete="off"
           maxLength={MAX_QUERY_LENGTH}
+          aria-describedby={searchDescriptionIds || undefined}
           value={query}
           onChange={(event) => handleQueryChange(event.target.value)}
           onKeyDown={(event) => {
@@ -555,7 +570,10 @@ function EnterpriseCustomerPickerContent({
           placeholder="输入企业名称、统一社会信用代码或完整电话"
         />
       </div>
-      <p className="text-[11.5px] leading-5 text-[var(--t-muted)]">
+      <p
+        id="sales-enterprise-search-help"
+        className="text-[11.5px] leading-5 text-[var(--t-muted)]"
+      >
         支持企业名称、简称、曾用名、统一社会信用代码、完整电话或法定代表人检索。
         请至少输入 2 个字符。
       </p>
@@ -589,22 +607,25 @@ function EnterpriseCustomerPickerContent({
       ) : null}
 
       {searchError ? (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[var(--red-line)] bg-[var(--red-bg)] px-4 py-3 text-[13px] text-[var(--red)]"
-        >
+        <div className="rounded-[10px] border border-[var(--red-line)] bg-[var(--red-bg)] px-4 py-3 text-[13px] text-[var(--red)]">
           <div className="flex items-start gap-2">
             <AlertCircle
               aria-hidden="true"
               className="mt-0.5 size-4 shrink-0"
             />
             <div className="min-w-0 flex-1">
-              <p>{searchError}</p>
+              <p id="sales-enterprise-search-error-message">
+                {searchError}
+              </p>
               <Button
                 type="button"
                 variant="outline"
                 className="mt-2 min-h-11"
-                onClick={() => void runSearch(query, "retry")}
+                aria-describedby="sales-enterprise-search-error-message"
+                onClick={() => {
+                  void runSearch(query, "retry");
+                  searchRef.current?.focus();
+                }}
               >
                 重试搜索
               </Button>
@@ -649,7 +670,9 @@ function EnterpriseCustomerPickerContent({
               const meta = relationMeta(item.relation.status);
               const previewing = previewingId === item.id;
               const interactionDisabled =
-                !meta.selectable || Boolean(previewingId);
+                !meta.selectable ||
+                Boolean(previewingId) ||
+                searchLoading;
               const reasonId = `sales-enterprise-candidate-${item.id}-reason`;
               return (
                 <li key={item.id}>
@@ -731,22 +754,23 @@ function EnterpriseCustomerPickerContent({
       ) : null}
 
       {previewError ? (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[var(--red-line)] bg-[var(--red-bg)] px-4 py-3 text-[13px] text-[var(--red)]"
-        >
-          <p>{previewError}</p>
+        <div className="rounded-[10px] border border-[var(--red-line)] bg-[var(--red-bg)] px-4 py-3 text-[13px] text-[var(--red)]">
+          <p id="sales-enterprise-preview-error-message">
+            {previewError}
+          </p>
           {lastPreviewCandidate ? (
             <Button
               type="button"
               variant="outline"
               className="mt-2 min-h-11"
-              onClick={() =>
+              aria-describedby="sales-enterprise-preview-error-message"
+              onClick={() => {
                 void selectCandidate(
                   lastPreviewCandidate,
                   "retry",
-                )
-              }
+                );
+                searchRef.current?.focus();
+              }}
             >
               重试预览
             </Button>
@@ -768,6 +792,11 @@ function EnterpriseCustomerPickerContent({
                 ref={previewTitleRef}
                 id="trusted-enterprise-preview-title"
                 tabIndex={-1}
+                aria-describedby={
+                  previewIsBlocked
+                    ? "trusted-enterprise-preview-warning"
+                    : undefined
+                }
                 className="mt-1 text-sm font-semibold text-foreground"
               >
                 已选择企业
@@ -802,7 +831,7 @@ function EnterpriseCustomerPickerContent({
 
           {previewIsBlocked ? (
             <p
-              role="alert"
+              id="trusted-enterprise-preview-warning"
               className="mt-3 rounded-[8px] border border-[var(--red-line)] bg-[var(--red-bg)] px-3 py-2 text-[12.5px] text-[var(--red)]"
             >
               该企业当前不可继续提交，请按上方关系提示处理。
