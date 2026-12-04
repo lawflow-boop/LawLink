@@ -15,7 +15,8 @@ export function PageHeader({
   actions,
   back,
   breadcrumb,
-  className
+  className,
+  backClassName
 }: {
   title: React.ReactNode;
   sub?: React.ReactNode;
@@ -23,12 +24,13 @@ export function PageHeader({
   back?: { href: string; label: string };
   breadcrumb?: React.ReactNode;
   className?: string;
+  backClassName?: string;
 }) {
   return (
     <div className={cn("mo-page-head", className)}>
       <div className="min-w-0">
         {back ? (
-          <Link href={back.href} className="mo-back">
+          <Link href={back.href} className={cn("mo-back", backClassName)}>
             <ChevronLeft className="h-3.5 w-3.5" />
             {back.label}
           </Link>

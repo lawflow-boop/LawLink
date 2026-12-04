@@ -356,12 +356,13 @@ export function SalesCustomerCreatePage({
   return (
     <div
       data-testid="sales-customer-layout"
-      className="mx-auto max-w-6xl pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8"
+      className="mx-auto min-h-[100dvh] max-w-6xl pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-8"
     >
       <PageHeader
         title="新增客户"
         sub="选择企业或录入个人客户，确认后补充本次销售机会。"
         back={{ href: "/crm/leads", label: "返回销售机会" }}
+        backClassName="min-h-11 min-w-11 px-1.5"
       />
 
       <section className="rounded-[14px] border border-[var(--bd-default)] bg-card p-4">
@@ -372,7 +373,7 @@ export function SalesCustomerCreatePage({
           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label
               className={cn(
-                "flex min-h-12 items-center gap-3 rounded-[10px] border px-4 text-sm transition-colors",
+                "flex min-h-12 items-center gap-3 rounded-[10px] border px-4 text-sm transition-colors motion-reduce:transition-none",
                 enterpriseSelected
                   ? "border-[var(--teal)] bg-[var(--teal-soft)] text-foreground"
                   : "border-[var(--bd-default)] text-[var(--t-secondary)]",
@@ -419,7 +420,7 @@ export function SalesCustomerCreatePage({
 
             <label
               className={cn(
-                "flex min-h-12 items-center gap-3 rounded-[10px] border px-4 text-sm transition-colors",
+                "flex min-h-12 items-center gap-3 rounded-[10px] border px-4 text-sm transition-colors motion-reduce:transition-none",
                 !enterpriseSelected
                   ? "border-[var(--teal)] bg-[var(--teal-soft)] text-foreground"
                   : "border-[var(--bd-default)] text-[var(--t-secondary)]",

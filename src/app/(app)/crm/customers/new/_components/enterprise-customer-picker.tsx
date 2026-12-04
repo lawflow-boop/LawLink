@@ -527,9 +527,17 @@ function EnterpriseCustomerPickerContent({
     !normalizeDialableContactPhone(value.contactPhone)
       ? "联系人电话格式不正确"
       : null;
-  const statusAnnouncement = phaseAnnouncement(phase);
+  const queryTooShort = phase.kind === "tooShort";
+  const statusAnnouncement = resultsPhase
+    ? `检索完成，当前显示 ${resultsPhase.visibleCount} 家，共 ${resultsPhase.total} 家${
+        resultsPhase.hasMore
+          ? "；可能还有更多，请补充条件"
+          : ""
+      }`
+    : phaseAnnouncement(phase);
   const searchDescriptionIds = [
     "sales-enterprise-search-help",
+    queryTooShort ? "sales-enterprise-query-error" : null,
     searchError ? "sales-enterprise-search-error-message" : null,
   ]
     .filter(Boolean)
@@ -565,6 +573,7 @@ function EnterpriseCustomerPickerContent({
           inputMode="search"
           autoComplete="off"
           maxLength={MAX_QUERY_LENGTH}
+          aria-invalid={queryTooShort}
           aria-describedby={searchDescriptionIds || undefined}
           value={query}
           onChange={(event) => handleQueryChange(event.target.value)}
@@ -590,14 +599,21 @@ function EnterpriseCustomerPickerContent({
         请至少输入 2 个字符。
       </p>
       <p
+        id="sales-enterprise-status"
         role="status"
         aria-live="polite"
-        className="sr-only"
+        aria-atomic="true"
+        className={cn(
+          resultsPhase
+            ? "mb-2 text-[12px] text-[var(--t-muted)]"
+            : "sr-only",
+        )}
       >
         {statusAnnouncement}
       </p>
       {phase.kind === "tooShort" ? (
         <p
+          id="sales-enterprise-query-error"
           className="text-[11.5px] text-[var(--amber)]"
         >
           请至少输入 2 个字符
@@ -667,17 +683,16 @@ function EnterpriseCustomerPickerContent({
 
       {candidates.length > 0 ? (
         <div>
-          <p className="mb-2 text-[12px] text-[var(--t-muted)]">
-            {resultsPhase
-              ? `当前显示 ${resultsPhase.visibleCount} 家，共 ${resultsPhase.total} 家`
-              : `当前显示 ${candidates.length} 家企业`}
-          </p>
           {resultsPhase?.hasMore ? (
             <p className="mb-2 rounded-[8px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-[12px] text-[var(--amber)]">
               可能还有更多，请补充条件
             </p>
           ) : null}
-          <ul aria-label="企业候选" className="space-y-2">
+          <ul
+            aria-label="企业搜索结果"
+            aria-describedby="sales-enterprise-status"
+            className="space-y-2"
+          >
             {candidates.map((item) => {
               const meta = relationMeta(item.relation.status);
               const previewing = previewingId === item.id;
@@ -710,7 +725,7 @@ function EnterpriseCustomerPickerContent({
                       }
                     }}
                     className={cn(
-                      "flex min-h-11 w-full flex-col items-stretch gap-2 rounded-[10px] border border-[var(--bd-default)] bg-card px-3 py-2.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2",
+                      "flex min-h-11 w-full flex-col items-stretch gap-2 rounded-[10px] border border-[var(--bd-default)] bg-card px-3 py-2.5 text-left text-sm transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2",
                       meta.selectable
                         ? "text-foreground hover:border-[var(--bd-strong)] hover:bg-[var(--bg-hover)]"
                         : "cursor-not-allowed border-dashed bg-[var(--bg-sunken)] text-[var(--t-secondary)] opacity-80",

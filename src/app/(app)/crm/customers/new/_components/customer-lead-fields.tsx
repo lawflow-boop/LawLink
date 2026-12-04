@@ -116,13 +116,20 @@ export function CustomerLeadFields({
   const titleErrorId = `${idPrefix}-title-error`;
   const nextFollowUpErrorId =
     `${idPrefix}-next-follow-up-error`;
+  const descriptionId = `${idPrefix}-description`;
 
   return (
-    <fieldset className="mt-4 min-w-0">
+    <fieldset
+      aria-describedby={descriptionId}
+      className="mt-4 min-w-0"
+    >
       <legend className="text-sm font-semibold text-foreground">
         销售机会
       </legend>
-      <p className="mt-1 text-[11.5px] leading-5 text-[var(--t-muted)]">
+      <p
+        id={descriptionId}
+        className="mt-1 text-[11.5px] leading-5 text-[var(--t-muted)]"
+      >
         咨询事项必填，其余信息可稍后补充。
       </p>
 

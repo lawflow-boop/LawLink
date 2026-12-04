@@ -865,7 +865,7 @@ export function IndividualCustomerForm({
               return (
                 <li key={item.id}>
                   {selectable ? (
-                    <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-[10px] border border-[var(--bd-default)] bg-card px-3 py-2.5 text-sm text-foreground transition-colors hover:border-[var(--bd-strong)] hover:bg-[var(--bg-hover)]">
+                    <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-[10px] border border-[var(--bd-default)] bg-card px-3 py-2.5 text-sm text-foreground transition-colors motion-reduce:transition-none hover:border-[var(--bd-strong)] hover:bg-[var(--bg-hover)]">
                       <input
                         type="radio"
                         name={`${idPrefix}-duplicate`}
