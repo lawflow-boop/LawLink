@@ -14,6 +14,7 @@ import {
   supportsManagerAuthorization,
 } from "@/lib/roles/catalog";
 import { roleMutation } from "@/lib/roles/service";
+import { userRoleLabel } from "@/lib/enums";
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -97,6 +98,7 @@ describe("谈案助理固定权限矩阵", () => {
       ),
     ).toBe(true);
     expect(roleDisplayName({ role: "CASE_CONSULTANT" })).toBe("谈案助理");
+    expect(userRoleLabel.CASE_CONSULTANT).toBe("谈案助理");
   });
 
   it("固定矩阵外的写入在任何岗位写入包装层 fail-closed", async () => {
