@@ -503,12 +503,42 @@ describe("Task13 新增客户与销售机会提交", () => {
     "13800000000 转123",
     "13800000000 (123)",
     "13800000000-123",
-    "138 000 0000 123",
+    "138 0000 0000 123",
   ])("个人手机号扩展形式阻断提交并显示 aria 错误：%s", async (phone) => {
     render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
     fireEvent.change(
       screen.getByRole("textbox", { name: /姓名/ }),
       { target: { value: "扩展号客户" } },
+    );
+    const phoneInput = screen.getByRole("textbox", {
+      name: /手机号/,
+    });
+    fireEvent.change(phoneInput, { target: { value: phone } });
+    fireEvent.blur(phoneInput);
+
+    expect(screen.getByText("请填写有效手机号")).toBeVisible();
+    expect(phoneInput).toHaveAttribute("aria-invalid", "true");
+    expect(submitButton()).toBeDisabled();
+    await advanceTimers();
+    expect(mocks.searchIndividual).not.toHaveBeenCalled();
+    fireEvent.submit(pageForm());
+
+    expect(mocks.createCustomer).not.toHaveBeenCalled();
+    expect(crypto.randomUUID).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "1380000000",
+    "138 000 0000",
+    "138-000-0000",
+    "+86 138 000 0000",
+    "138000000000",
+    "141555526710",
+  ])("非真实手机号结构阻断提交并显示 aria 错误：%s", async (phone) => {
+    render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
+    fireEvent.change(
+      screen.getByRole("textbox", { name: /姓名/ }),
+      { target: { value: "无效号码客户" } },
     );
     const phoneInput = screen.getByRole("textbox", {
       name: /手机号/,

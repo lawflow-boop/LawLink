@@ -238,7 +238,7 @@ describe("个人客户录入与重复客户确认", () => {
     "13800000000 (123)",
     "13800000000-123",
     "13800000000 123",
-    "138 000 0000 123",
+    "138 0000 0000 123",
   ])("个人手机号扩展形式显示内联错误且不发起查重：%s", async (phone) => {
     render(<FormHarness />);
 
@@ -273,22 +273,29 @@ describe("个人客户录入与重复客户确认", () => {
     });
   });
 
-  it("3-3-4 分组主号码按紧凑号码校验并通过查重", async () => {
+  it.each([
+    "1380000000",
+    "138 000 0000",
+    "138-000-0000",
+    "+86 138 000 0000",
+    "138000000000",
+    "141555526710",
+  ])("非真实手机号结构显示内联错误且不发起查重：%s", async (phone) => {
     render(<FormHarness />);
 
     fireEvent.change(nameInput(), {
-      target: { value: "短分组客户" },
+      target: { value: "无效号码客户" },
     });
     fireEvent.change(phoneInput(), {
-      target: { value: "138 000 0000" },
+      target: { value: phone },
     });
-    await advance(300);
+    fireEvent.blur(phoneInput());
 
-    expect(phoneInput()).toHaveAttribute("aria-invalid", "false");
-    expect(mocks.searchIndividual).toHaveBeenCalledWith({
-      name: "短分组客户",
-      phone: "1380000000",
-    });
+    expect(screen.getByText("请填写有效手机号")).toBeVisible();
+    expect(phoneInput()).toHaveAttribute("aria-invalid", "true");
+    expect(selectionValue().submissionState).toBe("INCOMPLETE");
+    await advance(300);
+    expect(mocks.searchIndividual).not.toHaveBeenCalled();
   });
 
   it("性别、地址与备注写入统一的 Task13 值契约", () => {

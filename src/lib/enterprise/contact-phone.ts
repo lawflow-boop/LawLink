@@ -1,4 +1,4 @@
-import { parsePhoneNumberFromString } from "libphonenumber-js";
+import { normalizeEnterprisePhone } from "./normalize";
 
 type ParsedContactPhone = {
   main: string;
@@ -28,14 +28,8 @@ function parsedWithMain(
   const mainText = mainValue.trim();
   const compact = compactMain(mainText);
   if (!COMPACT_MAIN.test(compact)) return null;
-  const parsed = parsePhoneNumberFromString(compact, "CN");
-  if (!parsed?.isValid()) return null;
-  const main =
-    compact.startsWith("+") ||
-    compact.startsWith("0086") ||
-    parsed.countryCallingCode !== "86"
-      ? parsed.number
-      : compact;
+  const main = normalizeEnterprisePhone(compact);
+  if (!main) return null;
   return {
     main,
     ...(extension ? { extension } : {}),
@@ -64,6 +58,9 @@ function parseContactPhone(
     return parsedWithMain(labelled[1], labelled[2]);
   }
 
+  const completeMain = parsedWithMain(text);
+  if (completeMain) return completeMain;
+
   const parenthesized = text.match(PARENTHESIZED_EXTENSION);
   if (parenthesized) {
     return parsedWithMain(
@@ -71,9 +68,6 @@ function parseContactPhone(
       parenthesized[2],
     );
   }
-
-  const completeMain = parsedWithMain(text);
-  if (completeMain) return completeMain;
 
   const hyphenated = text.match(HYPHEN_EXTENSION);
   if (hyphenated) {

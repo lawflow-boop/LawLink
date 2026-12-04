@@ -500,6 +500,26 @@ describe("销售个人客户疑似重复检索", () => {
       input: { name: "张三", phone: "not-a-phone" },
     },
     {
+      label: "10 位中国手机号",
+      input: { name: "张三", phone: "1380000000" },
+    },
+    {
+      label: "3-3-4 分组 10 位号码",
+      input: { name: "张三", phone: "138 000 0000" },
+    },
+    {
+      label: "+86 10 位中国手机号",
+      input: { name: "张三", phone: "+86 138 000 0000" },
+    },
+    {
+      label: "12 位中国手机号",
+      input: { name: "张三", phone: "138000000000" },
+    },
+    {
+      label: "无国际上下文的美国号码",
+      input: { name: "张三", phone: "141555526710" },
+    },
+    {
       label: "ext 扩展号",
       input: { name: "张三", phone: "13800000000 ext123" },
     },
@@ -855,19 +875,19 @@ describe("销售个人客户疑似重复检索", () => {
     });
   });
 
-  it("个人查重 schema 归一化 3-3-4 分组主号码", async () => {
+  it("个人查重 schema 归一化 3-4-4 分组主号码", async () => {
     const harness = createHarness();
     harness.queryRaw.mockResolvedValue([]);
 
     await expect(
       searchSalesIndividualDuplicates(
-        { name: "张三", phone: "138 000 0000" },
+        { name: "张三", phone: "138 0000 0000" },
         harness.deps,
       ),
     ).resolves.toEqual({ items: [] });
 
     expect(harness.individualPhoneAliases).toHaveBeenCalledWith(
-      "1380000000",
+      "13800000000",
     );
     expect(harness.rateLimitStore.size).toBe(1);
     expect(harness.queryRaw).toHaveBeenCalledOnce();

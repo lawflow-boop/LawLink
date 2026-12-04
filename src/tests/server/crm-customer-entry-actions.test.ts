@@ -172,6 +172,26 @@ const invalidIndividualSearchCalls: Array<{
     args: [{ name: "张三", phone: "not-a-phone" }],
   },
   {
+    label: "10 位中国手机号",
+    args: [{ name: "张三", phone: "1380000000" }],
+  },
+  {
+    label: "3-3-4 分组 10 位号码",
+    args: [{ name: "张三", phone: "138 000 0000" }],
+  },
+  {
+    label: "+86 10 位中国手机号",
+    args: [{ name: "张三", phone: "+86 138 000 0000" }],
+  },
+  {
+    label: "12 位中国手机号",
+    args: [{ name: "张三", phone: "138000000000" }],
+  },
+  {
+    label: "无国际上下文的美国号码",
+    args: [{ name: "张三", phone: "141555526710" }],
+  },
+  {
     label: "ext 扩展号",
     args: [{ name: "张三", phone: "13800000000 ext123" }],
   },
@@ -297,14 +317,14 @@ describe("销售快捷建档 Server Actions", () => {
 
     await actions.searchSalesIndividualDuplicatesAction({
       name: "张三",
-      phone: "138 000 0000",
+      phone: "138 0000 0000",
     });
 
     expect(
       mocks.searchSalesIndividualDuplicates,
     ).toHaveBeenCalledWith({
       name: "张三",
-      phone: "1380000000",
+      phone: "13800000000",
     });
   });
 
