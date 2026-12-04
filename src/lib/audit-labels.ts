@@ -41,7 +41,7 @@ const words: Record<string, string> = {
   PREVIEW: "预览", PROCEDURE: "程序", PROCESSED: "已处理", PROFILE: "资料", PROPERTY: "财产",
   PURPOSE: "事项", PUSH: "推送", REFRESH: "刷新", REGENERATE: "重新生成", REJECT: "驳回", REJECTED: "已驳回",
   REMINDER: "提醒", REMOVE: "移除", RENAME: "重命名", REOPEN: "重新开启", REPLACE: "替换",
-  REPORT: "报告", REQUEST: "申请", RESUBMIT: "重新提交", RETENTION: "保留", REVIEW: "审查",
+  REPORT: "报告", REQUEST: "申请", RESUBMIT: "重新提交", RETENTION: "保留", REUSE: "复用", REVIEW: "审查",
   REVISION: "补正", RUN: "执行", SAVE: "保存", SCAN: "扫描", SEAL: "用章", SEARCH: "检索",
   SET: "设置", SETTINGS: "设置", SMS: "短信", STAGE: "阶段", STAMP: "盖章回填", STAMPED: "已盖章",
   STATUS: "状态", SUBMIT: "提交", SUMMARY: "摘要", TASK: "事项", TEAM: "团队", TEMPLATE: "模板",

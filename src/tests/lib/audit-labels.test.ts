@@ -78,6 +78,15 @@ describe("审计动作标签", () => {
     expect(auditActionLabel("CRM_CUSTOMER_SEARCH")).toBe(
       "客户经营 · 客户 · 检索",
     );
+    expect(auditActionLabel("CRM_CUSTOMER_CREATE")).toBe(
+      "客户经营 · 客户 · 创建",
+    );
+    expect(auditActionLabel("CRM_CUSTOMER_REUSE")).toBe(
+      "客户经营 · 客户 · 复用",
+    );
+    expect(auditActionLabel("CRM_SALES_LEAD_CREATE")).toBe(
+      "客户经营 · 销售 · 销售机会 · 创建",
+    );
     expect(auditTargetLabel("EnterprisePhone")).toBe("企业电话");
     expect(auditTargetLabel("EnterpriseEmail")).toBe("企业邮箱");
     expect(auditTargetLabel("EnterpriseArchive")).toBe("企业档案");

@@ -839,8 +839,27 @@ it("姓名和手机号强重复且未选择已有客户时要求复用", async (
       salesLeads: [],
     },
   ]);
+  await expect(
+    createSalesCustomerWithLead({
+      ...individualInput,
+      confirmPossibleDuplicate: true,
+    }),
+  ).rejects.toThrow("姓名和手机号均匹配已有客户，请选择已有客户");
+});
+
+it("弱重复未确认时要求明确确认新建", async () => {
+  tx.client.findMany.mockResolvedValue([
+    {
+      id: "client-1",
+      name: "张三",
+      phone: "13900000000",
+      type: "INDIVIDUAL",
+      deletedAt: null,
+      salesLeads: [],
+    },
+  ]);
   await expect(createSalesCustomerWithLead(individualInput)).rejects.toThrow(
-    "已有疑似客户，请选择已有客户或确认新建",
+    "发现可能重复的客户，请确认是否仍按新客户创建",
   );
 });
 
@@ -876,14 +895,18 @@ Rules:
 
 1. Require `crm.write`; no enterprise permission required.
 2. Normalize phone.
-3. Load at most 10 active `INDIVIDUAL` candidates by exact name or phone.
+3. Use the shared individual-match query without a final SQL `LIMIT`, lock all
+   active `INDIVIDUAL` candidates in deterministic id order with `FOR SHARE`,
+   re-read without `take`, then perform exact normalized name/phone matching in
+   memory. Only presentation results may be sorted and capped at 10.
 4. If `existingClientId` is supplied:
    - Re-read that active Client.
    - Require `type = INDIVIDUAL`.
    - Require normalized name and phone exact match.
    - Reuse it and create a lead if no open lead exists.
 5. Without `existingClientId`:
-   - Strong duplicate requires an explicit existing-client choice.
+   - Strong duplicate requires an explicit existing-client choice;
+     `confirmPossibleDuplicate` cannot bypass it.
    - Weak duplicate requires `confirmPossibleDuplicate = true`.
 6. For a new Client write:
    ```ts
