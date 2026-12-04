@@ -26,6 +26,10 @@
   users with `crm.read` + `crm.write`, safely rejects users missing either
   permission (including a write-only custom role), and the visible entry does
   not lead to 404.
+- Cleanup commands may remove only generated `.next-dev` and `.next-build`
+  directories after asserting their absolute path and leaf name. Never remove
+  `.next`, another build directory, source files, or user data unless the user
+  explicitly confirms that exact target.
 
 ## Task 1: Define Input and Output Contracts
 
@@ -1591,9 +1595,43 @@ git commit -m "test: verify sales customer create concurrency"
 **Step 1: Run the app**
 
 ```powershell
-$env:NEXT_DIST_DIR='.next-dev'
-npx.cmd next dev
+$workspace = (Resolve-Path -LiteralPath '.').Path
+$devDir = Join-Path $workspace '.next-dev'
+$devDir = [IO.Path]::GetFullPath($devDir)
+if (
+  [IO.Path]::GetDirectoryName($devDir) -ne $workspace -or
+  [IO.Path]::GetFileName($devDir) -ne '.next-dev'
+) {
+  throw "Unsafe dev directory: $devDir"
+}
+
+$distDirWasSet = Test-Path Env:NEXT_DIST_DIR
+$distDirOriginal = if ($distDirWasSet) { $env:NEXT_DIST_DIR } else { $null }
+
+try {
+  $env:NEXT_DIST_DIR = '.next-dev'
+  npx.cmd next dev
+}
+finally {
+  if ($distDirWasSet) {
+    $env:NEXT_DIST_DIR = $distDirOriginal
+  } else {
+    Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
+  }
+  Remove-Item -LiteralPath $devDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$trackedBuildPaths = git ls-files -- .next-dev .next-build
+if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+if ($trackedBuildPaths) { throw "Tracked build paths found: $trackedBuildPaths" }
+
+$dirtyBuildPaths = git status --short -- .next-dev .next-build
+if ($LASTEXITCODE -ne 0) { throw 'git status failed' }
+if ($dirtyBuildPaths) { throw "Generated build paths remain: $dirtyBuildPaths" }
 ```
+
+The dev command restores the prior `NEXT_DIST_DIR` value in `finally` and
+removes only the asserted workspace-local `.next-dev` directory.
 
 Task 17's production build uses a one-off random `STORAGE_ENCRYPTION_KEY` only
 for the build process. It must not be logged, persisted, or reused for runtime
@@ -1712,11 +1750,44 @@ npx vitest run `
 **Step 3: Run static checks**
 
 ```powershell
-$env:NEXT_DIST_DIR='.next-dev'
-npx.cmd next typegen
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-npx.cmd tsc --noEmit
-npm run lint
+$workspace = (Resolve-Path -LiteralPath '.').Path
+$devDir = Join-Path $workspace '.next-dev'
+$devDir = [IO.Path]::GetFullPath($devDir)
+if (
+  [IO.Path]::GetDirectoryName($devDir) -ne $workspace -or
+  [IO.Path]::GetFileName($devDir) -ne '.next-dev'
+) {
+  throw "Unsafe dev directory: $devDir"
+}
+
+$distDirWasSet = Test-Path Env:NEXT_DIST_DIR
+$distDirOriginal = if ($distDirWasSet) { $env:NEXT_DIST_DIR } else { $null }
+
+try {
+  $env:NEXT_DIST_DIR = '.next-dev'
+  npx.cmd next typegen
+  if ($LASTEXITCODE -ne 0) { throw "next typegen failed with exit code $LASTEXITCODE" }
+  npx.cmd tsc --noEmit
+  if ($LASTEXITCODE -ne 0) { throw "tsc failed with exit code $LASTEXITCODE" }
+  npm run lint
+  if ($LASTEXITCODE -ne 0) { throw "lint failed with exit code $LASTEXITCODE" }
+}
+finally {
+  if ($distDirWasSet) {
+    $env:NEXT_DIST_DIR = $distDirOriginal
+  } else {
+    Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
+  }
+  Remove-Item -LiteralPath $devDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$trackedBuildPaths = git ls-files -- .next-dev .next-build
+if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+if ($trackedBuildPaths) { throw "Tracked build paths found: $trackedBuildPaths" }
+
+$dirtyBuildPaths = git status --short -- .next-dev .next-build
+if ($LASTEXITCODE -ne 0) { throw 'git status failed' }
+if ($dirtyBuildPaths) { throw "Generated build paths remain: $dirtyBuildPaths" }
 ```
 
 **Step 4: Verify the Task 9–Task 10 release gate**
@@ -1756,6 +1827,16 @@ npm run lint
 **Step 5: Run production build**
 
 ```powershell
+$workspace = (Resolve-Path -LiteralPath '.').Path
+$buildDir = Join-Path $workspace '.next-build'
+$buildDir = [IO.Path]::GetFullPath($buildDir)
+if (
+  [IO.Path]::GetDirectoryName($buildDir) -ne $workspace -or
+  [IO.Path]::GetFileName($buildDir) -ne '.next-build'
+) {
+  throw "Unsafe build directory: $buildDir"
+}
+
 $storageKeyWasSet = Test-Path Env:STORAGE_ENCRYPTION_KEY
 $storageKeyOriginal = if ($storageKeyWasSet) { $env:STORAGE_ENCRYPTION_KEY } else { $null }
 $telemetryWasSet = Test-Path Env:NEXT_TELEMETRY_DISABLED
@@ -1791,12 +1872,22 @@ finally {
   } else {
     Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
   }
+  Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+$trackedBuildPaths = git ls-files -- .next-dev .next-build
+if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+if ($trackedBuildPaths) { throw "Tracked build paths found: $trackedBuildPaths" }
+
+$dirtyBuildPaths = git status --short -- .next-dev .next-build
+if ($LASTEXITCODE -ne 0) { throw 'git status failed' }
+if ($dirtyBuildPaths) { throw "Generated build paths remain: $dirtyBuildPaths" }
 ```
 
 The random build key exists only in the build process. It must never be printed,
 persisted to a file, reused for runtime data encryption, or treated as a
-deployment secret. The `finally` block restores all three environment variables.
+deployment secret. The `finally` block restores all three environment variables
+and removes only the asserted workspace-local `.next-build` directory.
 
 **Step 6: Report**
 
@@ -1806,6 +1897,7 @@ Report:
 - test counts
 - HTTP status matrix: allowed 200, authenticated 403, unauthenticated redirect
 - build result
+- confirmation that `.next-dev` and `.next-build` are absent from Git index/status
 - browser verification result
 - known limitations
 - Known limitation: individual duplicate-search throttling is an in-process
