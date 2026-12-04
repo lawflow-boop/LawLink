@@ -343,6 +343,21 @@ describe("个人客户录入与重复客户确认", () => {
     expect(fields.confirmPossibleDuplicate).toBe(false);
   });
 
+  it("Task13 投影遇到已有 ID 但缺少关系时清空 ID 并禁止降级确认", () => {
+    const fields = toIndividualCustomerSubmitFields({
+      ...createEmptyIndividualCustomerSelection(),
+      name: "周七",
+      phone: "13800000000",
+      existingClientId: "cmcrmclient000000000004",
+      confirmPossibleDuplicate: true,
+      selectedRelation: null,
+      submissionState: "BLOCKED",
+    });
+
+    expect(fields.existingClientId).toBeNull();
+    expect(fields.confirmPossibleDuplicate).toBe(false);
+  });
+
   it("必填错误显示在字段下方并建立 aria-invalid 与描述关联", () => {
     render(<FormHarness />);
 

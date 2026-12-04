@@ -379,7 +379,7 @@ async function createEnterpriseInTransaction(
     { kind: "ENTERPRISE" }
   >,
   userId: string,
-  internalCode: string,
+  getInternalCode: () => Promise<string>,
 ): Promise<OperationResult> {
   const operation = await replayOrReserveOperation(tx, {
     operationId: data.operationId,
@@ -486,6 +486,7 @@ async function createEnterpriseInTransaction(
       createdClient = false;
       break;
     case "NEW": {
+      const internalCode = await getInternalCode();
       const client = await tx.client.create({
         data: {
           name: enterprise.name,
@@ -556,7 +557,7 @@ async function createIndividualInTransaction(
   tx: Prisma.TransactionClient,
   data: IndividualCreateData,
   userId: string,
-  internalCode: string,
+  getInternalCode: () => Promise<string>,
   normalizedName: string,
   normalizedPhone: string,
 ): Promise<OperationResult> {
@@ -662,6 +663,7 @@ async function createIndividualInTransaction(
       throw weakIndividualDuplicateError();
     }
 
+    const internalCode = await getInternalCode();
     const client = await tx.client.create({
       data: {
         name: customerName,
@@ -743,7 +745,14 @@ export async function createSalesCustomerWithLead(
     };
   }
 
-  const internalCode = await generateClientCode();
+  let internalCode: string | undefined;
+  const getInternalCode = async () => {
+    // The code provider stays cached for transaction retries. A non-P2002
+    // failure after allocation may still consume a code; rejected/reused
+    // paths never invoke this provider.
+    internalCode ??= await generateClientCode();
+    return internalCode;
+  };
   let result: OperationResult | undefined;
   for (let attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt += 1) {
     try {
@@ -753,7 +762,7 @@ export async function createSalesCustomerWithLead(
             tx,
             data,
             session.user.id,
-            internalCode,
+            getInternalCode,
           );
         }
         if (!normalizedIndividual) {
@@ -763,7 +772,7 @@ export async function createSalesCustomerWithLead(
           tx,
           data,
           session.user.id,
-          internalCode,
+          getInternalCode,
           normalizedIndividual.name,
           normalizedIndividual.phone,
         );

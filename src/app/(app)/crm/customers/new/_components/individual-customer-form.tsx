@@ -171,7 +171,7 @@ export function toIndividualCustomerSubmitFields(
     gender: value.gender,
     notes: value.notes,
     existingClientId,
-    confirmPossibleDuplicate: existingClientId
+    confirmPossibleDuplicate: value.existingClientId
       ? false
       : value.selectedRelation
         ? false
