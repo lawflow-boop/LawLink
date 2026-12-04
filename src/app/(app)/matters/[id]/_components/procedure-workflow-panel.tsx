@@ -68,6 +68,10 @@ import { liftProperty } from "@/server/preservations/actions-v2";
 import { cn, daysUntil, formatCurrency } from "@/lib/utils";
 import { litigationStandingLabel, procedureTypeLabel } from "@/lib/enums";
 import {
+  manualProcedureStageStatus,
+  resolveCurrentStageIndex
+} from "@/lib/procedure-stage-status";
+import {
   defaultStageNamesForProcedure,
   normalizeProcedureStageName,
   procedureStagePresetsForProcedure,
@@ -771,10 +775,11 @@ export function ProcedureWorkflowPanel({
   );
   // 保全是贯穿程序的并行事项（在保期间一直「进行中 / 临期」），不作为当前环节
   const mainStages = stages.filter((s) => s.kind !== "preservation");
+  const currentIndex = resolveCurrentStageIndex(
+    mainStages.map((stage) => stage.status)
+  );
   const currentStage =
-    mainStages.find((s) => s.status === "active" || s.status === "risk") ??
-    mainStages.find((s) => s.status === "todo") ??
-    mainStages[mainStages.length - 1] ??
+    (currentIndex >= 0 ? mainStages[currentIndex] : null) ??
     stages[0] ??
     null;
   const selectedStage = stages.find((s) => s.key === selectedKey) ?? currentStage;
@@ -3378,6 +3383,8 @@ function statusForStage(
   procedure: WorkflowProcedure,
   preservationCases: WorkflowPreservationCase[]
 ): WorkflowStageStatus {
+  const manualStatus = manualProcedureStageStatus(stage);
+  if (manualStatus) return manualStatus;
   if (name.includes("保全")) {
     const properties = preservationCases.flatMap((item) => item.targets.flatMap((target) => target.properties));
     const active = properties.filter((property) => property.status === "ACTIVE" || property.status === "RENEWED");
