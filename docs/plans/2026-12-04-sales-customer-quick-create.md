@@ -1258,6 +1258,9 @@ npx vitest run src/tests/app/crm-customer-create-submit.test.tsx
 
 - Generate `operationId` once with `crypto.randomUUID()` when the user first submits and retain it for retries.
 - Submit both enterprise/individual discriminated inputs to the server action.
+- For visible owned Leads, list/detail/dialer contact display prefers the
+  Lead contact snapshot phone and falls back to `client.phone`; pre-claim pool Leads
+  never show contact name or phone.
 - Render a sticky mobile submit bar above mobile navigation:
   ```tsx
   <div className="fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 border-t bg-card p-3 md:static md:border-0 md:bg-transparent md:p-0">
@@ -1408,6 +1411,8 @@ Verify with fictitious data only:
    - Existing customer reuse.
    - Own-open lead redirect.
    - Other-owner block.
+   - Claimed Leads use `lead.contactPhone` before `client.phone`; pool Leads
+     expose no `contactName`, `contactPhone`, or `client.phone` before claim.
 2. 390px mobile:
    - Touch all controls.
    - Open and close soft keyboard.
@@ -1482,6 +1487,8 @@ Report:
 - build result
 - browser verification result
 - known limitations
+- Known limitation: existing soft-deleted Clients may still retain open Leads;
+  customer-deletion cleanup/enforcement is a separate follow-up outside this release.
 - deployment status
 
 Do not deploy without a new explicit user instruction containing “部署”.

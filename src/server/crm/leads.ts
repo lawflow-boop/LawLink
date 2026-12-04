@@ -9,6 +9,7 @@ import {
   salesLeadVisibilityFilter,
 } from "@/lib/crm/access";
 import { requireCrmSession } from "@/lib/crm/session";
+import { crmScopeFor } from "@/lib/roles/catalog";
 import { resolveRoleUser } from "@/lib/roles/service";
 import {
   createSalesLeadSchema,
@@ -18,6 +19,32 @@ import {
 } from "./schemas";
 import { createSalesLeadCore } from "./leads-core";
 import { ensureClientSource } from "./sources";
+
+const salesLeadListSelect = {
+  id: true,
+  title: true,
+  ownerId: true,
+  stage: true,
+  intentLevel: true,
+  nextFollowUpAt: true,
+  lastEffectiveFollowUpAt: true,
+  poolStatus: true,
+  client: {
+    select: {
+      id: true,
+      name: true,
+      type: true,
+      phone: true,
+    },
+  },
+  source: {
+    select: { name: true },
+  },
+} satisfies Prisma.SalesLeadSelect;
+
+type SalesLeadListRow = Prisma.SalesLeadGetPayload<{
+  select: typeof salesLeadListSelect;
+}>;
 
 export async function listSalesLeads(
   input: Partial<SalesLeadListQuery> = {},
@@ -30,6 +57,7 @@ export async function listSalesLeads(
     session.user.rolePermissions,
     session.user.managerAuthorized,
   );
+  const writeScope = crmScopeFor(session.user, "crm.write");
   const where: Prisma.SalesLeadWhereInput = {
     AND: [
       visibility,
@@ -71,26 +99,44 @@ export async function listSalesLeads(
   const [items, total] = await Promise.all([
     prisma.salesLead.findMany({
       where,
+      select: salesLeadListSelect,
       orderBy: [
         { nextFollowUpAt: { sort: "asc", nulls: "last" } },
         { updatedAt: "desc" },
       ],
       skip: (query.page - 1) * query.pageSize,
       take: query.pageSize,
-      include: {
-        client: {
-          select: { id: true, name: true, type: true, phone: true },
-        },
-        owner: { select: { id: true, name: true } },
-        source: true,
-        _count: { select: { activities: true, followUps: true } },
-      },
     }),
     prisma.salesLead.count({ where }),
   ]);
 
+  const safeItems = (items as SalesLeadListRow[]).map((lead) => {
+    const canViewContactPhone =
+      query.scope !== "pool" &&
+      lead.poolStatus !== "POOL" &&
+      lead.ownerId !== null &&
+      (lead.ownerId === session.user.id || writeScope === "ALL");
+    return {
+      id: lead.id,
+      title: lead.title,
+      ownerId: lead.ownerId,
+      stage: lead.stage,
+      intentLevel: lead.intentLevel,
+      nextFollowUpAt: lead.nextFollowUpAt,
+      lastEffectiveFollowUpAt: lead.lastEffectiveFollowUpAt,
+      poolStatus: lead.poolStatus,
+      client: {
+        id: lead.client.id,
+        name: lead.client.name,
+        type: lead.client.type,
+        ...(canViewContactPhone ? { phone: lead.client.phone } : {}),
+      },
+      source: lead.source ? { name: lead.source.name } : null,
+    };
+  });
+
   return {
-    items,
+    items: safeItems,
     total,
     page: query.page,
     pageSize: query.pageSize,

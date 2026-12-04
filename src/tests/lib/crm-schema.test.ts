@@ -34,6 +34,8 @@ const REQUIRED_FIELDS: Record<string, readonly string[]> = {
     "client",
     "title",
     "summary",
+    "contactName",
+    "contactPhone",
     "ownerId",
     "owner",
     "createdById",
@@ -304,6 +306,14 @@ describe("CRM Prisma 契约", () => {
       type: "Int",
       isRequired: true,
       hasDefaultValue: true,
+    });
+    expect(field("SalesLead", "contactName")).toMatchObject({
+      type: "String",
+      isRequired: false,
+    });
+    expect(field("SalesLead", "contactPhone")).toMatchObject({
+      type: "String",
+      isRequired: false,
     });
     expect(field("ClientActivity", "channel")).toMatchObject({
       type: "NoteChannel",

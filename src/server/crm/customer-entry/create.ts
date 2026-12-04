@@ -118,10 +118,6 @@ async function updateOwnedOpenLeadContactSnapshot(
   contactPhone: string | undefined,
 ) {
   const update = leadContactUpdateData(contactName, contactPhone);
-  if (update.fields.length === 0) {
-    return { updated: false, fields: update.fields };
-  }
-
   const leads = await tx.$queryRaw<
     Array<{
       id: string;
@@ -139,6 +135,9 @@ async function updateOwnedOpenLeadContactSnapshot(
     throw new ActionError(
       "该客户已有其他销售正在跟进，请刷新后重试",
     );
+  }
+  if (update.fields.length === 0) {
+    return { updated: false, fields: update.fields };
   }
 
   await tx.salesLead.update({
@@ -342,6 +341,7 @@ async function createEnterpriseInTransaction(
         targetId: relation.clientId,
         detail: {
           enterpriseArchiveId: enterprise.id,
+          leadId: relation.leadId,
           createdClient: false,
           createdLead: false,
           leadContactUpdated: contactUpdate.updated,

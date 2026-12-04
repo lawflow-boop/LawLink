@@ -714,6 +714,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       mocks.auditTx.mock.calls[0][1].detail,
     ).toEqual(
       expect.objectContaining({
+        leadId: LEAD_ID,
         leadContactUpdated: true,
         contactUpdatedFields: ["contactName", "contactPhone"],
       }),
@@ -776,6 +777,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       mocks.auditTx.mock.calls[0][1].detail,
     ).toEqual(
       expect.objectContaining({
+        leadId: LEAD_ID,
         leadContactUpdated: true,
         contactUpdatedFields: ["contactPhone"],
       }),
@@ -858,6 +860,78 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     ).rejects.toThrow("该客户已有其他销售正在跟进，请刷新后重试");
     expect(mocks.tx.salesLead.update).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+    expect(mocks.finishOperation).not.toHaveBeenCalled();
+  });
+
+  it("无联系人字段时仍在锁后拒绝已转交的本人机会", async () => {
+    mocks.tx.client.findMany.mockResolvedValue([
+      {
+        id: CLIENT_ID,
+        deletedAt: null,
+        salesLeads: [
+          {
+            id: LEAD_ID,
+            ownerId: USER_ID,
+            closedAt: null,
+          },
+        ],
+      },
+    ]);
+    mocks.tx.$queryRaw
+      .mockResolvedValueOnce([enterpriseRow()])
+      .mockResolvedValueOnce([{ id: CLIENT_ID }])
+      .mockResolvedValueOnce([
+        {
+          id: LEAD_ID,
+          ownerId: "other-owner",
+          closedAt: null,
+        },
+      ]);
+
+    await expect(
+      createSalesCustomerWithLead({
+        ...enterpriseInput,
+        contactName: undefined,
+        contactPhone: undefined,
+      }),
+    ).rejects.toThrow("该客户已有其他销售正在跟进，请刷新后重试");
+    expect(mocks.tx.salesLead.update).not.toHaveBeenCalled();
+    expect(mocks.finishOperation).not.toHaveBeenCalled();
+  });
+
+  it("无联系人字段时仍在锁后拒绝已关闭的本人机会", async () => {
+    mocks.tx.client.findMany.mockResolvedValue([
+      {
+        id: CLIENT_ID,
+        deletedAt: null,
+        salesLeads: [
+          {
+            id: LEAD_ID,
+            ownerId: USER_ID,
+            closedAt: null,
+          },
+        ],
+      },
+    ]);
+    mocks.tx.$queryRaw
+      .mockResolvedValueOnce([enterpriseRow()])
+      .mockResolvedValueOnce([{ id: CLIENT_ID }])
+      .mockResolvedValueOnce([
+        {
+          id: LEAD_ID,
+          ownerId: USER_ID,
+          closedAt: new Date("2026-12-04T00:00:00+08:00"),
+        },
+      ]);
+
+    await expect(
+      createSalesCustomerWithLead({
+        ...enterpriseInput,
+        contactName: undefined,
+        contactPhone: undefined,
+      }),
+    ).rejects.toThrow("该客户已有其他销售正在跟进，请刷新后重试");
+    expect(mocks.tx.salesLead.update).not.toHaveBeenCalled();
     expect(mocks.finishOperation).not.toHaveBeenCalled();
   });
 
@@ -1177,6 +1251,35 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+  });
+
+  it("operation receipt P2002 仅凭 constraint 名称回滚重放", async () => {
+    mocks.replayOrReserveOperation
+      .mockRejectedValueOnce(
+        uniqueConstraintError({
+          constraint: "CrmOperationReceipt_actorId_operationId_key",
+        }),
+      )
+      .mockResolvedValueOnce({
+        replay: true,
+        result: {
+          ok: true,
+          createdClient: false,
+          createdLead: false,
+          clientId: CLIENT_ID,
+          leadId: LEAD_ID,
+        },
+      });
+
+    await expect(
+      createSalesCustomerWithLead(enterpriseInput),
+    ).resolves.toMatchObject({
+      ok: true,
+      clientId: CLIENT_ID,
+      leadId: LEAD_ID,
+    });
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
   });
 
   it.each([

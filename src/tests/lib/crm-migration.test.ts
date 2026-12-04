@@ -12,6 +12,10 @@ const invariantsMigrationPath = path.join(
   migrationsDir,
   "20261203150000_client_crm_invariants/migration.sql",
 );
+const contactSnapshotMigrationPath = path.join(
+  migrationsDir,
+  "20261204190000_sales_lead_contact_snapshot/migration.sql",
+);
 
 const readMigration = (migrationPath: string) =>
   fs.readFile(migrationPath, "utf8");
@@ -145,5 +149,22 @@ describe("CRM 迁移 SQL", () => {
         "ON DELETE RESTRICT ON UPDATE CASCADE",
       );
     }
+  });
+
+  it("SalesLead 联系人快照迁移向后兼容且释放锁超时", async () => {
+    const sql = await readMigration(contactSnapshotMigrationPath);
+    const compact = sql.replace(/\s+/g, " ");
+
+    expect(sql).toContain("SET lock_timeout = '5s'");
+    expect(sql).toContain("RESET lock_timeout");
+    expect(sql).toMatch(/向后兼容|backward/i);
+    expect(sql).toMatch(/回滚|rollback/i);
+    expect(sql).toMatch(/丢失|loss/i);
+    expect(compact.match(/ALTER TABLE "SalesLead"/g)).toHaveLength(1);
+    expect(compact).toContain(
+      'ADD COLUMN "contactName" TEXT, ADD COLUMN "contactPhone" TEXT',
+    );
+    expect(compact).not.toContain("NOT NULL");
+    expect(compact).not.toContain("DEFAULT");
   });
 });

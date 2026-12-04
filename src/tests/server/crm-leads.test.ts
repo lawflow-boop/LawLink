@@ -213,4 +213,163 @@ describe("SalesLead 服务端行为", () => {
       where: query.where,
     });
   });
+
+  it("公海列表序列化结果不包含联系人、客户电话或未来新增标量", async () => {
+    mocks.prisma.salesLead.findMany.mockResolvedValue([
+      {
+        id: "lead-pool",
+        title: "公海咨询",
+        contactName: "敏感联系人",
+        contactPhone: "13900000000",
+        ownerId: null,
+        stage: "NEW",
+        intentLevel: "A",
+        nextFollowUpAt: new Date("2026-12-10T01:00:00.000Z"),
+        lastEffectiveFollowUpAt: null,
+        poolStatus: "POOL",
+        client: {
+          id: CLIENT_ID,
+          name: "某企业",
+          type: "COMPANY",
+          phone: "13800000000",
+        },
+        source: { name: "老客户介绍" },
+        futureSensitiveScalar: "不得泄露",
+        owner: { id: USER_ID, name: "负责人" },
+        _count: { activities: 2, followUps: 1 },
+      },
+    ]);
+    mocks.prisma.salesLead.count.mockResolvedValue(1);
+
+    const result = await listSalesLeads({ scope: "pool" });
+    const [item] = result.items;
+
+    expect(Object.keys(item).sort()).toEqual(
+      [
+        "id",
+        "title",
+        "ownerId",
+        "stage",
+        "intentLevel",
+        "nextFollowUpAt",
+        "lastEffectiveFollowUpAt",
+        "poolStatus",
+        "client",
+        "source",
+      ].sort(),
+    );
+    expect(Object.keys(item.client).sort()).toEqual([
+      "id",
+      "name",
+      "type",
+    ]);
+    expect(JSON.stringify(result)).not.toMatch(
+      /敏感联系人|13900000000|13800000000|futureSensitiveScalar|不得泄露/,
+    );
+  });
+
+  it("普通详情列表保留现有 UI 字段但不暴露联系人快照", async () => {
+    mocks.prisma.salesLead.findMany.mockResolvedValue([
+      {
+        id: "lead-owned",
+        title: "本人咨询",
+        contactName: "敏感联系人",
+        contactPhone: "13900000000",
+        ownerId: USER_ID,
+        stage: "CONTACTED",
+        intentLevel: "B",
+        nextFollowUpAt: new Date("2026-12-11T01:00:00.000Z"),
+        lastEffectiveFollowUpAt: new Date("2026-12-09T01:00:00.000Z"),
+        poolStatus: "OWNED",
+        client: {
+          id: CLIENT_ID,
+          name: "某企业",
+          type: "COMPANY",
+          phone: "13800000000",
+        },
+        source: { name: "老客户介绍" },
+        futureSensitiveScalar: "不得泄露",
+      },
+    ]);
+    mocks.prisma.salesLead.count.mockResolvedValue(1);
+
+    const result = await listSalesLeads({ scope: "mine" });
+    const [item] = result.items;
+
+    expect(item).toMatchObject({
+      id: "lead-owned",
+      title: "本人咨询",
+      ownerId: USER_ID,
+      stage: "CONTACTED",
+      poolStatus: "OWNED",
+      client: {
+        id: CLIENT_ID,
+        name: "某企业",
+        type: "COMPANY",
+        phone: "13800000000",
+      },
+      source: { name: "老客户介绍" },
+    });
+    expect(item).not.toHaveProperty("contactName");
+    expect(item).not.toHaveProperty("contactPhone");
+    expect(item).not.toHaveProperty("futureSensitiveScalar");
+  });
+
+  it("all 范围中的未领取公海 Lead 仍移除客户电话", async () => {
+    mocks.requireCrmSession.mockResolvedValue(session("ALL"));
+    mocks.prisma.salesLead.findMany.mockResolvedValue([
+      {
+        id: "lead-owned",
+        title: "本人咨询",
+        contactName: "敏感联系人",
+        contactPhone: "13900000000",
+        ownerId: USER_ID,
+        stage: "NEW",
+        intentLevel: null,
+        nextFollowUpAt: null,
+        lastEffectiveFollowUpAt: null,
+        poolStatus: "OWNED",
+        client: {
+          id: CLIENT_ID,
+          name: "某企业",
+          type: "COMPANY",
+          phone: "13800000000",
+        },
+        source: null,
+      },
+      {
+        id: "lead-pool",
+        title: "公海咨询",
+        contactName: "公海联系人",
+        contactPhone: "13700000000",
+        ownerId: null,
+        stage: "NEW",
+        intentLevel: null,
+        nextFollowUpAt: null,
+        lastEffectiveFollowUpAt: null,
+        poolStatus: "POOL",
+        client: {
+          id: "cmcrmlead0000000000000002",
+          name: "公海企业",
+          type: "COMPANY",
+          phone: "13600000000",
+        },
+        source: null,
+      },
+    ]);
+    mocks.prisma.salesLead.count.mockResolvedValue(2);
+
+    const result = await listSalesLeads({ scope: "all" });
+
+    expect(result.items[0].client).toHaveProperty(
+      "phone",
+      "13800000000",
+    );
+    expect(result.items[1].client).not.toHaveProperty("phone");
+    expect(result.items[1]).not.toHaveProperty("contactName");
+    expect(result.items[1]).not.toHaveProperty("contactPhone");
+    expect(JSON.stringify(result.items[1])).not.toMatch(
+      /公海联系人|13700000000|13600000000/,
+    );
+  });
 });
