@@ -127,10 +127,12 @@ beforeEach(() => {
 
 describe("销售机会详情联系人快照", () => {
   it("优先显示并拨打本次联系人快照电话", async () => {
-    await renderDetail();
+    await renderDetail(
+      lead({ contactPhone: "139 0000 0000" }),
+    );
 
     expect(screen.getByText("王经理")).toBeVisible();
-    expect(screen.getByText("13900000000")).toBeVisible();
+    expect(screen.getByText("139 0000 0000")).toBeVisible();
     expect(
       screen.getByRole("link", { name: /打电话/ }),
     ).toHaveAttribute("href", "tel:13900000000");
@@ -153,6 +155,15 @@ describe("销售机会详情联系人快照", () => {
     expect(
       screen.getByRole("link", { name: /打电话/ }),
     ).toHaveAttribute("href", "tel:13800000000");
+  });
+
+  it("非法电话保留授权文本但不生成 tel 链接", async () => {
+    await renderDetail(lead({ contactPhone: "待确认" }));
+
+    expect(screen.getByText("待确认")).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: /打电话/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("read=ALL/write=OWN 查看他人已领取机会时隐藏全部联系方式与 tel", async () => {

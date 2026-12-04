@@ -1,5 +1,8 @@
 import { salesLeadFieldsSchema } from "@/server/crm/schemas";
-import { normalizeEnterprisePhone } from "@/lib/enterprise/normalize";
+import {
+  normalizeDialablePhone,
+  normalizeEnterprisePhone,
+} from "@/lib/enterprise/normalize";
 import { z } from "zod";
 
 export const INDIVIDUAL_DUPLICATE_INPUT_INVALID =
@@ -81,6 +84,24 @@ function optionalText(label: string, maxLength: number) {
     .optional();
 }
 
+const optionalEnterpriseContactPhone = z
+  .string({ invalid_type_error: "联系人电话格式不正确" })
+  .max(30, "联系人电话最多 30 个字符")
+  .optional()
+  .transform((value, ctx) => {
+    const trimmed = value?.trim() ?? "";
+    if (!trimmed) return undefined;
+    const normalized = normalizeDialablePhone(trimmed);
+    if (!normalized) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "联系人电话格式不正确",
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  });
+
 const operationIdSchema = z
   .string({
     required_error: "请提供操作标识",
@@ -107,7 +128,7 @@ export const enterpriseCustomerCreateSchema = z
         })
         .cuid("企业档案标识格式不正确"),
       contactName: optionalText("联系人姓名", 40),
-      contactPhone: optionalText("联系人电话", 30),
+      contactPhone: optionalEnterpriseContactPhone,
       operationId: operationIdSchema,
       lead: customerEntryLeadSchema,
     },

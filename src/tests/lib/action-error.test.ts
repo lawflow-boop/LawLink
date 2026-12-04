@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { ActionError, actionErrorMessage } from "@/lib/action-error";
+import {
+  ActionError,
+  actionErrorMessage,
+  userFacingActionErrorMessage,
+} from "@/lib/action-error";
 
 describe("action-error 业务错误通道", () => {
   it("ActionError 的 digest 携带业务消息，actionErrorMessage 优先读取", () => {
@@ -24,5 +28,44 @@ describe("action-error 业务错误通道", () => {
     expect(actionErrorMessage(e)).toBe("internal detail");
     expect(actionErrorMessage("str")).toBe("str");
     expect(actionErrorMessage(null)).toBe("");
+  });
+
+  it("严格映射优先使用 ACTION_ERROR digest 中的中文", () => {
+    const error = Object.assign(
+      new Error("Minified React error #441"),
+      {
+        digest: "ACTION_ERROR:客户资料校验失败，请检查后重试",
+      },
+    );
+
+    expect(
+      userFacingActionErrorMessage(
+        error,
+        "新增客户失败，请稍后重试",
+      ),
+    ).toBe("客户资料校验失败，请检查后重试");
+  });
+
+  it("严格映射保留中文 ActionError 消息", () => {
+    expect(
+      userFacingActionErrorMessage(
+        new ActionError("客户资料校验失败"),
+        "新增客户失败，请稍后重试",
+      ),
+    ).toBe("客户资料校验失败");
+  });
+
+  it.each([
+    new Error("Minified React error #441"),
+    new Error("An unexpected response was received from the server."),
+    new TypeError("Failed to fetch"),
+    new Error("Error: internal stack\n    at handler"),
+  ])("严格映射隐藏英文内部错误：%s", (error) => {
+    expect(
+      userFacingActionErrorMessage(
+        error,
+        "新增客户失败，请稍后重试",
+      ),
+    ).toBe("新增客户失败，请稍后重试");
   });
 });

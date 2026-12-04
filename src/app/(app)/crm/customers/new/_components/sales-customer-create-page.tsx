@@ -17,7 +17,10 @@ import {
 } from "lucide-react";
 import { PageHeader } from "@/components/patterns/moan";
 import { Button } from "@/components/ui/button";
-import { actionErrorMessage } from "@/lib/action-error";
+import {
+  userFacingActionErrorMessage,
+} from "@/lib/action-error";
+import { normalizeDialablePhone } from "@/lib/enterprise/normalize";
 import { cn } from "@/lib/utils";
 import {
   createSalesCustomerWithLeadAction,
@@ -49,7 +52,7 @@ type CustomerPayloadWithoutOperation =
       kind: "ENTERPRISE";
       enterpriseArchiveId: string;
       contactName: string;
-      contactPhone: string;
+      contactPhone?: string;
       lead: CustomerLeadInput;
     }
   | {
@@ -109,7 +112,12 @@ function individualReady(value: IndividualCustomerFormValue) {
 }
 
 function enterpriseReady(value: EnterpriseCustomerPickerValue) {
+  const trimmedPhone = value.contactPhone.trim();
+  const normalizedPhone = trimmedPhone
+    ? normalizeDialablePhone(trimmedPhone)
+    : "";
   return Boolean(
+    normalizedPhone !== null &&
     value.enterpriseId &&
       value.relation &&
       ENTERPRISE_SUBMIT_RELATIONS.has(value.relation.status),
@@ -125,11 +133,17 @@ function buildCustomerPayload(
   const lead = toCustomerLeadInput(leadValue);
   if (customerType === "ENTERPRISE") {
     if (!enterpriseReady(enterpriseValue)) return null;
+    const trimmedPhone = enterpriseValue.contactPhone.trim();
+    const normalizedPhone = trimmedPhone
+      ? normalizeDialablePhone(trimmedPhone)
+      : null;
     return {
       kind: "ENTERPRISE",
       enterpriseArchiveId: enterpriseValue.enterpriseId!,
       contactName: enterpriseValue.contactName,
-      contactPhone: enterpriseValue.contactPhone,
+      ...(normalizedPhone
+        ? { contactPhone: normalizedPhone }
+        : {}),
       lead,
     };
   }
@@ -183,6 +197,9 @@ export function SalesCustomerCreatePage({
   const submittingRef = useRef(false);
   const operationIdRef = useRef<string | null>(null);
   const operationSignatureRef = useRef<string | null>(null);
+  const submittedCustomerTypeRef = useRef<CustomerType | null>(
+    null,
+  );
   const pageErrorRef = useRef<HTMLDivElement | null>(null);
   const enterpriseSelected = customerType === "ENTERPRISE";
   const leadErrors = useMemo(
@@ -224,6 +241,7 @@ export function SalesCustomerCreatePage({
   }, [pageError]);
 
   const selectCustomerType = (nextType: CustomerType) => {
+    if (pending) return;
     if (nextType === customerType) return;
     if (nextType === "INDIVIDUAL") {
       setEnterpriseValue(
@@ -292,29 +310,34 @@ export function SalesCustomerCreatePage({
 
     setPageError(null);
     setIndividualSubmitError(null);
+    submittedCustomerTypeRef.current = customerType;
     submittingRef.current = true;
     setPending(true);
+
+    let result: Awaited<
+      ReturnType<typeof createSalesCustomerWithLeadAction>
+    >;
     try {
-      const result =
-        await createSalesCustomerWithLeadAction({
-          ...currentPayload,
-          operationId,
-        });
-      router.push(`/crm/leads/${result.leadId}`);
-      router.refresh();
+      result = await createSalesCustomerWithLeadAction({
+        ...currentPayload,
+        operationId,
+      });
     } catch (caught) {
-      const message =
-        actionErrorMessage(caught) ||
-        "新增客户失败，请稍后重试";
-      if (customerType === "INDIVIDUAL") {
+      submittingRef.current = false;
+      setPending(false);
+      const message = userFacingActionErrorMessage(
+        caught,
+        "新增客户失败，请稍后重试",
+      );
+      if (submittedCustomerTypeRef.current === "INDIVIDUAL") {
         setIndividualSubmitError(message);
       } else {
         setPageError(message);
       }
-    } finally {
-      submittingRef.current = false;
-      setPending(false);
+      return;
     }
+
+    router.push(`/crm/leads/${result.leadId}`);
   };
 
   return (
@@ -349,7 +372,7 @@ export function SalesCustomerCreatePage({
                 name="customer-type"
                 value="ENTERPRISE"
                 checked={enterpriseSelected}
-                disabled={!canSearchEnterprise}
+                disabled={pending || !canSearchEnterprise}
                 aria-label="企业客户"
                 aria-describedby={
                   canSearchEnterprise
@@ -394,6 +417,7 @@ export function SalesCustomerCreatePage({
                 name="customer-type"
                 value="INDIVIDUAL"
                 checked={!enterpriseSelected}
+                disabled={pending}
                 aria-label="个人客户"
                 onChange={() => selectCustomerType("INDIVIDUAL")}
                 className="size-4 shrink-0 accent-[var(--teal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--teal)] focus-visible:ring-offset-2"
@@ -421,6 +445,7 @@ export function SalesCustomerCreatePage({
         </p>
         {!online ? (
           <p
+            id="customer-offline-note"
             role="status"
             aria-label="联网状态"
             className="mt-3 rounded-[9px] border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-[12.5px] text-[var(--amber)]"
@@ -453,10 +478,15 @@ export function SalesCustomerCreatePage({
           </div>
         ) : null}
 
-        <div
-          data-testid="sales-customer-layout-grid"
-          className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]"
+        <fieldset
+          disabled={pending}
+          aria-label="新增客户表单字段"
+          className="min-w-0 border-0 p-0"
         >
+          <div
+            data-testid="sales-customer-layout-grid"
+            className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]"
+          >
           <section
             aria-labelledby="customer-entry-title"
             className="min-w-0 rounded-[14px] border border-[var(--bd-default)] bg-card p-4"
@@ -562,8 +592,13 @@ export function SalesCustomerCreatePage({
             >
               <Button
                 type="submit"
-                disabled={pending || !currentFormValid}
-                aria-disabled={pending || !currentFormValid}
+                disabled={pending || !online || !currentFormValid}
+                aria-disabled={
+                  pending || !online || !currentFormValid
+                }
+                aria-describedby={
+                  !online ? "customer-offline-note" : undefined
+                }
                 className="min-h-11 w-full"
               >
                 {pending ? (
@@ -586,7 +621,8 @@ export function SalesCustomerCreatePage({
               </Button>
             </div>
           </section>
-        </div>
+          </div>
+        </fieldset>
       </form>
     </div>
   );

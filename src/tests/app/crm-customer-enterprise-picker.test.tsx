@@ -633,6 +633,22 @@ describe("企业客户搜索与可信预览", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("无 digest 英文搜索错误显示固定中文回退", async () => {
+    mocks.search.mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    render(<PickerHarness />);
+
+    await enterQuery("网络失败");
+
+    expect(liveStatus()).toHaveTextContent(
+      "企业档案检索失败，请稍后重试",
+    );
+    expect(
+      screen.queryByText("Failed to fetch"),
+    ).not.toBeInTheDocument();
+  });
+
   it("可信预览失败通过生产 Flight digest 显示中文并可重试恢复", async () => {
     mocks.search.mockResolvedValueOnce(
       searchResult([
@@ -679,6 +695,37 @@ describe("企业客户搜索与可信预览", () => {
     expect(mocks.preview).toHaveBeenCalledTimes(2);
     expect(screen.getByText("可信企业有限公司")).toBeVisible();
     expect(selectedValue().enterpriseId).toBe("preview-retry");
+  });
+
+  it("无 digest 英文预览错误显示固定中文回退", async () => {
+    mocks.search.mockResolvedValueOnce(
+      searchResult([
+        candidate(
+          "preview-network",
+          "预览网络企业有限公司",
+          RELATIONS.NEW,
+        ),
+      ]),
+    );
+    mocks.preview.mockRejectedValueOnce(
+      new Error("unexpected response from server"),
+    );
+    render(<PickerHarness />);
+
+    await enterQuery("预览网络");
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /预览网络企业有限公司/,
+      }),
+    );
+    await flushMicrotasks();
+
+    expect(liveStatus()).toHaveTextContent(
+      "企业可信预览读取失败，请稍后重试",
+    );
+    expect(
+      screen.queryByText("unexpected response from server"),
+    ).not.toBeInTheDocument();
   });
 
   it("清空按钮重置查询、候选、预览、联系人与父级选择", async () => {

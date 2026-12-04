@@ -15,7 +15,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { actionErrorMessage } from "@/lib/action-error";
+import {
+  userFacingActionErrorMessage,
+} from "@/lib/action-error";
+import { normalizeDialablePhone } from "@/lib/enterprise/normalize";
 import { cn } from "@/lib/utils";
 import {
   previewSalesEnterpriseCandidateAction,
@@ -358,9 +361,10 @@ function EnterpriseCustomerPickerContent({
       setCandidates([]);
       setPhase({
         kind: "searchError",
-        message:
-          actionErrorMessage(caught) ||
+        message: userFacingActionErrorMessage(
+          caught,
           "企业档案检索失败，请稍后重试",
+        ),
       });
     } finally {
       if (inFlightSearch.current?.sequence === sequence) {
@@ -471,9 +475,10 @@ function EnterpriseCustomerPickerContent({
       setTrustedPreview(null);
       setPhase({
         kind: "previewError",
-        message:
-          actionErrorMessage(caught) ||
+        message: userFacingActionErrorMessage(
+          caught,
           "企业可信预览读取失败，请稍后重试",
+        ),
       });
     }
   };
@@ -515,6 +520,11 @@ function EnterpriseCustomerPickerContent({
   const previewIsBlocked = Boolean(
     trustedPreview && !isPreviewSelectable(trustedPreview),
   );
+  const contactPhoneError =
+    value.contactPhone.trim() &&
+    !normalizeDialablePhone(value.contactPhone)
+      ? "联系人电话格式不正确"
+      : null;
   const statusAnnouncement = phaseAnnouncement(phase);
   const searchDescriptionIds = [
     "sales-enterprise-search-help",
@@ -868,6 +878,12 @@ function EnterpriseCustomerPickerContent({
                   inputMode="tel"
                   autoComplete="tel"
                   maxLength={30}
+                  aria-invalid={Boolean(contactPhoneError)}
+                  aria-describedby={
+                    contactPhoneError
+                      ? "sales-enterprise-contact-phone-error"
+                      : undefined
+                  }
                   onChange={(event) =>
                     updateContact(
                       "contactPhone",
@@ -877,6 +893,14 @@ function EnterpriseCustomerPickerContent({
                   className="min-h-11"
                   placeholder="如：13800000000"
                 />
+                {contactPhoneError ? (
+                  <p
+                    id="sales-enterprise-contact-phone-error"
+                    className="text-[11.5px] leading-5 text-[var(--red)]"
+                  >
+                    {contactPhoneError}
+                  </p>
+                ) : null}
               </div>
             </div>
           )}

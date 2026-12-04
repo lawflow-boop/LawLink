@@ -173,7 +173,7 @@ describe("CRM 销售机会页面", () => {
           id: "cmcrmlead0000000000000001",
           title: "劳动争议咨询",
           contactName: "王经理",
-          contactPhone: "13900000000",
+          contactPhone: "+86 139 0000 0000",
           ownerId: "advisor-1",
           stage: "NEW",
           intentLevel: "A",
@@ -200,10 +200,12 @@ describe("CRM 销售机会页面", () => {
     render(page);
 
     expect(screen.getByText("王经理")).toBeVisible();
-    expect(screen.getByText("13900000000")).toBeVisible();
+    expect(
+      screen.getByText("+86 139 0000 0000"),
+    ).toBeVisible();
     expect(
       screen.getByRole("link", { name: /打电话/ }),
-    ).toHaveAttribute("href", "tel:13900000000");
+    ).toHaveAttribute("href", "tel:+8613900000000");
     expect(screen.queryByText("13800000000")).not.toBeInTheDocument();
   });
 

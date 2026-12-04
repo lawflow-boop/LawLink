@@ -18,6 +18,7 @@ import {
   SALES_LEAD_STAGE_LABELS,
 } from "@/lib/crm/display";
 import { requireCrmSession } from "@/lib/crm/session";
+import { normalizeDialablePhone } from "@/lib/enterprise/normalize";
 import { prisma } from "@/lib/prisma";
 import { crmScopeFor } from "@/lib/roles/catalog";
 import { CallOutcomeSheet } from "../../_components/call-outcome-sheet";
@@ -86,6 +87,7 @@ export default async function CrmLeadDetailPage({
   const contactPhone = canViewContact
     ? lead.contactPhone?.trim() || lead.client.phone
     : null;
+  const dialPhone = normalizeDialablePhone(contactPhone);
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -165,9 +167,9 @@ export default async function CrmLeadDetailPage({
 
         {canWrite ? (
           <div className="mt-4 grid grid-cols-2 gap-2">
-            {contactPhone ? (
+            {dialPhone ? (
               <a
-                href={`tel:${contactPhone}`}
+                href={`tel:${dialPhone}`}
                 className="flex min-h-11 items-center justify-center gap-1.5 rounded-[9px] bg-[var(--teal)] text-sm font-medium text-white no-underline"
               >
                 <Phone aria-hidden="true" size={15} />

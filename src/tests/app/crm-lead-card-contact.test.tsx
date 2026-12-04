@@ -36,13 +36,20 @@ afterEach(cleanup);
 
 describe("销售机会卡片联系人快照", () => {
   it("已授权联系人显示姓名并以本次联系人快照拨号", () => {
-    render(<LeadCard lead={lead()} canWrite />);
+    render(
+      <LeadCard
+        lead={lead({ phone: " +86 139 0000 0000 " })}
+        canWrite
+      />,
+    );
 
     expect(screen.getByText("王经理")).toBeVisible();
-    expect(screen.getByText("13900000000")).toBeVisible();
+    expect(
+      screen.getByText("+86 139 0000 0000"),
+    ).toBeVisible();
     expect(
       screen.getByRole("link", { name: /打电话/ }),
-    ).toHaveAttribute("href", "tel:13900000000");
+    ).toHaveAttribute("href", "tel:+8613900000000");
   });
 
   it("无联系人或电话时不渲染联系方式与 tel 链接", () => {
@@ -57,6 +64,26 @@ describe("销售机会卡片联系人快照", () => {
     );
 
     expect(screen.queryByText("王经理")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /打电话/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("非法或待确认电话保留文本但不生成 tel 链接", () => {
+    render(
+      <LeadCard
+        lead={lead({
+          contactName: "待确认联系人",
+          phone: "待确认",
+        })}
+        canWrite
+      />,
+    );
+
+    expect(
+      screen.getByText("待确认联系人"),
+    ).toBeVisible();
+    expect(screen.getByText("待确认")).toBeVisible();
     expect(
       screen.queryByRole("link", { name: /打电话/ }),
     ).not.toBeInTheDocument();

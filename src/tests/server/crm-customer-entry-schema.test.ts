@@ -104,6 +104,37 @@ describe("销售快捷建档输入", () => {
     }
   });
 
+  it("企业联系人电话在 schema 输出中归一化并保留 +86", () => {
+    const parsed = enterpriseCustomerCreateSchema.parse({
+      ...enterpriseInput,
+      contactPhone: "  +86 138 0000 0000  ",
+    });
+
+    expect(parsed.contactPhone).toBe("+8613800000000");
+  });
+
+  it("企业联系人电话为空时输出 undefined", () => {
+    const parsed = enterpriseCustomerCreateSchema.parse({
+      ...enterpriseInput,
+      contactPhone: "   ",
+    });
+
+    expect(parsed.contactPhone).toBeUndefined();
+  });
+
+  it.each([
+    "待确认",
+    "138000",
+    "138\u0000 0000 0000",
+  ])("企业联系人非法电话被拒绝：%s", (contactPhone) => {
+    const result = enterpriseCustomerCreateSchema.safeParse({
+      ...enterpriseInput,
+      contactPhone,
+    });
+
+    expectIssue(result, ["contactPhone"], "联系人电话格式不正确");
+  });
+
   it("销售机会拒绝嵌套的未知字段", () => {
     const result = enterpriseCustomerCreateSchema.safeParse({
       ...enterpriseInput,

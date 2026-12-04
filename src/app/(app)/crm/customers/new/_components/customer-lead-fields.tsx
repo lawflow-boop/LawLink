@@ -4,6 +4,9 @@ import { useId, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  parseShanghaiDateTimeLocal,
+} from "@/lib/ui/sh-time";
 
 export type CustomerLeadIntentLevel = "" | "A" | "B" | "C";
 
@@ -50,7 +53,7 @@ export function validateCustomerLeadFields(
   }
   if (
     value.nextFollowUpAt &&
-    Number.isNaN(Date.parse(value.nextFollowUpAt))
+    !parseShanghaiDateTimeLocal(value.nextFollowUpAt)
   ) {
     errors.nextFollowUpAt = "请选择有效的下次跟进时间";
   }
@@ -66,7 +69,7 @@ export function toCustomerLeadInput(
     sourceName: value.sourceName.trim(),
     intentLevel: value.intentLevel || null,
     nextFollowUpAt: value.nextFollowUpAt
-      ? new Date(value.nextFollowUpAt)
+      ? parseShanghaiDateTimeLocal(value.nextFollowUpAt)
       : null,
   };
 }

@@ -4,7 +4,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -139,17 +138,28 @@ async function fillIndividualIdentity(
   );
 }
 
+async function advanceTimers(ms = 350) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+async function flushMicrotasks() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 async function waitForCleanIndividualDuplicateSearch() {
-  await waitFor(
-    () =>
-      expect(
-        screen.getByRole("form", {
-          name: "个人客户信息表单",
-        }),
-      ).toHaveAttribute("data-submission-state", "READY_NEW"),
-    { timeout: 2500 },
-  );
-  await waitFor(() => expect(submitButton()).toBeEnabled());
+  await advanceTimers();
+  await flushMicrotasks();
+  expect(
+    screen.getByRole("form", {
+      name: "个人客户信息表单",
+    }),
+  ).toHaveAttribute("data-submission-state", "READY_NEW");
 }
 
 async function fillReadyIndividual(
@@ -217,18 +227,15 @@ async function selectEnterprise(
     { target: { value: "可信 submitted" } },
   );
 
-  const candidate = await screen.findByRole(
-    "button",
-    { name: /可信 submitted 企业有限公司/ },
-    { timeout: 2500 },
-  );
+  await advanceTimers();
+  await flushMicrotasks();
+  const candidate = screen.getByRole("button", {
+    name: /可信 submitted 企业有限公司/,
+  });
   fireEvent.click(candidate);
+  await flushMicrotasks();
   expect(
-    await screen.findByRole(
-      "heading",
-      { name: "已选择企业" },
-      { timeout: 2500 },
-    ),
+    screen.getByRole("heading", { name: "已选择企业" }),
   ).toBeVisible();
 }
 
@@ -258,6 +265,7 @@ function installNavigatorOnline(initialOnline: boolean) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   vi.clearAllMocks();
   mocks.searchIndividual.mockResolvedValue({ items: [] });
   mocks.searchEnterprise.mockResolvedValue({
@@ -276,6 +284,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.clearAllTimers();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -296,7 +306,7 @@ describe("Task13 新增客户与销售机会提交", () => {
     fireEvent.change(leadTitleInput(), { target: { value: "   " } });
     fireEvent.blur(leadTitleInput());
 
-    expect(await screen.findByText("请填写咨询事项")).toBeVisible();
+    expect(screen.getByText("请填写咨询事项")).toBeVisible();
     expect(submitButton()).toBeDisabled();
     fireEvent.submit(pageForm());
 
@@ -343,30 +353,28 @@ describe("Task13 新增客户与销售机会提交", () => {
 
     fireEvent.click(submitButton());
 
-    await waitFor(() =>
-      expect(mocks.createCustomer).toHaveBeenCalledTimes(1),
-    );
+    await flushMicrotasks();
+    expect(mocks.createCustomer).toHaveBeenCalledTimes(1);
     const payload = mocks.createCustomer.mock.calls[0][0];
-    const projected = toIndividualCustomerSubmitFields({
-      ...createEmptyIndividualCustomerSelection(),
+
+    expect(payload).toEqual({
+      kind: "INDIVIDUAL",
       name: "李四",
       phone: "13900000000",
       address: "深圳市南山区",
       gender: "FEMALE",
       notes: "偏好下午联系",
-    });
-
-    expect(payload).toEqual({
-      kind: "INDIVIDUAL",
-      ...projected,
       existingClientId: undefined,
+      confirmPossibleDuplicate: false,
       operationId: OPERATION_ID,
       lead: {
         title: "劳动争议咨询",
         summary: "客户询问仲裁流程",
         sourceName: "老客户介绍",
         intentLevel: "A",
-        nextFollowUpAt: expect.any(Date),
+        nextFollowUpAt: new Date(
+          "2026-12-10T01:30:00.000Z",
+        ),
       },
     });
     expect(Object.keys(payload).sort()).toEqual(
@@ -398,20 +406,19 @@ describe("Task13 新增客户与销售机会提交", () => {
     );
     fireEvent.change(
       screen.getByRole("textbox", { name: /联系人电话/ }),
-      { target: { value: "13600000000" } },
+      { target: { value: " +86 136 0000 0000 " } },
     );
     fireEvent.click(submitButton());
 
-    await waitFor(() =>
-      expect(mocks.createCustomer).toHaveBeenCalledTimes(1),
-    );
+    await flushMicrotasks();
+    expect(mocks.createCustomer).toHaveBeenCalledTimes(1);
     const payload = mocks.createCustomer.mock.calls[0][0];
 
     expect(payload).toEqual({
       kind: "ENTERPRISE",
       enterpriseArchiveId: enterpriseCandidate().id,
       contactName: "王经理",
-      contactPhone: "13600000000",
+      contactPhone: "+8613600000000",
       operationId: OPERATION_ID,
       lead: {
         title: "法律咨询",
@@ -466,6 +473,27 @@ describe("Task13 新增客户与销售机会提交", () => {
     expect(crypto.randomUUID).not.toHaveBeenCalled();
   });
 
+  it("企业联系人电话非法时显示内联错误并阻断提交", async () => {
+    render(<SalesCustomerCreatePage canSearchEnterprise />);
+    await selectEnterprise();
+
+    const phone = screen.getByRole("textbox", {
+      name: /联系人电话/,
+    });
+    fireEvent.change(phone, {
+      target: { value: "待确认" },
+    });
+
+    expect(
+      screen.getByText("联系人电话格式不正确"),
+    ).toBeVisible();
+    expect(phone).toHaveAttribute("aria-invalid", "true");
+    expect(submitButton()).toBeDisabled();
+    fireEvent.submit(pageForm());
+    expect(mocks.createCustomer).not.toHaveBeenCalled();
+    expect(crypto.randomUUID).not.toHaveBeenCalled();
+  });
+
   it("强重复客户在明确选择前阻断，选择 OWN_OPEN 后提交并跳转返回的已有机会", async () => {
     mocks.searchIndividual.mockResolvedValue({
       items: [
@@ -487,31 +515,28 @@ describe("Task13 新增客户与销售机会提交", () => {
     render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
 
     await fillIndividualIdentity("孙八", "13800000000");
-    const existing = await screen.findByRole(
-      "radio",
-      { name: /孙\*.*继续跟进/ },
-      { timeout: 2500 },
-    );
+    await advanceTimers();
+    await flushMicrotasks();
+    const existing = screen.getByRole("radio", {
+      name: /孙\*.*继续跟进/,
+    });
     expect(submitButton()).toBeDisabled();
     fireEvent.submit(pageForm());
     expect(mocks.createCustomer).not.toHaveBeenCalled();
 
     fireEvent.click(existing);
-    await waitFor(() => expect(submitButton()).toBeEnabled());
+    expect(submitButton()).toBeEnabled();
     fireEvent.click(submitButton());
 
-    await waitFor(() =>
-      expect(mocks.createCustomer).toHaveBeenCalledWith(
-        expect.objectContaining({
-          kind: "INDIVIDUAL",
-          existingClientId: CLIENT_ID,
-        }),
-      ),
+    await flushMicrotasks();
+    expect(mocks.createCustomer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "INDIVIDUAL",
+        existingClientId: CLIENT_ID,
+      }),
     );
-    await waitFor(() =>
-      expect(mocks.push).toHaveBeenCalledWith(
-        `/crm/leads/${LEAD_ID}`,
-      ),
+    expect(mocks.push).toHaveBeenCalledWith(
+      `/crm/leads/${LEAD_ID}`,
     );
   });
 
@@ -529,27 +554,26 @@ describe("Task13 新增客户与销售机会提交", () => {
     render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
 
     await fillIndividualIdentity("周九", "13800000000");
-    const confirmation = await screen.findByRole(
-      "checkbox",
-      { name: "仍按新客户创建" },
-      { timeout: 2500 },
-    );
+    await advanceTimers();
+    await flushMicrotasks();
+    const confirmation = screen.getByRole("checkbox", {
+      name: "仍按新客户创建",
+    });
     expect(submitButton()).toBeDisabled();
     fireEvent.submit(pageForm());
     expect(mocks.createCustomer).not.toHaveBeenCalled();
 
     fireEvent.click(confirmation);
-    await waitFor(() => expect(submitButton()).toBeEnabled());
+    expect(submitButton()).toBeEnabled();
     fireEvent.click(submitButton());
 
-    await waitFor(() =>
-      expect(mocks.createCustomer).toHaveBeenCalledWith(
-        expect.objectContaining({
-          kind: "INDIVIDUAL",
-          existingClientId: undefined,
-          confirmPossibleDuplicate: true,
-        }),
-      ),
+    await flushMicrotasks();
+    expect(mocks.createCustomer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "INDIVIDUAL",
+        existingClientId: undefined,
+        confirmPossibleDuplicate: true,
+      }),
     );
   });
 
@@ -572,7 +596,7 @@ describe("Task13 新增客户与销售机会提交", () => {
     expect(fields).not.toHaveProperty("leadId");
   });
 
-  it("双击只提交一次，处理中禁用按钮并显示待提交文本", async () => {
+  it("双击只提交一次，处理中禁用类型切换和表单，成功后保持 pending", async () => {
     const pending = deferred<ReturnType<typeof successResult>>();
     mocks.createCustomer.mockReturnValue(pending.promise);
     render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
@@ -587,11 +611,30 @@ describe("Task13 新增客户与销售机会提交", () => {
     expect(
       screen.getByRole("button", { name: "正在提交…" }),
     ).toBeDisabled();
+    expect(
+      screen.getByRole("radio", { name: "企业客户" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("radio", { name: "个人客户" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("textbox", { name: /姓名/ }),
+    ).toBeDisabled();
+    expect(leadTitleInput()).toBeDisabled();
 
     await act(async () => {
       pending.resolve(successResult());
       await pending.promise;
     });
+    await flushMicrotasks();
+
+    expect(mocks.push).toHaveBeenCalledWith(
+      `/crm/leads/${LEAD_ID}`,
+    );
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "正在提交…" }),
+    ).toBeDisabled();
   });
 
   it("相同失败载荷重试复用操作编号，修改销售机会后生成新编号", async () => {
@@ -603,15 +646,16 @@ describe("Task13 新增客户与销售机会提交", () => {
     await fillReadyIndividual();
 
     fireEvent.click(submitButton());
-    await waitFor(() =>
-      expect(mocks.createCustomer).toHaveBeenCalledTimes(1),
-    );
-    await waitFor(() => expect(submitButton()).toBeEnabled());
+    await flushMicrotasks();
+    expect(mocks.createCustomer).toHaveBeenCalledTimes(1);
+    expect(submitButton()).toBeEnabled();
+    expect(
+      screen.getByRole("radio", { name: "个人客户" }),
+    ).toBeEnabled();
 
     fireEvent.click(submitButton());
-    await waitFor(() =>
-      expect(mocks.createCustomer).toHaveBeenCalledTimes(2),
-    );
+    await flushMicrotasks();
+    expect(mocks.createCustomer).toHaveBeenCalledTimes(2);
     expect(
       mocks.createCustomer.mock.calls[0][0].operationId,
     ).toBe(OPERATION_ID);
@@ -622,11 +666,10 @@ describe("Task13 新增客户与销售机会提交", () => {
     fireEvent.change(leadTitleInput(), {
       target: { value: "变更后的劳动争议" },
     });
-    await waitFor(() => expect(submitButton()).toBeEnabled());
+    expect(submitButton()).toBeEnabled();
     fireEvent.click(submitButton());
-    await waitFor(() =>
-      expect(mocks.createCustomer).toHaveBeenCalledTimes(3),
-    );
+    await flushMicrotasks();
+    expect(mocks.createCustomer).toHaveBeenCalledTimes(3);
     expect(
       mocks.createCustomer.mock.calls[2][0].operationId,
     ).toBe(SECOND_OPERATION_ID);
@@ -642,7 +685,8 @@ describe("Task13 新增客户与销售机会提交", () => {
 
     fireEvent.click(submitButton());
 
-    const alert = await screen.findByRole("alert");
+    await flushMicrotasks();
+    const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(
       "保存失败：客户资料校验失败，请检查后重试",
     );
@@ -650,7 +694,39 @@ describe("Task13 新增客户与销售机会提交", () => {
       "客户资料校验失败，请检查后重试",
     );
     expect(alert).not.toHaveTextContent("Minified React error #441");
-    await waitFor(() => expect(alert).toHaveFocus());
+    expect(alert).toHaveFocus();
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["无 digest Minified Error", new Error("Minified React error #441")],
+    [
+      "通用英文错误",
+      new Error(
+        "An unexpected response was received from the server.",
+      ),
+    ],
+    ["网络英文错误", new TypeError("Failed to fetch")],
+  ])("%s 显示固定中文且不跳转或 Toast", async (_label, error) => {
+    mocks.createCustomer.mockRejectedValueOnce(error);
+    render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
+    await fillReadyIndividual();
+
+    fireEvent.click(submitButton());
+    await flushMicrotasks();
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(
+      "保存失败：新增客户失败，请稍后重试",
+    );
+    expect(alert).not.toHaveTextContent(
+      /Minified React error|Failed to fetch|unexpected response/i,
+    );
+    expect(alert).toHaveFocus();
+    expect(submitButton()).toBeEnabled();
     expect(mocks.push).not.toHaveBeenCalled();
     expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
@@ -666,6 +742,11 @@ describe("Task13 新增客户与销售机会提交", () => {
       expect(
         screen.getByText("新增客户需要联网完成"),
       ).toBeVisible();
+      expect(submitButton()).toBeDisabled();
+      expect(submitButton()).toHaveAttribute(
+        "aria-describedby",
+        "customer-offline-note",
+      );
       fireEvent.click(submitButton());
 
       expect(mocks.createCustomer).not.toHaveBeenCalled();
@@ -676,30 +757,35 @@ describe("Task13 新增客户与销售机会提交", () => {
       act(() => {
         window.dispatchEvent(new Event("online"));
       });
-      await waitFor(() =>
-        expect(
-          screen.queryByText("新增客户需要联网完成"),
-        ).not.toBeInTheDocument(),
+      await flushMicrotasks();
+      expect(
+        screen.queryByText("新增客户需要联网完成"),
+      ).not.toBeInTheDocument();
+      expect(submitButton()).toBeEnabled();
+      expect(submitButton()).not.toHaveAttribute(
+        "aria-describedby",
       );
     } finally {
       connectivity.restore();
     }
   });
 
-  it("成功后跳转返回的 leadId 并刷新，不显示虚假成功 Toast", async () => {
+  it("成功后只跳转返回的 leadId，不刷新旧路由也不显示虚假成功 Toast", async () => {
     render(<SalesCustomerCreatePage canSearchEnterprise={false} />);
     await fillReadyIndividual();
 
     fireEvent.click(submitButton());
 
-    await waitFor(() =>
-      expect(mocks.push).toHaveBeenCalledWith(
-        `/crm/leads/${LEAD_ID}`,
-      ),
+    await flushMicrotasks();
+    expect(mocks.push).toHaveBeenCalledWith(
+      `/crm/leads/${LEAD_ID}`,
     );
-    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
     expect(mocks.push.mock.calls[0][0]).not.toContain("operationId");
+    expect(
+      screen.getByRole("button", { name: "正在提交…" }),
+    ).toBeDisabled();
   });
 
   it("移动端提交栏固定在导航上方，桌面端回到右侧表单面板", () => {

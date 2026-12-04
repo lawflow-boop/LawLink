@@ -2,6 +2,7 @@
 import { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
+import { actionErrorMessage } from "@/lib/action-error";
 
 const mocks = vi.hoisted(() => {
   const tx = {
@@ -512,6 +513,39 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       clientId: CLIENT_ID,
     });
     mocks.tx.salesLeadOwnershipEvent.create.mockResolvedValue({});
+  });
+
+  it("非法企业联系人电话在进入事务前返回中文 Zod 错误", async () => {
+    const error = await createSalesCustomerWithLead({
+      ...enterpriseInput,
+      contactPhone: "待确认",
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ZodError);
+    expect(actionErrorMessage(error)).toBe(
+      "联系人电话格式不正确",
+    );
+    expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("企业联系人电话使用 +86 输入时以归一化值持久化", async () => {
+    await createSalesCustomerWithLead({
+      ...enterpriseInput,
+      contactPhone: " +86 139 0000 0000 ",
+    });
+
+    expect(mocks.tx.client.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        phone: "+8613900000000",
+      }),
+      select: { id: true },
+    });
+    expect(mocks.tx.salesLead.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        contactPhone: "+8613900000000",
+      }),
+      select: { id: true, clientId: true },
+    });
   });
 
   it("新企业创建客户、销售机会、归属事件和审计", async () => {

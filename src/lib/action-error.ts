@@ -50,3 +50,45 @@ export function actionErrorMessage(err: unknown): string {
   }
   return err ? String(err) : "";
 }
+
+function safeChineseActionMessage(value: string | null | undefined) {
+  const message = value?.trim();
+  if (
+    !message ||
+    !/\p{Script=Han}/u.test(message) ||
+    /[A-Za-z]{3,}|Minified React error|(?:^|\n)\s*at\s/iu.test(
+      message,
+    )
+  ) {
+    return null;
+  }
+  return message;
+}
+
+/**
+ * Client-facing action errors may use a valid ACTION_ERROR digest or a
+ * directly available Chinese ActionError message. Anything else is internal
+ * detail and must be replaced with a fixed Chinese fallback.
+ */
+export function userFacingActionErrorMessage(
+  err: unknown,
+  fallback: string,
+) {
+  if (err instanceof Error) {
+    const digest = (err as Error & { digest?: string }).digest;
+    const digestMessage =
+      typeof digest === "string" &&
+      digest.startsWith(ACTION_ERROR_PREFIX)
+        ? safeChineseActionMessage(
+            digest.slice(ACTION_ERROR_PREFIX.length),
+          )
+        : null;
+    if (digestMessage) return digestMessage;
+
+    if (err instanceof ActionError) {
+      const message = safeChineseActionMessage(err.message);
+      if (message) return message;
+    }
+  }
+  return fallback;
+}
