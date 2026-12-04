@@ -2,7 +2,7 @@
 
 日期：2026-12-04
 分支：`feature/client-crm-mobile-pool`
-代码提交：`6a16618`
+代码提交：`6a16618`、`d44a957`
 
 ## 发布内容
 
@@ -19,15 +19,27 @@
 - 生产构建：57 个路由生成成功。
 - 规格审查：PASS，无权限绕行路径。
 - 代码质量审查：Approve，无 Critical/Important 问题。
-- NAS ARM64 镜像：`lawlink-app:20261204-importfix`
-- 镜像 ID：`sha256:d11514fb69999f5a16805b72f2d0468deab67149692b31642e566e83e7523433`
+- 首次发布镜像：`lawlink-app:20261204-importfix`
+- 当前线上镜像：`lawlink-app:20261204-importfix2`
+- 当前镜像 ID：`sha256:b752a5a0fceaf78f5fe3301f957507c22dc440ab0f5580df33ce242bda996e55`
 - 镜像内检查：`linux/arm64`、Node `v22.23.5`，编译产物包含“导入爱企查数据”。
+
+## 线上问题与修复
+
+- 首次发布后，真实 Excel 预检触发 React `#441`。
+- 根因：PostgreSQL 将两个 advisory lock 参数推断为不存在的
+  `pg_advisory_xact_lock(bigint, bigint)` 重载。
+- 修复：两个锁键显式转换为 `integer`，提交 `d44a957`。
+- 使用隔离数据库和用户提供的真实爱企查 XLSX 完成端到端预检：
+  9119 行解析成功，9054 行待新增、65 行校验失败、0 冲突。
 
 ## 备份
 
-- 部署前快照：`/volume1/docker/lawlink/backups/pre-importfix-20261204-20261204T034641Z`
-- 部署后快照：`/volume1/docker/lawlink/backups/post-importfix-20261204-20261204T035547Z`
-- 两份快照均通过 SHA256、`pg_restore --list`、runtime/storage/imports 压缩包完整性校验。
+- 首次部署前快照：`/volume1/docker/lawlink/backups/pre-importfix-20261204-20261204T034641Z`
+- 首次部署后快照：`/volume1/docker/lawlink/backups/post-importfix-20261204-20261204T035547Z`
+- 修正版部署前快照：`/volume1/docker/lawlink/backups/pre-importfix2-20261204-20261204T045938Z`
+- 修正版部署后快照：`/volume1/docker/lawlink/backups/post-importfix2-20261204-20261204T050041Z`
+- 所有快照均通过 SHA256、`pg_restore --list`、runtime/storage/imports 压缩包完整性校验。
 
 ## 隔离演练
 
@@ -39,7 +51,7 @@
 
 ## 正式部署
 
-- `lawlink-app` 与 `lawlink-init` 已切换为 `lawlink-app:20261204-importfix`。
+- `lawlink-app` 与 `lawlink-init` 已切换为 `lawlink-app:20261204-importfix2`。
 - 初始化迁移与 seed 成功。
 - `lawlink-db`、`lawlink-app`、`lawlink-caddy` 均为运行状态。
 - 公网 `https://lawlink.hlhlawyer.cn/api/ready` 返回：
@@ -52,8 +64,9 @@
 
 ## 回滚
 
-- 上一版镜像：`lawlink-app:20261204-crm`
-- 回滚优先恢复部署前快照；如仅应用代码异常，可先将 runtime compose 的两个应用镜像标签切回上一版。
+- 上一版应用镜像：`lawlink-app:20261204-importfix`
+- 首次上线前镜像：`lawlink-app:20261204-crm`
+- 回滚优先恢复修正版部署前快照；如仅应用代码异常，可先将 runtime compose 的两个应用镜像标签切回 `20261204-importfix`。
 
 ## 浏览器说明
 
