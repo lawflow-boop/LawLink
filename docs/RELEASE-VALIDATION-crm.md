@@ -21,6 +21,7 @@
 - NAS 正式部署：
   - 部署前快照：`/volume1/docker/lawlink/backups/pre-crm-deploy-20261204-20261204T004226Z`。
   - 快照已通过 SHA256、`pg_restore --list`、runtime/storage/imports 压缩包完整性校验。
+  - 部署后快照：`/volume1/docker/lawlink/backups/post-crm-deploy-20261204-20261204T010033Z`，同样通过完整性与数据库可恢复性校验。
   - 恢复副本完成全部 9 个迁移，回填 dry-run/apply/再次 apply 和有数据隔离库双人并发领取均通过。
   - 新镜像：`lawlink-app:20261204-crm`（linux/arm64、Node 22）。
   - 正式库执行 `prisma migrate deploy` 无待应用迁移，默认公海规则 seed 成功。
