@@ -132,6 +132,248 @@ function uniqueConstraintError(target: string) {
   });
 }
 
+type MemoryState = {
+  clients: Array<Record<string, unknown>>;
+  salesLeads: Array<Record<string, unknown>>;
+  ownershipEvents: Array<Record<string, unknown>>;
+  audits: Array<Record<string, unknown>>;
+  operations: Array<Record<string, unknown>>;
+  sources: Array<Record<string, unknown>>;
+};
+
+type MemoryWrite = {
+  scope: "TX" | "GLOBAL";
+  entity: string;
+  action: string;
+  transactionId?: string;
+  data: unknown;
+};
+
+function emptyMemoryState(): MemoryState {
+  return {
+    clients: [],
+    salesLeads: [],
+    ownershipEvents: [],
+    audits: [],
+    operations: [],
+    sources: [],
+  };
+}
+
+function installTransactionBoundaryHarness(options?: {
+  failSalesLeadCreate?: boolean;
+}) {
+  const committed = emptyMemoryState();
+  const txWrites: MemoryWrite[] = [];
+  const globalWrites: MemoryWrite[] = [];
+  let transactionSequence = 0;
+  let activeTransaction:
+    | {
+        id: string;
+        staged: MemoryState;
+        tx: Record<string, unknown>;
+      }
+    | undefined;
+
+  function recordTxWrite(entity: string, action: string, data: unknown) {
+    if (!activeTransaction) {
+      throw new Error("事务写入缺少活动 transaction context");
+    }
+    txWrites.push({
+      scope: "TX",
+      entity,
+      action,
+      transactionId: activeTransaction.id,
+      data,
+    });
+  }
+
+  function rejectGlobalWrite(entity: string, action: string) {
+    return vi.fn(async (data: unknown) => {
+      globalWrites.push({
+        scope: "GLOBAL",
+        entity,
+        action,
+        data,
+      });
+      throw new Error(`检测到绕过事务的全局写入：${entity}.${action}`);
+    });
+  }
+
+  Object.assign(mocks.prisma, {
+    client: {
+      create: rejectGlobalWrite("Client", "create"),
+    },
+    salesLead: {
+      create: rejectGlobalWrite("SalesLead", "create"),
+    },
+    salesLeadOwnershipEvent: {
+      create: rejectGlobalWrite("SalesLeadOwnershipEvent", "create"),
+    },
+    auditLog: {
+      create: rejectGlobalWrite("AuditLog", "create"),
+    },
+    crmOperationReceipt: {
+      create: rejectGlobalWrite("CrmOperationReceipt", "create"),
+      update: rejectGlobalWrite("CrmOperationReceipt", "update"),
+    },
+    clientSource: {
+      upsert: rejectGlobalWrite("ClientSource", "upsert"),
+    },
+  });
+
+  mocks.replayOrReserveOperation.mockImplementation(async (tx, input) => {
+    await tx.crmOperationReceipt.create({
+      data: {
+        ...input,
+        status: "RUNNING",
+      },
+    });
+    return { replay: false, result: null };
+  });
+  mocks.ensureClientSource.mockImplementation(async (name, userId, tx) => {
+    const source = {
+      id: "source-1",
+      name,
+      createdById: userId,
+    };
+    await tx.clientSource.upsert({
+      where: { normalizedName: name },
+      create: source,
+      update: { active: true },
+    });
+    return source;
+  });
+  mocks.auditTx.mockImplementation(async (tx, params) => {
+    await tx.auditLog.create({ data: params });
+  });
+  mocks.finishOperation.mockImplementation(
+    async (tx, actorId, operationId, result) => {
+      await tx.crmOperationReceipt.update({
+        where: {
+          actorId_operationId: { actorId, operationId },
+        },
+        data: {
+          status: "SUCCESS",
+          resultJson: result,
+        },
+      });
+    },
+  );
+
+  mocks.prisma.$transaction.mockImplementation(async (callback) => {
+    transactionSequence += 1;
+    const staged = emptyMemoryState();
+    const txId = `tx-${transactionSequence}`;
+    const tx: Record<string, unknown> = {
+      $queryRaw: mocks.tx.$queryRaw,
+      client: {
+        findMany: mocks.tx.client.findMany,
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          recordTxWrite("Client", "create", data);
+          const client = { id: CLIENT_ID, ...data };
+          staged.clients.push(client);
+          return client;
+        }),
+      },
+      salesLead: {
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          recordTxWrite("SalesLead", "create", data);
+          if (options?.failSalesLeadCreate) {
+            throw new Error("SalesLead write failed");
+          }
+          const lead = { id: LEAD_ID, ...data };
+          staged.salesLeads.push(lead);
+          return lead;
+        }),
+      },
+      salesLeadOwnershipEvent: {
+        create: vi.fn(
+          async ({ data }: { data: Record<string, unknown> }) => {
+            recordTxWrite("SalesLeadOwnershipEvent", "create", data);
+            staged.ownershipEvents.push(data);
+            return data;
+          },
+        ),
+      },
+      auditLog: {
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+          recordTxWrite("AuditLog", "create", data);
+          staged.audits.push(data);
+          return data;
+        }),
+      },
+      crmOperationReceipt: {
+        create: vi.fn(
+          async ({ data }: { data: Record<string, unknown> }) => {
+            recordTxWrite("CrmOperationReceipt", "create", data);
+            const receipt = { id: "receipt-1", ...data };
+            staged.operations.push(receipt);
+            return receipt;
+          },
+        ),
+        update: vi.fn(
+          async ({
+            where,
+            data,
+          }: {
+            where: {
+              actorId_operationId: {
+                actorId: string;
+                operationId: string;
+              };
+            };
+            data: Record<string, unknown>;
+          }) => {
+            recordTxWrite("CrmOperationReceipt", "update", data);
+            const receipt = staged.operations.find(
+              (row) =>
+                row.actorId === where.actorId_operationId.actorId &&
+                row.operationId === where.actorId_operationId.operationId,
+            );
+            if (!receipt) {
+              throw new Error("operation receipt 不存在");
+            }
+            Object.assign(receipt, data);
+            return receipt;
+          },
+        ),
+      },
+      clientSource: {
+        upsert: vi.fn(
+          async ({
+            create,
+          }: {
+            where: { normalizedName: string };
+            create: Record<string, unknown>;
+            update: Record<string, unknown>;
+          }) => {
+            recordTxWrite("ClientSource", "upsert", create);
+            staged.sources.push(create);
+            return create;
+          },
+        ),
+      },
+    };
+
+    activeTransaction = { id: txId, staged, tx };
+    try {
+      const result = await callback(tx);
+      committed.clients.push(...staged.clients);
+      committed.salesLeads.push(...staged.salesLeads);
+      committed.ownershipEvents.push(...staged.ownershipEvents);
+      committed.audits.push(...staged.audits);
+      committed.operations.push(...staged.operations);
+      committed.sources.push(...staged.sources);
+      return result;
+    } finally {
+      activeTransaction = undefined;
+    }
+  });
+
+  return { committed, txWrites, globalWrites };
+}
+
 describe("createSalesCustomerWithLead 企业客户", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -423,7 +665,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     expect(mocks.finishOperation).not.toHaveBeenCalled();
   });
 
-  it("仅有软删除客户时创建新的有效客户", async () => {
+  it("软删除客户命中 INACTIVE 时拒绝建档且不泄露删除信息", async () => {
     mocks.tx.client.findMany.mockResolvedValue([
       {
         id: "deleted-client",
@@ -432,18 +674,23 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       },
     ]);
 
-    const result = await createSalesCustomerWithLead(enterpriseInput);
+    const failure = createSalesCustomerWithLead(enterpriseInput).catch(
+      (error) => error,
+    );
 
-    expect(result).toMatchObject({
-      ok: true,
-      createdClient: true,
-      createdLead: true,
-      clientId: CLIENT_ID,
-    });
-    expect(mocks.tx.client.create).toHaveBeenCalledTimes(1);
-    expect(
-      mocks.auditTx.mock.calls.map(([, audit]) => audit.action),
-    ).toEqual(["CRM_CUSTOMER_CREATE", "CRM_SALES_LEAD_CREATE"]);
+    await expect(failure).resolves.toBeInstanceOf(ActionError);
+    const error = (await failure) as ActionError & { code?: string };
+    expect(error.code).toBe("CRM_CUSTOMER_INACTIVE");
+    expect(error.message).toBe(
+      "该企业客户档案当前不可用，请联系管理员处理",
+    );
+    expect(error.message).not.toMatch(/删除|软删|deleted/i);
+    expect(mocks.tx.client.create).not.toHaveBeenCalled();
+    expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
+    expect(mocks.tx.salesLeadOwnershipEvent.create).not.toHaveBeenCalled();
+    expect(mocks.auditTx).not.toHaveBeenCalled();
+    expect(mocks.finishOperation).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("重放 operationId 时返回既有结果且不重复创建", async () => {
@@ -574,31 +821,92 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     );
   });
 
-  it("SalesLead 创建失败时事务不留下新客户", async () => {
-    const committedClients: unknown[] = [];
-    mocks.prisma.$transaction.mockImplementation(async (callback) => {
-      const stagedClients: unknown[] = [];
-      mocks.tx.client.create.mockImplementationOnce(async ({ data }) => {
-        const staged = { id: CLIENT_ID, ...data };
-        stagedClients.push(staged);
-        return staged;
-      });
-      const result = await callback(mocks.tx);
-      committedClients.push(...stagedClients);
-      return result;
+  it("事务边界单元证明：SalesLead 写入失败不提交 Client（真实 PostgreSQL 原子性由 Task 15 集成测试覆盖）", async () => {
+    const harness = installTransactionBoundaryHarness({
+      failSalesLeadCreate: true,
     });
-    mocks.tx.salesLead.create.mockRejectedValueOnce(
-      new Error("lead write failed"),
-    );
 
     await expect(
       createSalesCustomerWithLead(enterpriseInput),
-    ).rejects.toThrow("lead write failed");
-    expect(mocks.tx.client.create).toHaveBeenCalledTimes(1);
-    expect(committedClients).toEqual([]);
+    ).rejects.toThrow("SalesLead write failed");
+    expect(harness.globalWrites).toEqual([]);
+    expect(
+      harness.txWrites.filter((write) => write.scope === "TX"),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entity: "Client",
+          action: "create",
+        }),
+        expect.objectContaining({
+          entity: "SalesLead",
+          action: "create",
+        }),
+      ]),
+    );
+    expect(harness.txWrites.every((write) => write.scope === "TX")).toBe(
+      true,
+    );
+    expect(harness.committed.clients).toEqual([]);
+    expect(harness.committed.salesLeads).toEqual([]);
+    expect(harness.committed.ownershipEvents).toEqual([]);
+    expect(harness.committed.audits).toEqual([]);
+    expect(harness.committed.operations).toEqual([]);
+    expect(harness.committed.sources).toEqual([]);
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(mocks.finishOperation).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("事务边界单元证明：成功时 Client、Lead、归属、审计与 operation finish 一起提交（真实 PostgreSQL 原子性由 Task 15 集成测试覆盖）", async () => {
+    const harness = installTransactionBoundaryHarness();
+
+    const result = await createSalesCustomerWithLead(enterpriseInput);
+
+    expect(harness.globalWrites).toEqual([]);
+    expect(harness.txWrites).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          scope: "TX",
+          entity: "Client",
+          action: "create",
+        }),
+        expect.objectContaining({
+          scope: "TX",
+          entity: "SalesLead",
+          action: "create",
+        }),
+        expect.objectContaining({
+          scope: "TX",
+          entity: "SalesLeadOwnershipEvent",
+          action: "create",
+        }),
+        expect.objectContaining({
+          scope: "TX",
+          entity: "AuditLog",
+          action: "create",
+        }),
+        expect.objectContaining({
+          scope: "TX",
+          entity: "CrmOperationReceipt",
+          action: "update",
+        }),
+      ]),
+    );
+    expect(harness.txWrites.every((write) => write.scope === "TX")).toBe(
+      true,
+    );
+    expect(harness.committed.clients).toHaveLength(1);
+    expect(harness.committed.salesLeads).toHaveLength(1);
+    expect(harness.committed.ownershipEvents).toHaveLength(1);
+    expect(harness.committed.audits).toHaveLength(2);
+    expect(harness.committed.operations).toEqual([
+      expect.objectContaining({
+        operationId: OPERATION_ID,
+        status: "SUCCESS",
+        resultJson: result,
+      }),
+    ]);
   });
 
   it("CRM 无权时在解析输入和打开事务前 fail-closed", async () => {

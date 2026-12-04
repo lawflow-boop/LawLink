@@ -62,6 +62,23 @@ type OperationResult = {
 
 const MAX_TRANSACTION_ATTEMPTS = 2;
 
+type CrmCustomerEntryActionError = ActionError & {
+  code: "CRM_CUSTOMER_INACTIVE";
+};
+
+function inactiveCustomerError(): CrmCustomerEntryActionError {
+  const error = new ActionError(
+    "该企业客户档案当前不可用，请联系管理员处理",
+  ) as CrmCustomerEntryActionError;
+  Object.defineProperty(error, "code", {
+    value: "CRM_CUSTOMER_INACTIVE",
+    enumerable: true,
+    configurable: false,
+    writable: false,
+  });
+  return error;
+}
+
 const operationResultSchema = z
   .object({
     ok: z.literal(true),
@@ -173,6 +190,8 @@ async function createEnterpriseInTransaction(
       throw new ActionError(
         "该企业存在多个有效客户档案，请联系管理员合并后重试",
       );
+    case "INACTIVE":
+      throw inactiveCustomerError();
     case "REUSE":
       clientId = relation.clientId;
       createdClient = false;
@@ -187,8 +206,7 @@ async function createEnterpriseInTransaction(
         },
       });
       break;
-    case "NEW":
-    case "INACTIVE": {
+    case "NEW": {
       const client = await tx.client.create({
         data: {
           name: enterprise.name,
