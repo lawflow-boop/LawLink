@@ -37,7 +37,7 @@
 - 导入过程逐批提交，每批 500 行；界面显示“正在导入”时数据库仍持续写入，
   不应重复确认或关闭页面。
 
-## 导入性能优化（待部署）
+## 导入性能优化
 
 - 提交 `432c694`：批大小提升到 1000 行，每批只预查一次企业档案，
   逐行结果改为一次批量写入。
@@ -52,10 +52,27 @@
   邮箱 35984、曾用名 1698、企业编号 18108、逐行结果 9119。
 - 全量 Vitest：174 个测试文件通过、8 个跳过；1641 项测试通过、
   64 项按环境跳过。TypeScript 与 ESLint 通过。
-- 候选镜像：`lawlink-app:20261204-importperf2`
-- 候选镜像 ID：`sha256:9462d70a6909ab0d08210429a0352904354d3748417dde60865aebba91e82b7c`
-- 公网目前仍为 `lawlink-app:20261204-importfix2`；候选版本尚未部署。
+- 性能版标签：`lawlink-app:20261204-importperf2`
+- 原性能版镜像 ID：`sha256:9462d70a6909ab0d08210429a0352904354d3748417dde60865aebba91e82b7c`
 - 隔离基准完成后已停止并删除两块含生产快照的临时 PostgreSQL 数据目录。
+
+## 企业筛选修复发布
+
+- 提交 `14b1361`：允许不填企业关键词，仅按状态、行业、省、市、区浏览；
+  单次最多返回 30 条，并显示“筛选结果”分组。
+- 部署前快照：
+  `/volume1/docker/lawlink/backups/pre-filterfix-20261204-20261204T062518Z`
+- 快照已通过 SHA256、`pg_restore --list`、runtime/storage/imports
+  压缩包完整性校验。
+- 当前镜像标签：`lawlink-app:20261204-importperf2`
+- 当前镜像 ID：`sha256:21e984e6b3ddab380f3fb3c25b551d4127fb139710dad9e10790c6caee26cae8`
+- 首次切换时应用容器在初始化任务完成前退出；初始化结束后手动启动应用，
+  当前 `lawlink-app`、`lawlink-db`、`lawlink-caddy` 均为运行状态。
+- 公网 `/api/ready` 返回 `{"status":"ready","database":"ok"}`。
+- GEO 浏览器验收：搜索词为空、状态填写“开业”时，按钮可点击，
+  页面显示“筛选结果”及 30 条企业档案。
+- 回滚应用镜像：`lawlink-app:20261204-importfix2`
+  （`sha256:b752a5a0fceaf78f5fe3301f957507c22dc440ab0f5580df33ce242bda996e55`）。
 
 ## 备份
 
