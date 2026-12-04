@@ -1,16 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
+  customerEntryLeadSchema,
   enterpriseCustomerCreateSchema,
   individualCustomerCreateSchema,
   salesCustomerSearchSchema,
 } from "@/server/crm/customer-entry/schemas";
+import {
+  createSalesLeadSchema,
+  salesLeadFieldsSchema,
+} from "@/server/crm/schemas";
 import type {
+  CustomerEntryLeadInput,
+  EnterpriseCustomerCreateInput,
+  EnterpriseCustomerCreateParsed,
   IndividualCustomerCreateInput,
+  IndividualCustomerCreateParsed,
   SalesCustomerSearchInput,
   SalesCustomerSearchParsed,
 } from "@/server/crm/customer-entry/schemas";
 
-const lead = {
+const lead: CustomerEntryLeadInput = {
   title: "法律咨询",
   intentLevel: "A",
 };
@@ -22,7 +31,7 @@ const enterpriseInput = {
   contactPhone: "13800000000",
   operationId: "11111111-1111-4111-8111-111111111111",
   lead,
-} as const;
+} satisfies EnterpriseCustomerCreateInput;
 
 const individualInput = {
   kind: "INDIVIDUAL",
@@ -30,7 +39,7 @@ const individualInput = {
   phone: "13800000000",
   operationId: "22222222-2222-4222-8222-222222222222",
   lead,
-} as const;
+} satisfies IndividualCustomerCreateInput;
 
 type IssueResult = {
   success: boolean;
@@ -56,8 +65,26 @@ function expectIssue(
 }
 
 describe("销售快捷建档输入", () => {
+  it("客户入口与销售线索复用同一组销售机会字段", () => {
+    for (const field of [
+      "title",
+      "summary",
+      "sourceName",
+      "intentLevel",
+      "nextFollowUpAt",
+    ] as const) {
+      expect(customerEntryLeadSchema.shape[field]).toBe(
+        salesLeadFieldsSchema.shape[field],
+      );
+      expect(createSalesLeadSchema.shape[field]).toBe(
+        salesLeadFieldsSchema.shape[field],
+      );
+    }
+  });
+
   it("企业输入只信任 enterpriseArchiveId，并拒绝顶层企业字段", () => {
-    const parsed = enterpriseCustomerCreateSchema.parse(enterpriseInput);
+    const parsed: EnterpriseCustomerCreateParsed =
+      enterpriseCustomerCreateSchema.parse(enterpriseInput);
     expect(parsed.enterpriseArchiveId).toBe(
       "cmcrmcustomer000000000001",
     );
@@ -289,7 +316,7 @@ describe("销售快捷建档输入", () => {
     expect(parsedSearch.query).toBe("");
 
     const individual: IndividualCustomerCreateInput = individualInput;
-    const parsedIndividual =
+    const parsedIndividual: IndividualCustomerCreateParsed =
       individualCustomerCreateSchema.parse(individual);
     expect(parsedIndividual.confirmPossibleDuplicate).toBe(false);
   });

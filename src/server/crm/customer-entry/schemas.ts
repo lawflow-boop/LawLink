@@ -1,4 +1,4 @@
-import { createSalesLeadSchema } from "@/server/crm/schemas";
+import { salesLeadFieldsSchema } from "@/server/crm/schemas";
 import { z } from "zod";
 
 function requiredText(label: string, maxLength: number) {
@@ -31,37 +31,9 @@ const customerKindErrorMap: z.ZodErrorMap = () => ({
   message: "请选择有效的客户类型",
 });
 
-const sharedLeadFields = createSalesLeadSchema.pick({
-  title: true,
-  summary: true,
-  sourceName: true,
-  intentLevel: true,
-  nextFollowUpAt: true,
-}).shape;
-
-export const customerEntryLeadSchema = z
-  .object(sharedLeadFields, {
-    required_error: "请填写销售机会信息",
-    invalid_type_error: "销售机会信息格式不正确",
-  })
-  .extend({
-    title: requiredText("咨询事项", 160),
-    summary: optionalText("摘要", 2000),
-    sourceName: optionalText("来源名称", 80),
-    intentLevel: z
-      .enum(["A", "B", "C"], {
-        errorMap: () => ({ message: "请选择有效的意向等级" }),
-      })
-      .optional()
-      .nullable(),
-    nextFollowUpAt: z.coerce
-      .date({
-        errorMap: () => ({ message: "请选择有效的下次跟进日期" }),
-      })
-      .optional()
-      .nullable(),
-  })
-  .strict("销售机会包含不支持的字段");
+export const customerEntryLeadSchema = salesLeadFieldsSchema.strict(
+  "销售机会包含不支持的字段",
+);
 
 export const enterpriseCustomerCreateSchema = z
   .object(

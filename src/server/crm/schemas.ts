@@ -19,15 +19,49 @@ export const salesLeadStageSchema = z.enum([
   "LOST",
 ]);
 
-export const createSalesLeadSchema = z.object({
+export const salesLeadFieldsSchema = z.object(
+  {
+    title: z
+      .string({
+        required_error: "请填写咨询事项",
+        invalid_type_error: "咨询事项格式不正确",
+      })
+      .trim()
+      .min(1, "请填写咨询事项")
+      .max(160, "咨询事项最多 160 个字符"),
+    summary: z
+      .string({ invalid_type_error: "摘要格式不正确" })
+      .trim()
+      .max(2000, "摘要最多 2000 个字符")
+      .optional(),
+    sourceName: z
+      .string({ invalid_type_error: "来源名称格式不正确" })
+      .trim()
+      .max(80, "来源名称最多 80 个字符")
+      .optional(),
+    intentLevel: z
+      .enum(["A", "B", "C"], {
+        errorMap: () => ({ message: "请选择有效的意向等级" }),
+      })
+      .optional()
+      .nullable(),
+    nextFollowUpAt: z.coerce
+      .date({
+        errorMap: () => ({ message: "请选择有效的下次跟进日期" }),
+      })
+      .optional()
+      .nullable(),
+  },
+  {
+    required_error: "请填写销售机会信息",
+    invalid_type_error: "销售机会信息格式不正确",
+  },
+);
+
+export const createSalesLeadSchema = salesLeadFieldsSchema.extend({
   clientId: z.string().cuid(),
-  title: z.string().trim().min(1, "请填写咨询事项").max(160),
-  summary: z.string().trim().max(2000).optional().or(z.literal("")),
-  sourceName: z.string().trim().max(80).optional().or(z.literal("")),
   ownerId: z.string().cuid().optional().or(z.literal("")),
   stage: salesLeadStageSchema.default("NEW"),
-  intentLevel: z.enum(["A", "B", "C"]).optional().nullable(),
-  nextFollowUpAt: z.coerce.date().optional().nullable(),
 });
 
 export const salesLeadListQuerySchema = z.object({
