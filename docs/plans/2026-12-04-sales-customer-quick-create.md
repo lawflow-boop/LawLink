@@ -1082,10 +1082,12 @@ git commit -m "feat: add sales customer entry point"
 - Create: `src/tests/lib/crm-page-session.test.ts`
 - Create: `src/tests/app/crm-forbidden-boundary.test.ts`
 - Create: `src/tests/app/crm-forbidden.test.tsx`
-- Create: `src/tests/stubs/server-only.ts`
 - Create: `src/tests/app/crm-customer-create-page.test.tsx`
 - Modify: `src/tests/app/customer-workspace-nav.test.tsx`
-- Modify: `vitest.config.ts`
+- Modify: `vitest.config.ts` only to remove any temporary global `server-only`
+  alias; do not replace it with a global stub.
+- Modify: `package.json`
+- Modify: `package-lock.json`
 
 **Step 1: Write failing tests**
 
@@ -1181,8 +1183,11 @@ return (
   The CRM segment fallback keeps the customer-operation wording and may expose
   both “返回销售机会” and “返回首页”.
 - `src/lib/crm/page-session.ts` must start with `import "server-only";`. The
-  vitest alias/stub only supports tests; it must not remove or weaken the
-  production server-only marker.
+  Next-provided `server-only` marker must not be removed or weakened.
+- Add the official `server-only` package as a devDependency so Vitest can
+  resolve the module. Keep file-level `vi.mock("server-only")` in the page
+  integration and page-session tests. Do not add a repo-wide alias or global
+  stub; those would disable detection for future server/client-boundary errors.
 - Keep service and Server Action permission failures on `ActionError`; do not
   call `forbidden()` outside Server Component page/layout guards.
 - Mark the “销售机会” workspace tab active for `/crm/leads` and
@@ -1226,10 +1231,11 @@ git add -- `
   "src/tests/lib/crm-page-session.test.ts" `
   "src/tests/app/crm-forbidden-boundary.test.ts" `
   "src/tests/app/crm-forbidden.test.tsx" `
-  "src/tests/stubs/server-only.ts" `
   "src/tests/app/crm-customer-create-page.test.tsx" `
   "src/tests/app/customer-workspace-nav.test.tsx" `
-  "vitest.config.ts"
+  "vitest.config.ts" `
+  "package.json" `
+  "package-lock.json"
 git commit -m "feat: add responsive sales customer page shell"
 ```
 
@@ -1608,7 +1614,41 @@ function Assert-WorkspaceGeneratedDir {
   ) {
     throw "Unsafe generated directory: $fullPath"
   }
+  if (Test-Path -LiteralPath $fullPath) {
+    $item = Get-Item -LiteralPath $fullPath -Force
+    if (
+      ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      -not [string]::IsNullOrEmpty($item.LinkType)
+    ) {
+      throw "Refusing to use reparse-point generated directory: $fullPath"
+    }
+    $resolved = (Resolve-Path -LiteralPath $fullPath).Path
+    if (
+      [IO.Path]::GetDirectoryName($resolved) -ne $workspace -or
+      [IO.Path]::GetFileName($resolved) -ne $ExpectedLeaf
+    ) {
+      throw "Resolved generated directory escaped workspace: $resolved"
+    }
+  }
   return $fullPath
+}
+
+function Restore-ProcessEnv {
+  param(
+    [string]$Name,
+    [AllowNull()][object]$Original
+  )
+  $Value = if ($null -eq $Original) { $null } else { [string]$Original }
+  [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+  $current = [Environment]::GetEnvironmentVariable($Name, 'Process')
+  $isRestored = if ($null -eq $Original) {
+    $null -eq $current
+  } else {
+    $current -ceq [string]$Original
+  }
+  if (-not $isRestored) {
+    throw "Environment variable restore mismatch: $Name"
+  }
 }
 
 $devDir = Assert-WorkspaceGeneratedDir $devDir '.next-dev'
@@ -1618,30 +1658,33 @@ $tracked = git ls-files -- .next-dev .next-build
 if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
 if ($tracked) { throw "Refusing to use tracked build paths: $tracked" }
 
-$distDirWasSet = Test-Path Env:NEXT_DIST_DIR
-$distDirOriginal = if ($distDirWasSet) { $env:NEXT_DIST_DIR } else { $null }
+$distDirOriginal = [Environment]::GetEnvironmentVariable(
+  'NEXT_DIST_DIR',
+  'Process'
+)
 $primaryError = $null
 $cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
 try {
   $env:NEXT_DIST_DIR = '.next-dev'
   npx.cmd next dev
+  $devExitCode = $LASTEXITCODE
+  if ($devExitCode -ne 0) {
+    throw "next dev failed with exit code $devExitCode"
+  }
 }
 catch {
   $primaryError = $_
 }
 finally {
   try {
-    if ($distDirWasSet) {
-      $env:NEXT_DIST_DIR = $distDirOriginal
-    } else {
-      Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
-    }
+    Restore-ProcessEnv 'NEXT_DIST_DIR' $distDirOriginal
   }
   catch {
     $cleanupErrors.Add("NEXT_DIST_DIR restore failed: $($_.Exception.Message)")
   }
   try {
+    $devDir = Assert-WorkspaceGeneratedDir $devDir '.next-dev'
     if (Test-Path -LiteralPath $devDir) {
       Remove-Item -LiteralPath $devDir -Recurse -Force -ErrorAction Stop
     }
@@ -1676,6 +1719,16 @@ The dev command restores the prior `NEXT_DIST_DIR` value in `finally` and
 removes only the asserted workspace-local `.next-dev` directory. Because both
 generated directories are gitignored, the final residual check must use
 `git status --short --ignored`.
+
+After the dev terminal reports `Ready`, verify readiness from a second
+PowerShell terminal:
+
+```powershell
+$ready = Invoke-WebRequest -Uri 'http://127.0.0.1:3000/api/health' -UseBasicParsing
+if ($ready.StatusCode -ne 200) {
+  throw "next dev readiness failed with HTTP $($ready.StatusCode)"
+}
+```
 
 Task 17's production build uses a one-off random `STORAGE_ENCRYPTION_KEY` only
 for the build process. It must not be logged, persisted, or reused for runtime
@@ -1807,7 +1860,41 @@ function Assert-WorkspaceGeneratedDir {
   ) {
     throw "Unsafe generated directory: $fullPath"
   }
+  if (Test-Path -LiteralPath $fullPath) {
+    $item = Get-Item -LiteralPath $fullPath -Force
+    if (
+      ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      -not [string]::IsNullOrEmpty($item.LinkType)
+    ) {
+      throw "Refusing to use reparse-point generated directory: $fullPath"
+    }
+    $resolved = (Resolve-Path -LiteralPath $fullPath).Path
+    if (
+      [IO.Path]::GetDirectoryName($resolved) -ne $workspace -or
+      [IO.Path]::GetFileName($resolved) -ne $ExpectedLeaf
+    ) {
+      throw "Resolved generated directory escaped workspace: $resolved"
+    }
+  }
   return $fullPath
+}
+
+function Restore-ProcessEnv {
+  param(
+    [string]$Name,
+    [AllowNull()][object]$Original
+  )
+  $Value = if ($null -eq $Original) { $null } else { [string]$Original }
+  [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+  $current = [Environment]::GetEnvironmentVariable($Name, 'Process')
+  $isRestored = if ($null -eq $Original) {
+    $null -eq $current
+  } else {
+    $current -ceq [string]$Original
+  }
+  if (-not $isRestored) {
+    throw "Environment variable restore mismatch: $Name"
+  }
 }
 
 $devDir = Assert-WorkspaceGeneratedDir $devDir '.next-dev'
@@ -1817,8 +1904,10 @@ $tracked = git ls-files -- .next-dev .next-build
 if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
 if ($tracked) { throw "Refusing to use tracked build paths: $tracked" }
 
-$distDirWasSet = Test-Path Env:NEXT_DIST_DIR
-$distDirOriginal = if ($distDirWasSet) { $env:NEXT_DIST_DIR } else { $null }
+$distDirOriginal = [Environment]::GetEnvironmentVariable(
+  'NEXT_DIST_DIR',
+  'Process'
+)
 $primaryError = $null
 $cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
@@ -1836,16 +1925,13 @@ catch {
 }
 finally {
   try {
-    if ($distDirWasSet) {
-      $env:NEXT_DIST_DIR = $distDirOriginal
-    } else {
-      Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
-    }
+    Restore-ProcessEnv 'NEXT_DIST_DIR' $distDirOriginal
   }
   catch {
     $cleanupErrors.Add("NEXT_DIST_DIR restore failed: $($_.Exception.Message)")
   }
   try {
+    $devDir = Assert-WorkspaceGeneratedDir $devDir '.next-dev'
     if (Test-Path -LiteralPath $devDir) {
       Remove-Item -LiteralPath $devDir -Recurse -Force -ErrorAction Stop
     }
@@ -1930,7 +2016,41 @@ function Assert-WorkspaceGeneratedDir {
   ) {
     throw "Unsafe generated directory: $fullPath"
   }
+  if (Test-Path -LiteralPath $fullPath) {
+    $item = Get-Item -LiteralPath $fullPath -Force
+    if (
+      ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      -not [string]::IsNullOrEmpty($item.LinkType)
+    ) {
+      throw "Refusing to use reparse-point generated directory: $fullPath"
+    }
+    $resolved = (Resolve-Path -LiteralPath $fullPath).Path
+    if (
+      [IO.Path]::GetDirectoryName($resolved) -ne $workspace -or
+      [IO.Path]::GetFileName($resolved) -ne $ExpectedLeaf
+    ) {
+      throw "Resolved generated directory escaped workspace: $resolved"
+    }
+  }
   return $fullPath
+}
+
+function Restore-ProcessEnv {
+  param(
+    [string]$Name,
+    [AllowNull()][object]$Original
+  )
+  $Value = if ($null -eq $Original) { $null } else { [string]$Original }
+  [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+  $current = [Environment]::GetEnvironmentVariable($Name, 'Process')
+  $isRestored = if ($null -eq $Original) {
+    $null -eq $current
+  } else {
+    $current -ceq [string]$Original
+  }
+  if (-not $isRestored) {
+    throw "Environment variable restore mismatch: $Name"
+  }
 }
 
 $devDir = Assert-WorkspaceGeneratedDir $devDir '.next-dev'
@@ -1940,12 +2060,18 @@ $tracked = git ls-files -- .next-dev .next-build
 if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
 if ($tracked) { throw "Refusing to use tracked build paths: $tracked" }
 
-$storageKeyWasSet = Test-Path Env:STORAGE_ENCRYPTION_KEY
-$storageKeyOriginal = if ($storageKeyWasSet) { $env:STORAGE_ENCRYPTION_KEY } else { $null }
-$telemetryWasSet = Test-Path Env:NEXT_TELEMETRY_DISABLED
-$telemetryOriginal = if ($telemetryWasSet) { $env:NEXT_TELEMETRY_DISABLED } else { $null }
-$distDirWasSet = Test-Path Env:NEXT_DIST_DIR
-$distDirOriginal = if ($distDirWasSet) { $env:NEXT_DIST_DIR } else { $null }
+$storageKeyOriginal = [Environment]::GetEnvironmentVariable(
+  'STORAGE_ENCRYPTION_KEY',
+  'Process'
+)
+$telemetryOriginal = [Environment]::GetEnvironmentVariable(
+  'NEXT_TELEMETRY_DISABLED',
+  'Process'
+)
+$distDirOriginal = [Environment]::GetEnvironmentVariable(
+  'NEXT_DIST_DIR',
+  'Process'
+)
 $primaryError = $null
 $cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
@@ -1966,36 +2092,25 @@ catch {
 }
 finally {
   try {
-    if ($storageKeyWasSet) {
-      $env:STORAGE_ENCRYPTION_KEY = $storageKeyOriginal
-    } else {
-      Remove-Item Env:STORAGE_ENCRYPTION_KEY -ErrorAction SilentlyContinue
-    }
+    Restore-ProcessEnv 'STORAGE_ENCRYPTION_KEY' $storageKeyOriginal
   }
   catch {
     $cleanupErrors.Add("STORAGE_ENCRYPTION_KEY restore failed: $($_.Exception.Message)")
   }
   try {
-    if ($telemetryWasSet) {
-      $env:NEXT_TELEMETRY_DISABLED = $telemetryOriginal
-    } else {
-      Remove-Item Env:NEXT_TELEMETRY_DISABLED -ErrorAction SilentlyContinue
-    }
+    Restore-ProcessEnv 'NEXT_TELEMETRY_DISABLED' $telemetryOriginal
   }
   catch {
     $cleanupErrors.Add("NEXT_TELEMETRY_DISABLED restore failed: $($_.Exception.Message)")
   }
   try {
-    if ($distDirWasSet) {
-      $env:NEXT_DIST_DIR = $distDirOriginal
-    } else {
-      Remove-Item Env:NEXT_DIST_DIR -ErrorAction SilentlyContinue
-    }
+    Restore-ProcessEnv 'NEXT_DIST_DIR' $distDirOriginal
   }
   catch {
     $cleanupErrors.Add("NEXT_DIST_DIR restore failed: $($_.Exception.Message)")
   }
   try {
+    $buildDir = Assert-WorkspaceGeneratedDir $buildDir '.next-build'
     if (Test-Path -LiteralPath $buildDir) {
       Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction Stop
     }
