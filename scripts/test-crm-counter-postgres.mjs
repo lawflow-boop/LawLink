@@ -2,9 +2,15 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { createInterface } from "node:readline";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import prismaPackage from "@prisma/client";
+import {
+  buildCounterChildEnv,
+  databaseUrlSecrets,
+} from "./support/counter-test-runner.mjs";
+import { redactDatabaseOutput } from "./support/redact-database-output.mjs";
 
 const { PrismaClient } = prismaPackage;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -83,34 +89,6 @@ function newCounterSchemaName() {
   return schemaName;
 }
 
-function redactError(error, secrets) {
-  let message = error instanceof Error ? error.message : String(error);
-  for (const secret of secrets) {
-    if (secret) {
-      message = message.split(secret).join("<redacted-url>");
-    }
-  }
-  return message.replace(
-    /postgres(?:ql)?:\/\/[^\s]+/gi,
-    "<redacted-postgres-url>",
-  );
-}
-
-function databaseUrlSecrets(rawUrl) {
-  const secrets = [rawUrl];
-  try {
-    const parsed = new URL(rawUrl);
-    for (const value of [parsed.password, decodeURIComponent(parsed.password)]) {
-      if (value) {
-        secrets.push(value);
-      }
-    }
-  } catch {
-    // Invalid URLs are never echoed by the sanitized error path.
-  }
-  return secrets;
-}
-
 async function schemaCount(prisma, schemaName) {
   const rows = await prisma.$queryRawUnsafe(
     'SELECT count(*)::int AS "count" FROM pg_namespace WHERE nspname = $1',
@@ -119,36 +97,71 @@ async function schemaCount(prisma, schemaName) {
   return Number(rows[0]?.count ?? -1);
 }
 
+function pipeRedactedLines(input, destination, secrets) {
+  return new Promise((resolve, reject) => {
+    const lines = createInterface({
+      input,
+      crlfDelay: Infinity,
+    });
+    lines.on("line", (line) => {
+      destination.write(
+        `${redactDatabaseOutput(line, secrets)}\n`,
+      );
+    });
+    lines.once("error", reject);
+    lines.once("close", resolve);
+  });
+}
+
 async function runVitest(testDatabaseUrl) {
+  const childEnv = buildCounterChildEnv(
+    process.env,
+    testDatabaseUrl,
+  );
+  const secrets = [
+    ...databaseUrlSecrets([
+      process.env.DATABASE_URL ?? "",
+      testDatabaseUrl,
+    ]),
+    childEnv.STORAGE_ENCRYPTION_KEY,
+  ];
+
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
       [vitestEntry, "run", testFile],
       {
         cwd: repoRoot,
-        env: {
-          ...process.env,
-          CI: "true",
-          CRM_COUNTER_TEST_DATABASE_URL: testDatabaseUrl,
-          STORAGE_ENCRYPTION_KEY:
-            process.env.STORAGE_ENCRYPTION_KEY ||
-            Buffer.alloc(32, 1).toString("base64"),
-        },
-        stdio: "inherit",
+        env: childEnv,
+        stdio: ["ignore", "pipe", "pipe"],
       },
     );
     activeChild = child;
+    const outputComplete = Promise.all([
+      pipeRedactedLines(child.stdout, process.stdout, secrets),
+      pipeRedactedLines(child.stderr, process.stderr, secrets),
+    ]);
+    let spawnError = null;
+
     child.once("error", (error) => {
-      activeChild = null;
-      reject(error);
+      spawnError = error;
     });
-    child.once("close", (code, signal) => {
+    child.once("close", async (code, signal) => {
       activeChild = null;
-      if (signal) {
-        reject(new Error(`Vitest 因信号 ${signal} 退出`));
-        return;
+      try {
+        await outputComplete;
+        if (spawnError) {
+          reject(spawnError);
+          return;
+        }
+        if (signal) {
+          reject(new Error(`Vitest 因信号 ${signal} 退出`));
+          return;
+        }
+        resolve(code ?? 1);
+      } catch (error) {
+        reject(error);
       }
-      resolve(code ?? 1);
     });
   });
 }
@@ -237,9 +250,13 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  const message = redactError(
-    error,
-    databaseUrlSecrets(process.env.DATABASE_URL ?? ""),
+  const message = redactDatabaseOutput(
+    error instanceof Error ? error.message : String(error),
+    databaseUrlSecrets([
+      process.env.DATABASE_URL ?? "",
+      process.env.CRM_COUNTER_TEST_DATABASE_URL ?? "",
+      process.env.STORAGE_ENCRYPTION_KEY ?? "",
+    ]),
   );
   console.error(`CRM 计数器 PostgreSQL 测试失败：${message}`);
   process.exitCode = 1;

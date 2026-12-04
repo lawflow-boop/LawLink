@@ -1571,8 +1571,12 @@ additional file, add that exact path to both the Files list above and this
 
 - Create: `src/tests/integration/crm-customer-entry.postgres.test.ts`
 - Create: `src/tests/integration/counter-schema-postgres-config.ts`,
-  `src/tests/lib/counter-schema-postgres-config.test.ts`
+  `src/tests/lib/counter-schema-postgres-config.test.ts`,
+  `src/tests/lib/crm-counter-postgres-runner.test.ts`
 - Create: `scripts/test-crm-counter-postgres.mjs`
+- Create runner support:
+  `scripts/support/counter-test-runner.mjs`,
+  `scripts/support/redact-database-output.mjs`
 - Restore the existing enterprise policy without schema-based relaxation:
   `src/tests/integration/enterprise-schema-postgres-config.ts`,
   `src/tests/lib/enterprise-schema-postgres-config.test.ts`
@@ -1614,6 +1618,11 @@ enterprise guard remains unchanged and continues to read only
 connection. It creates an exact random counter schema and the minimal
 `SystemSetting` table, passes the generated `?schema=` URL to Vitest in a child
 process, then always drops the schema and asserts `pg_namespace` count zero.
+The child receives both `DATABASE_URL` and `CRM_COUNTER_TEST_DATABASE_URL` set
+to the generated schema URL, while `PGPASSWORD` and `PGPASSFILE` are removed.
+Child stdout/stderr use pipes rather than inherited stdio; lines are accumulated
+and redacted before forwarding so full PostgreSQL URLs and password values are
+never printed.
 
 The remaining full CRM integration matrix must verify:
 
@@ -1701,9 +1710,12 @@ git add `
   docs/plans/2026-12-04-sales-customer-quick-create.md `
   package.json `
   scripts/test-crm-counter-postgres.mjs `
+  scripts/support/counter-test-runner.mjs `
+  scripts/support/redact-database-output.mjs `
   src/lib/system-counter.ts `
   src/tests/integration/counter-schema-postgres-config.ts `
   src/tests/integration/enterprise-schema-postgres-config.ts `
+  src/tests/lib/crm-counter-postgres-runner.test.ts `
   src/tests/lib/system-counter-transaction.test.ts `
   src/tests/lib/counter-schema-postgres-config.test.ts `
   src/tests/lib/enterprise-schema-postgres-config.test.ts `
@@ -1973,7 +1985,7 @@ git commit -m "docs: verify sales customer quick create"
 
 **Step 1: Run all related suites**
 
-Run these 24 files in one Vitest invocation with its default file
+Run these 25 files in one Vitest invocation with its default file
 parallelism. The counter/code-generator files are authoritative unit coverage;
 the PostgreSQL integration file is guarded and may explicitly skip only on a
 local machine without an isolated database. CI must set
@@ -1990,6 +2002,7 @@ npx.cmd vitest run `
   src/tests/lib/system-counter-transaction.test.ts `
   src/tests/lib/counter-schema-postgres-config.test.ts `
   src/tests/lib/enterprise-schema-postgres-config.test.ts `
+  src/tests/lib/crm-counter-postgres-runner.test.ts `
   src/tests/server/crm-customer-entry-schema.test.ts `
   src/tests/server/client-code-generator.test.ts `
   src/tests/server/crm-customer-entry-status.test.ts `
@@ -2018,7 +2031,10 @@ npm.cmd run test:crm-counter-postgres
 ```
 
 It must report `4 passed`, remove the exact generated schema, and leave zero
-`crm_counter_test_%` schemas before Task17 can be considered complete.
+`crm_counter_test_%` schemas before Task17 can be considered complete. The runner
+contract test also verifies that the child's `DATABASE_URL` and
+`CRM_COUNTER_TEST_DATABASE_URL` both equal the generated test URL and that
+captured credentials are replaced before output is forwarded.
 
 **Step 2: Complete the Windows PowerShell cleanup gate**
 

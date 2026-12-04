@@ -26,6 +26,21 @@ describe("CRM 计数器 PostgreSQL 集成测试环境守卫", () => {
     ).toMatchObject({ mode: "fail" });
   });
 
+  it.each(["TRUE", "True", "1"])(
+    "CI 值不区分大小写并按严格模式处理：%s",
+    (ci) => {
+      expect(resolveCounterPostgresConfig({ CI: ci })).toMatchObject({
+        mode: "fail",
+      });
+    },
+  );
+
+  it("CI=false 在本地按 skip 处理", () => {
+    expect(
+      resolveCounterPostgresConfig({ CI: "false" }),
+    ).toMatchObject({ mode: "skip" });
+  });
+
   it("接受精确命名的隔离计数 schema", () => {
     const url =
       "postgresql://localhost/hindsight?schema=crm_counter_test_abc123";

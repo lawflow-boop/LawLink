@@ -58,7 +58,8 @@ export function resolveCounterPostgresConfig(
   env: NodeJS.ProcessEnv,
 ): CounterPostgresConfig {
   const configuredUrl = env.CRM_COUNTER_TEST_DATABASE_URL?.trim();
-  const isCi = env.CI === "true" || env.CI === "1";
+  const normalizedCi = env.CI?.trim().toLowerCase();
+  const isCi = normalizedCi === "true" || normalizedCi === "1";
 
   if (!configuredUrl) {
     return isCi

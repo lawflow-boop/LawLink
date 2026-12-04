@@ -39,19 +39,22 @@ beforeAll(() => {
 
 afterAll(async () => {
   if (!prisma) return;
-  const keys = [...counterKeys];
-  if (keys.length > 0) {
-    await prisma.systemSetting.deleteMany({
-      where: { key: { in: keys } },
-    });
-    const remaining = await prisma.systemSetting.count({
-      where: { key: { in: keys } },
-    });
-    if (remaining !== 0) {
-      throw new Error(`计数器测试键清理失败：剩余 ${remaining} 条`);
+  try {
+    const keys = [...counterKeys];
+    if (keys.length > 0) {
+      await prisma.systemSetting.deleteMany({
+        where: { key: { in: keys } },
+      });
+      const remaining = await prisma.systemSetting.count({
+        where: { key: { in: keys } },
+      });
+      if (remaining !== 0) {
+        throw new Error(`计数器测试键清理失败：剩余 ${remaining} 条`);
+      }
     }
+  } finally {
+    await prisma.$disconnect();
   }
-  await prisma.$disconnect();
 }, 120_000);
 
 if (postgresConfig.mode === "fail") {
