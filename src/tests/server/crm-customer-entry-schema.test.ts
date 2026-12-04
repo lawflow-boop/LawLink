@@ -4,47 +4,265 @@ import {
   individualCustomerCreateSchema,
   salesCustomerSearchSchema,
 } from "@/server/crm/customer-entry/schemas";
+import type {
+  IndividualCustomerCreateInput,
+  SalesCustomerSearchInput,
+  SalesCustomerSearchParsed,
+} from "@/server/crm/customer-entry/schemas";
 
 const lead = {
   title: "法律咨询",
   intentLevel: "A",
 };
 
+const enterpriseInput = {
+  kind: "ENTERPRISE",
+  enterpriseArchiveId: "cmcrmcustomer000000000001",
+  contactName: "王经理",
+  contactPhone: "13800000000",
+  operationId: "11111111-1111-4111-8111-111111111111",
+  lead,
+} as const;
+
+const individualInput = {
+  kind: "INDIVIDUAL",
+  name: "张三",
+  phone: "13800000000",
+  operationId: "22222222-2222-4222-8222-222222222222",
+  lead,
+} as const;
+
+type IssueResult = {
+  success: boolean;
+  error?: {
+    issues: Array<{
+      path: Array<string | number>;
+      message: string;
+    }>;
+  };
+};
+
+function expectIssue(
+  result: IssueResult,
+  path: Array<string | number>,
+  message: string,
+) {
+  expect(result.success).toBe(false);
+  if (!result.success) {
+    expect(result.error?.issues).toContainEqual(
+      expect.objectContaining({ path, message }),
+    );
+  }
+}
+
 describe("销售快捷建档输入", () => {
-  it("企业输入只信任 enterpriseArchiveId，不接受客户端企业字段", () => {
-    const parsed = enterpriseCustomerCreateSchema.parse({
-      kind: "ENTERPRISE",
-      enterpriseArchiveId: "cmcrmcustomer000000000001",
-      contactName: "王经理",
-      contactPhone: "13800000000",
-      operationId: "11111111-1111-4111-8111-111111111111",
-      lead,
-    });
+  it("企业输入只信任 enterpriseArchiveId，并拒绝顶层企业字段", () => {
+    const parsed = enterpriseCustomerCreateSchema.parse(enterpriseInput);
     expect(parsed.enterpriseArchiveId).toBe(
       "cmcrmcustomer000000000001",
     );
     expect(parsed).not.toHaveProperty("name");
+    const strictResult = enterpriseCustomerCreateSchema.safeParse({
+      ...enterpriseInput,
+      name: "客户端伪造企业名称",
+    });
+    expect(strictResult.success).toBe(false);
+    if (!strictResult.success) {
+      expect(strictResult.error.issues.map((issue) => issue.message)).toContain(
+        "企业输入包含不支持的字段",
+      );
+    }
+  });
+
+  it("销售机会拒绝嵌套的未知字段", () => {
+    const result = enterpriseCustomerCreateSchema.safeParse({
+      ...enterpriseInput,
+      lead: {
+        ...lead,
+        phone: "13800000000",
+      },
+    });
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues.map((issue) => issue.message)).toContain(
+        "销售机会包含不支持的字段",
+      );
+    }
   });
 
   it("个人输入必须有姓名和手机号", () => {
     expect(
-      individualCustomerCreateSchema.safeParse({
-        kind: "INDIVIDUAL",
-        name: "张三",
-        phone: "13800000000",
-        operationId: "22222222-2222-4222-8222-222222222222",
-        lead,
-      }).success,
+      individualCustomerCreateSchema.safeParse(individualInput).success,
     ).toBe(true);
-    expect(
+    expectIssue(
       individualCustomerCreateSchema.safeParse({
-        kind: "INDIVIDUAL",
+        ...individualInput,
         name: "",
         phone: "",
-        operationId: "22222222-2222-4222-8222-222222222222",
-        lead,
-      }).success,
-    ).toBe(false);
+      }),
+      ["name"],
+      "请填写客户姓名",
+    );
+  });
+
+  it.each([
+    {
+      name: "企业档案",
+      result: enterpriseCustomerCreateSchema.safeParse({
+        ...enterpriseInput,
+        enterpriseArchiveId: undefined,
+      }),
+      path: ["enterpriseArchiveId"],
+      message: "请选择企业档案",
+    },
+    {
+      name: "操作标识",
+      result: enterpriseCustomerCreateSchema.safeParse({
+        ...enterpriseInput,
+        operationId: undefined,
+      }),
+      path: ["operationId"],
+      message: "请提供操作标识",
+    },
+    {
+      name: "销售机会",
+      result: enterpriseCustomerCreateSchema.safeParse({
+        ...enterpriseInput,
+        lead: undefined,
+      }),
+      path: ["lead"],
+      message: "请填写销售机会信息",
+    },
+  ])("$name 缺失时返回中文必填提示", ({ result, path, message }) => {
+    expectIssue(result, path, message);
+  });
+
+  it.each([
+    {
+      name: "客户姓名",
+      result: individualCustomerCreateSchema.safeParse({
+        ...individualInput,
+        name: "张".repeat(121),
+      }),
+      path: ["name"],
+      message: "客户姓名最多 120 个字符",
+    },
+    {
+      name: "手机号",
+      result: individualCustomerCreateSchema.safeParse({
+        ...individualInput,
+        phone: "1".repeat(31),
+      }),
+      path: ["phone"],
+      message: "手机号最多 30 个字符",
+    },
+    {
+      name: "销售机会标题",
+      result: enterpriseCustomerCreateSchema.safeParse({
+        ...enterpriseInput,
+        lead: {
+          ...lead,
+          title: "法".repeat(161),
+        },
+      }),
+      path: ["lead", "title"],
+      message: "咨询事项最多 160 个字符",
+    },
+    {
+      name: "检索关键词",
+      result: salesCustomerSearchSchema.safeParse({
+        type: "ENTERPRISE",
+        query: "企".repeat(101),
+      }),
+      path: ["query"],
+      message: "检索关键词最多 100 个字符",
+    },
+  ])("$name 超长时返回中文长度提示", ({ result, path, message }) => {
+    expectIssue(result, path, message);
+  });
+
+  it.each([
+    {
+      name: "企业档案标识",
+      result: enterpriseCustomerCreateSchema.safeParse({
+        ...enterpriseInput,
+        enterpriseArchiveId: "invalid",
+      }),
+      path: ["enterpriseArchiveId"],
+      message: "企业档案标识格式不正确",
+    },
+    {
+      name: "已有客户标识",
+      result: individualCustomerCreateSchema.safeParse({
+        ...individualInput,
+        existingClientId: "invalid",
+      }),
+      path: ["existingClientId"],
+      message: "已有客户标识格式不正确",
+    },
+  ])("$name 错误时返回中文 CUID 提示", ({ result, path, message }) => {
+    expectIssue(result, path, message);
+  });
+
+  it("操作标识错误时返回中文 UUID 提示", () => {
+    expectIssue(
+      individualCustomerCreateSchema.safeParse({
+        ...individualInput,
+        operationId: "invalid",
+      }),
+      ["operationId"],
+      "操作标识格式不正确",
+    );
+  });
+
+  it.each([
+    {
+      name: "检索类型",
+      result: salesCustomerSearchSchema.safeParse({
+        type: "OTHER",
+        query: "测试企业",
+      }),
+      path: ["type"],
+      message: "请选择有效的检索类型",
+    },
+    {
+      name: "意向等级",
+      result: individualCustomerCreateSchema.safeParse({
+        ...individualInput,
+        lead: {
+          ...lead,
+          intentLevel: "D",
+        },
+      }),
+      path: ["lead", "intentLevel"],
+      message: "请选择有效的意向等级",
+    },
+    {
+      name: "性别",
+      result: individualCustomerCreateSchema.safeParse({
+        ...individualInput,
+        gender: "OTHER",
+      }),
+      path: ["gender"],
+      message: "请选择有效的性别",
+    },
+  ])("$name 错误时返回中文枚举提示", ({ result, path, message }) => {
+    expectIssue(result, path, message);
+  });
+
+  it("跟进日期错误时返回中文日期提示", () => {
+    expectIssue(
+      individualCustomerCreateSchema.safeParse({
+        ...individualInput,
+        lead: {
+          ...lead,
+          nextFollowUpAt: "not-a-date",
+        },
+      }),
+      ["lead", "nextFollowUpAt"],
+      "请选择有效的下次跟进日期",
+    );
   });
 
   it("检索类型限定为企业或个人", () => {
@@ -60,5 +278,19 @@ describe("销售快捷建档输入", () => {
         query: "测试企业",
       }).success,
     ).toBe(false);
+  });
+
+  it("输入类型允许省略默认字段，解析类型包含补齐后的字段", () => {
+    const searchInput: SalesCustomerSearchInput = {
+      type: "ENTERPRISE",
+    };
+    const parsedSearch: SalesCustomerSearchParsed =
+      salesCustomerSearchSchema.parse(searchInput);
+    expect(parsedSearch.query).toBe("");
+
+    const individual: IndividualCustomerCreateInput = individualInput;
+    const parsedIndividual =
+      individualCustomerCreateSchema.parse(individual);
+    expect(parsedIndividual.confirmPossibleDuplicate).toBe(false);
   });
 });
