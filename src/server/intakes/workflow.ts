@@ -3,7 +3,7 @@ import {assertNoPendingIntakeHandover} from "./handover";
 import {createHash,randomUUID} from 'node:crypto';
 import {Prisma} from '@prisma/client';
 import {resolveRoleUser} from '@/lib/roles/service';
-import {scopeFor} from '@/lib/roles/catalog';
+import {caseConsultantScopeFor,scopeFor} from '@/lib/roles/catalog';
 import {requireApprovalRoute} from '@/lib/approvals/service';
 import {buildIntakeConflictQueries} from '@/lib/approvals/intake-detail';
 import {decryptIdNumber} from '@/lib/clients/id-number-crypto';
@@ -14,17 +14,17 @@ export async function intakeWorkflowReady(db:Prisma.TransactionClient){const [r]
 export async function currentActor(db:Prisma.TransactionClient,userId:string,key:'matters.write'|'intakes.create'|'documents.write'|'schedule.write'){
  await db.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(72606101)`;
  const user=await db.user.findUnique({where:{id:userId},select:{id:true,active:true,role:true}});if(!user?.active)throw new ActionError('账号已停用');
- const current=await resolveRoleUser(user.id,user.role,db);if(!current.enabled||(user.role==='CUSTOM'&&!scopeFor(current,key)))throw new ActionError('当前岗位无权处理');return current;
+ const current=await resolveRoleUser(user.id,user.role,db);if(!current.enabled||(user.role==='CUSTOM'&&!scopeFor(current,key))||(user.role==='CASE_CONSULTANT'&&!caseConsultantScopeFor(key)))throw new ActionError('当前岗位无权处理');return current;
 }
 export async function assertIntakeEditor(db:Prisma.TransactionClient,userId:string,id:string,states=['INTAKE','NEEDS_REVISION'],key:'matters.write'|'intakes.create'|'documents.write'|'schedule.write'='matters.write'){
  await currentActor(db,userId,key);await db.$queryRaw`SELECT id FROM "Intake" WHERE id=${id} FOR UPDATE`;
- const intake=await db.intake.findUnique({where:{id}});if(!intake||(intake.createdById!==userId&&intake.ownerUserId!==userId))throw new ActionError('仅申请人或当前主办可以修改收案');
+ const intake=await db.intake.findUnique({where:{id}});if(!intake||(intake.createdById!==userId&&intake.ownerUserId!==userId&&intake.caseConsultantId!==userId))throw new ActionError('仅申请人、当前主办或谈案助理可以修改收案');
  if(!states.includes(intake.status))throw new ActionError('当前收案不可修改；待审批申请请先撤回');return intake;
 }
 export async function assertLiveAssignees(db:Prisma.TransactionClient,ids:string[]){
  for(const id of new Set(ids)){const u=await db.user.findUnique({where:{id},select:{active:true,role:true}});if(!u?.active)throw new ActionError('承办人员已停用或不存在，请重新指定');const role=await resolveRoleUser(id,u.role,db);if(!role.enabled||(u.role==='CUSTOM'&&!scopeFor(role,'matters.write')))throw new ActionError('承办人员已无办案权限，请重新指定');}
 }
-export const intakeFields=['title','category','causeId','causeFreeText','description','receivedAt','clientId','clientType','contactName','contactPhone','firstProcedureType','firstAgency','jurisdiction','ourStanding','claimAmount','claimDescription','barFiling','counterclaim','businessType','serviceScope','deliverables','counselType','serviceStart','serviceEnd','feeType','feeAmount','contingencyTerms','feeSchedule','feeNote','ownerUserId','coUserIds'] as const;
+export const intakeFields=['title','category','causeId','causeFreeText','description','receivedAt','clientId','clientType','contactName','contactPhone','firstProcedureType','firstAgency','jurisdiction','ourStanding','claimAmount','claimDescription','barFiling','counterclaim','businessType','serviceScope','deliverables','counselType','serviceStart','serviceEnd','feeType','feeAmount','contingencyTerms','feeSchedule','feeNote','ownerUserId','coUserIds','intakeAdvisorId','caseConsultantId'] as const;
 function ordered(value:unknown):unknown{if(Array.isArray(value))return value.map(ordered);if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,ordered(v)]));return value;}
 export function fingerprint(value:unknown){return createHash('sha256').update(JSON.stringify(ordered(JSON.parse(JSON.stringify(value))))).digest('hex');}
 export async function intakeState(db:Prisma.TransactionClient,id:string){
@@ -51,12 +51,12 @@ export async function assertFreshIntakeCheck(db:Prisma.TransactionClient,id:stri
 export async function submitIntakeTx(db:Prisma.TransactionClient,userId:string,id:string){
  await assertNoPendingIntakeHandover(db,id);
  if(!await intakeWorkflowReady(db))throw new ActionError('收案轮次功能尚未启用');
- const i=await assertIntakeEditor(db,userId,id);
+  const i=await assertIntakeEditor(db,userId,id,undefined,'intakes.create');
  await assertLiveAssignees(db,[i.ownerUserId??i.createdById,...i.coUserIds]);
  await requireApprovalRoute({action:'INTAKE_APPROVE',category:i.category,requesterId:i.createdById},db);
  const state=await assertFreshIntakeCheck(db,id);
  const [count]=await db.$queryRaw<{round:number}[]>`SELECT COALESCE(MAX(round),0)+1 AS round FROM "IntakeRevision" WHERE "intakeId"=${id}`;
- const people=await db.user.findMany({where:{id:{in:[i.ownerUserId??i.createdById,...i.coUserIds]}},select:{id:true,name:true}});
+ const people=await db.user.findMany({where:{id:{in:[i.ownerUserId??i.createdById,...i.coUserIds,i.intakeAdvisorId,i.caseConsultantId].filter((id):id is string=>Boolean(id))}},select:{id:true,name:true}});
  const cause=i.causeId?await db.causeOfAction.findUnique({where:{id:i.causeId},select:{name:true}}):null;
  const snapshot={...state.snapshot,display:{people,cause: cause?.name??null},conflict:{id:state.check.id,queries:state.queries,hits:state.check.hits,conclusion:state.check.conclusion,note:state.check.note}};
  await db.$executeRaw`INSERT INTO "IntakeRevision" (id,"intakeId",round,snapshot,fingerprint,"checkId","submittedById") VALUES (${randomUUID()},${id},${count.round},${JSON.stringify(snapshot)}::jsonb,${state.fingerprint},${state.check.id},${userId})`;
@@ -74,7 +74,7 @@ export async function assertIntakeConvertible(db:Prisma.TransactionClient,id:str
  if(!round||round.fingerprint!==state.fingerprint||round.checkId!==state.check.id)throw new ActionError('送审内容已变化，请撤回并重新提交');
 }
 export async function withdrawIntakeTx(db:Prisma.TransactionClient,userId:string,id:string,reason:string){
- if(!reason.trim())throw new ActionError('请填写撤回原因');await assertIntakeEditor(db,userId,id,['PENDING_CONFIRMATION']);
+ if(!reason.trim())throw new ActionError('请填写撤回原因');await assertIntakeEditor(db,userId,id,['PENDING_CONFIRMATION'],'intakes.create');
  await db.intake.update({where:{id},data:{status:'NEEDS_REVISION',declinedReason:reason.trim()}});
  await db.$executeRaw`UPDATE "Intake" SET "workflowRevision"="workflowRevision"+1 WHERE id=${id}`;
  await auditTx(db,{userId,action:'INTAKE_WITHDRAW',targetType:'Intake',targetId:id,detail:{reason:reason.trim()}});return {id};

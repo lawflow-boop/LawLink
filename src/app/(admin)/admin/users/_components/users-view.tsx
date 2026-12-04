@@ -61,7 +61,7 @@ import { actionErrorMessage } from "@/lib/action-error";
 type CustomRoleOption = { id: string; name: string; active: boolean };
 type AssignableUserRole = Exclude<UserRole, "CUSTOM">;
 const assignment = (value: string) => ROLES.includes(value as AssignableUserRole) ? { role: value as AssignableUserRole, roleDefinitionId: null } : { role: "CUSTOM" as const, roleDefinitionId: value };
-const ROLES: AssignableUserRole[] = ["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER", "ASSISTANT", "FINANCE", "CLIENT_ADVISOR"];
+const ROLES: AssignableUserRole[] = ["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER", "ASSISTANT", "FINANCE", "CLIENT_ADVISOR", "CASE_CONSULTANT"];
 
 const createSchema = z.object({
   name: z.string().min(1).max(40),

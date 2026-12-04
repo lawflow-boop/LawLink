@@ -146,7 +146,9 @@ export default async function MattersPage({ searchParams }: Props) {
             conflictChecks: i.conflictChecks,
             matter: i.matter,
             claimAmount: i.claimAmount ? Number(i.claimAmount) : null,
-            ownerName: i.ownerUser?.name ?? null
+            ownerName: i.ownerUser?.name ?? null,
+            intakeAdvisorName: i.intakeAdvisor?.name ?? null,
+            caseConsultantName: i.caseConsultant?.name ?? null
           })),
           total: intakes.total,
           page: intakes.page,

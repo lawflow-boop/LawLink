@@ -133,7 +133,7 @@ export async function uploadDocument(formData: FormData) {
   if (intakeId) {
     const intake = await prisma.intake.findUnique({
       where: { id: intakeId },
-      select: { id: true, status: true, createdById: true, ownerUserId: true, coUserIds: true }
+      select: { id: true, status: true, createdById: true, ownerUserId: true, coUserIds: true, caseConsultantId: true }
     });
     if (!intake) throw new ActionError("收案记录不存在");
     if(!matterId&&await intakeWorkflowReady(prisma)) await approvalTransaction(db=>assertIntakeDocumentChange(db,session.user.id,intakeId));
@@ -143,7 +143,8 @@ export async function uploadDocument(formData: FormData) {
       session.user.role !== "PRINCIPAL_LAWYER" &&
       intake.createdById !== uid &&
       intake.ownerUserId !== uid &&
-      !intake.coUserIds.includes(uid)
+      !intake.coUserIds.includes(uid) &&
+      intake.caseConsultantId !== uid
     ) {
       throw new ActionError("无权向该收案上传材料");
     }

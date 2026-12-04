@@ -43,6 +43,7 @@ import { recordTimelineEvent } from "@/server/timeline/record";
 import { financeLedgerReady } from "@/server/finance/ledger-storage";
 import { createIntakeBillingDraftTx } from "@/server/finance/ledger-registration";
 import { ActionError } from "@/lib/action-error";
+import { assertIntakeAttributionAssignees } from "./attribution";
 
 function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {};
@@ -238,7 +239,9 @@ export async function listIntakes(input: Partial<IntakeListQuery> = {}) {
         },
         parties: { where: { role: "OPPOSING_PARTY" }, select: { name: true } },
         matter: { select: { id: true, internalCode: true } },
-        ownerUser: { select: { id: true, name: true } }
+        ownerUser: { select: { id: true, name: true } },
+        intakeAdvisor: { select: { id: true, name: true } },
+        caseConsultant: { select: { id: true, name: true } }
       }
     }),
     prisma.intake.count({ where })
@@ -260,6 +263,8 @@ export async function getIntakeById(id: string) {
       client: true,
       cause: true,
       ownerUser: { select: { id: true, name: true, role: true } },
+      intakeAdvisor: { select: { id: true, name: true, role: true } },
+      caseConsultant: { select: { id: true, name: true, role: true } },
       parties: { orderBy: [{ role: "asc" }, { ordinal: "asc" }] },
       conflictChecks: {
         orderBy: { checkedAt: "desc" },
@@ -289,7 +294,11 @@ export async function getIntakeById(id: string) {
     feeType: null, feeAmount: null, contingencyTerms: null, feeSchedule: null, feeNote: null,
     documents: [], conflictChecks: []
   };
-  return { ...intake, teamReadOnly: !hasCustomPermission(session.user, "matters.write"),
+  const canManageIntake =
+    hasCustomPermission(session.user, "matters.write") ||
+    (session.user.role === "CASE_CONSULTANT" &&
+      hasCustomPermission(session.user, "intakes.create"));
+  return { ...intake, teamReadOnly: !canManageIntake,
     ...(!hasCustomPermission(session.user, "finance.read") ? { feeType: null, feeAmount: null, contingencyTerms: null, feeSchedule: null, feeNote: null } : {}),
     ...(!hasCustomPermission(session.user, "documents.read") ? { documents: [] } : {})
   };
@@ -337,6 +346,11 @@ export async function createIntake(input: IntakeCreateInput) {
   });
 
   await assertAssignableColleagues([data.ownerUserId || session.user.id, ...data.coUserIds]);
+  await assertIntakeAttributionAssignees(
+    prisma,
+    data.intakeAdvisorId,
+    data.caseConsultantId,
+  );
 
   // ----- 解析客户：已选 / 自由输入新建 -----
   let resolvedClientId: string | null =
@@ -450,6 +464,11 @@ export async function createIntake(input: IntakeCreateInput) {
   const workflowEnabled=await intakeWorkflowReady(prisma);
   const created = await approvalTransaction(async roleDb => {
     if(workflowEnabled){await currentActor(roleDb,session.user.id,"intakes.create");await assertLiveAssignees(roleDb,[data.ownerUserId||session.user.id,...data.coUserIds]);}
+    await assertIntakeAttributionAssignees(
+      roleDb,
+      data.intakeAdvisorId,
+      data.caseConsultantId,
+    );
     let handoffLead: { id: string; revision: number } | null = null;
     if (data.salesLeadId) {
       const lead = await roleDb.salesLead.findUnique({
@@ -529,6 +548,8 @@ export async function createIntake(input: IntakeCreateInput) {
 
       ownerUserId: data.ownerUserId || session.user.id,
       coUserIds: data.coUserIds,
+      intakeAdvisorId: data.intakeAdvisorId || null,
+      caseConsultantId: data.caseConsultantId || null,
 
       createdById: session.user.id,
       parties: {
@@ -579,7 +600,9 @@ export async function createIntake(input: IntakeCreateInput) {
       title: created.title,
       category: created.category,
       autoTitle: !data.title,
-      autoClient: !!resolvedClientName && !data.clientId
+      autoClient: !!resolvedClientName && !data.clientId,
+      intakeAdvisorId: created.intakeAdvisorId,
+      caseConsultantId: created.caseConsultantId,
     }
   });
 
@@ -679,7 +702,7 @@ export async function markIntakeNeedsRevision(input: { id: string; reason: strin
 
 /** v0.14: 律师补完材料后重新提交（NEEDS_REVISION → PENDING_CONFIRMATION） */
 export async function resubmitIntake(id: string) {
-  const session = await requireSession("matters.write");
+  const session = await requireSession("intakes.create");
   if(await intakeWorkflowReady(prisma)){
     await approvalTransaction(db=>submitIntakeTx(db,session.user.id,id));
     await notifyRoleApprovers({roles:["PRINCIPAL_LAWYER"],excludeUserId:session.user.id,title:"收案已送审",content:"新的收案轮次已固定，请复核",href:`/intakes/${id}`,refType:"Intake",refId:id,priority:"HIGH"});
@@ -694,7 +717,7 @@ export async function resubmitIntake(id: string) {
   await requireApprovalRoute(await approvalContextFor("INTAKE_APPROVE", id));
   if (intake.status !== "NEEDS_REVISION") throw new ActionError("只有待补正状态可重新提交");
 
-  await roleMutation(session.user, "matters.write", async roleDb => roleDb.intake.update({
+  await roleMutation(session.user, "intakes.create", async roleDb => roleDb.intake.update({
     where: { id, status: "NEEDS_REVISION" },
     data: {
       status: "PENDING_CONFIRMATION",

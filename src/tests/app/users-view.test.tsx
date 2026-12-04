@@ -227,7 +227,7 @@ describe("用户管理岗位分配", () => {
     );
   });
 
-  it("新增用户表单提供客户顾问岗位", async () => {
+  it("新增用户表单提供客户顾问与谈案助理岗位", async () => {
     render(<UsersView users={users} currentUserId="admin" />);
     fireEvent.click(screen.getByRole("button", { name: "新增用户" }));
     const sheet = await screen.findByRole("dialog");
@@ -242,5 +242,8 @@ describe("用户管理岗位分配", () => {
     expect(
       Array.from(roleSelect!.options).map((option) => option.textContent),
     ).toContain("客户顾问");
+    expect(
+      Array.from(roleSelect!.options).map((option) => option.textContent),
+    ).toContain("谈案助理");
   });
 });

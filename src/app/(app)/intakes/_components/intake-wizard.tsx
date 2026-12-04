@@ -53,6 +53,7 @@ import { cn } from "@/lib/utils";
 import { ClientCombobox } from "./client-combobox";
 import { CauseRecommendationDialog } from "./cause-recommendation-dialog";
 import { JurisdictionSelect } from "./jurisdiction-select";
+import { IntakeAttributionFields } from "./intake-attribution-fields";
 import type { TeamColleague } from "@/lib/teams/colleagues";
 import { ChoiceField } from "@/components/patterns/choice-field";
 import { shDayKey } from "@/lib/ui/sh-time";
@@ -114,6 +115,8 @@ function freshDefaults(): IntakeCreateInput {
   feeNote: "",
   ownerUserId: "",
   coUserIds: [],
+  intakeAdvisorId: "",
+  caseConsultantId: "",
   parties: [emptyParty("CLIENT_PARTY", 1), emptyParty("OPPOSING_PARTY", 1)]
   };
 }
@@ -181,7 +184,16 @@ export function IntakeWizard({
 
   const methods = useForm<IntakeCreateInput>({
     resolver: zodResolver(intakeCreateSchema),
-    defaultValues: { ...freshDefaults(), ownerUserId: session?.user?.id ?? "", salesLeadId: initialSalesLeadId, ...editing?.values }
+    defaultValues: {
+      ...freshDefaults(),
+      ownerUserId: session?.user?.id ?? "",
+      caseConsultantId:
+        session?.user?.role === "CASE_CONSULTANT"
+          ? session.user.id
+          : "",
+      salesLeadId: initialSalesLeadId,
+      ...editing?.values
+    }
   });
   const { register, control, handleSubmit, getValues, setValue, reset, trigger, formState: { errors } } = methods;
   const { fields: parties, append: appendParty, remove: removeParty } = useFieldArray({ control, name: "parties" });
@@ -210,6 +222,10 @@ export function IntakeWizard({
     reset({
       ...freshDefaults(),
       ownerUserId: session?.user?.id ?? "",
+      caseConsultantId:
+        session?.user?.role === "CASE_CONSULTANT"
+          ? session.user.id
+          : "",
       salesLeadId: initialSalesLeadId
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1037,6 +1053,23 @@ export function IntakeWizard({
                         </Popover>
                       </div>
                     </div>
+                    <div className="frow" style={{ marginBottom: 0 }}>
+                      <IntakeAttributionFields
+                        people={colleagues}
+                        intakeAdvisorId={watch("intakeAdvisorId") ?? ""}
+                        caseConsultantId={watch("caseConsultantId") ?? ""}
+                        onIntakeAdvisorChange={(value) =>
+                          setValue("intakeAdvisorId", value, {
+                            shouldDirty: true,
+                          })
+                        }
+                        onCaseConsultantChange={(value) =>
+                          setValue("caseConsultantId", value, {
+                            shouldDirty: true,
+                          })
+                        }
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1092,6 +1125,8 @@ export function IntakeWizard({
                         ["其他当事人", `${otherParties.length} 个`],
                         ["收费", feeType ? `${feeTypeLabel[feeType]}${watch("feeAmount") ? ` · ¥${Number(watch("feeAmount")).toLocaleString("zh-CN")}` : ""}` : "未选择"],
                         ["主办律师", colleagues.find((u) => u.id === ownerUserId)?.name ?? "未选择"],
+                        ["接案顾问", colleagues.find((u) => u.id === watch("intakeAdvisorId"))?.name ?? "未指定"],
+                        ["谈案助理", colleagues.find((u) => u.id === watch("caseConsultantId"))?.name ?? "未指定"],
                         ["附件", `${contracts.length} 份`]
                       ].map(([k, v]) => (
                         <div key={k} className="flex items-baseline gap-3 border-b border-[var(--bd-hair)] py-2">

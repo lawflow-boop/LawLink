@@ -113,6 +113,9 @@ const intakeCreateBaseSchema = z.object({
   // 团队
   ownerUserId: z.string().cuid().optional().or(z.literal("")),
   coUserIds: z.array(z.string().cuid()).default([]),
+  // 业绩归属：均非必填，允许同一人同时承担两项职责
+  intakeAdvisorId: z.string().cuid().optional().or(z.literal("")),
+  caseConsultantId: z.string().cuid().optional().or(z.literal("")),
 
   // 对方 / 第三人（其中可能有 standing）
   parties: z.array(partyInputSchema).default([])
