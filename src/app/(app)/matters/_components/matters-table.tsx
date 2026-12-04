@@ -16,6 +16,10 @@ import {
 import { formatCurrency, cn, formatDate as fmtDate } from "@/lib/utils";
 import { matterHref } from "@/lib/matters/route";
 import { shDayKey, shDaysFromToday, shTime } from "@/lib/ui/sh-time";
+import {
+  matterListStageStatus,
+  resolveMatterListCurrentStageIndex
+} from "@/lib/procedure-stage-status";
 
 export type MatterRow = Omit<Matter, "claimAmount"> & {
   primaryClient: { id: string; name: string } | null;
@@ -23,7 +27,14 @@ export type MatterRow = Omit<Matter, "claimAmount"> & {
   cause: { id: string; name: string } | null;
   procedures: {
     id: string; type: string; caseNumber: string | null; status: string;
-    stages?: { id: string; name: string; order: number; completedAt: Date | null }[];
+    stages?: {
+      id: string;
+      name: string;
+      order: number;
+      startedAt: Date | null;
+      completedAt: Date | null;
+      tasks?: { completed: boolean }[];
+    }[];
     deadlines?: { title: string; dueAt: Date }[];
   }[];
   parties: { id: string; name: string; role: PartyRole; standing: LitigationStanding | null }[];
@@ -536,8 +547,11 @@ export function MockupMattersTable({ items, columns }: { items: MatterRow[]; col
 function MockupMatterRow({ m, show, onOpen }: { m: MatterRow; show: (c: MatterColumn) => boolean; onOpen: () => void }) {
   const proc = m.procedures[0] ?? null;
   const stages = [...(proc?.stages ?? [])].filter((s) => (s as { status?: string }).status !== "HIDDEN").sort((a, b) => a.order - b.order);
-  const doneCount = stages.filter((s) => s.completedAt).length;
-  const currentStage = stages.find((s) => !s.completedAt) ?? null;
+  const stageStatuses = stages.map(matterListStageStatus);
+  const doneCount = stageStatuses.filter((status) => status === "done").length;
+  const allDone = stages.length > 0 && doneCount === stages.length;
+  const currentIndex = resolveMatterListCurrentStageIndex(stages);
+  const currentStage = allDone || currentIndex < 0 ? null : stages[currentIndex];
   const nearest = m.procedures.flatMap((p) => p.deadlines ?? []).sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime())[0] ?? null;
   const days = nearest ? daysBetween(nearest.dueAt) : null;
   const risk = deadlineRisk(days);

@@ -46,6 +46,30 @@ export function resolveCurrentStageIndex(
   return Math.max(0, statuses.length - 1);
 }
 
+type MatterListStage = {
+  completedAt?: Date | null;
+  startedAt?: Date | null;
+  tasks?: { completed: boolean }[];
+};
+
+export function matterListStageStatus(
+  stage: MatterListStage,
+): "done" | "active" | "todo" {
+  const manual = manualProcedureStageStatus(stage);
+  if (manual) return manual;
+
+  const tasks = stage.tasks ?? [];
+  if (tasks.some((task) => !task.completed)) return "active";
+  if (tasks.length > 0 && tasks.every((task) => task.completed)) return "done";
+  return "todo";
+}
+
+export function resolveMatterListCurrentStageIndex(
+  stages: MatterListStage[],
+): number {
+  return resolveCurrentStageIndex(stages.map(matterListStageStatus));
+}
+
 export function stageProgressDates(input: {
   status: "PENDING" | "IN_PROGRESS" | "COMPLETED";
   startedAt?: string;

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   manualProcedureStageStatus,
   resolveCurrentStageIndex,
+  resolveMatterListCurrentStageIndex,
   stageProgressDates,
 } from "@/lib/procedure-stage-status";
 import { procedureStageProgressSchema } from "@/server/procedures/schemas";
@@ -49,6 +50,31 @@ describe("当前环节定位", () => {
 
   it("全部完成后停留在最后环节", () => {
     expect(resolveCurrentStageIndex(["done", "done", "done"])).toBe(2);
+  });
+});
+
+describe("案件列表当前环节", () => {
+  it("起诉立案已完成后，不被前面未物化的空环节拉回代理授权", () => {
+    const stages = [
+      { name: "代理授权", completedAt: null, startedAt: null, tasks: [] },
+      { name: "案情研判", completedAt: null, startedAt: null, tasks: [] },
+      {
+        name: "起诉立案",
+        completedAt: new Date("2026-12-04T12:00:00+08:00"),
+        startedAt: new Date("2026-12-04T12:00:00+08:00"),
+        tasks: [{ completed: true }],
+      },
+      { name: "举证质证", completedAt: null, startedAt: null, tasks: [] },
+      {
+        name: "开庭审理",
+        completedAt: null,
+        startedAt: null,
+        tasks: [{ completed: false }],
+      },
+      { name: "裁判签收", completedAt: null, startedAt: null, tasks: [] },
+    ];
+
+    expect(resolveMatterListCurrentStageIndex(stages)).toBe(4);
   });
 });
 

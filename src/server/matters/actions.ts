@@ -176,7 +176,15 @@ export async function listMatters(input: Partial<MatterListQuery> = {}) {
             // 墨案 03：程序·阶段进度与最近期限（取最近一条未完成期限）
             stages: {
               orderBy: { order: "asc" },
-              select: { id: true, name: true, order: true, completedAt: true, status: true }
+              select: {
+                id: true,
+                name: true,
+                order: true,
+                startedAt: true,
+                completedAt: true,
+                status: true,
+                tasks: { select: { completed: true } }
+              }
             },
             deadlines: {
               where: { completed: false },
