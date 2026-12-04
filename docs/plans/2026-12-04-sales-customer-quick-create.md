@@ -1570,6 +1570,8 @@ additional file, add that exact path to both the Files list above and this
 **Files:**
 
 - Create: `src/tests/integration/crm-customer-entry.postgres.test.ts`
+- Verify without modification:
+  `src/lib/system-counter.ts`, `src/server/clients/code-generator.ts`
 
 **Step 1: Add guarded integration tests**
 
@@ -1592,6 +1594,14 @@ Follow existing PostgreSQL integration-test guard patterns. Verify:
 10. Individual duplicate search sets transaction-local `statement_timeout`
     before its broad candidate query, still exact-reviews all candidates in
     memory, and never adds a SQL `LIMIT` that can hide a later true match.
+11. With a restricted connection pool, multiple concurrent NEW customer
+    transactions complete without deadlock/timeouts; no nested
+    `prisma.$transaction` counter connection is acquired.
+12. A counter increment inside a failed Client/lead transaction rolls back with
+    that transaction and does not consume a number.
+13. Concurrent NEW customer transactions receive unique sequential codes.
+14. REUSE, OWN_OPEN, OTHER_OPEN, INACTIVE, MULTIPLE_CLIENTS, weak-OTHER and
+    validation-rejected paths do not increment the customer counter.
 
 **Step 2: Confirm failure**
 
@@ -1607,11 +1617,24 @@ Expected: missing service or failing assertions.
 - For OWN_OPEN, lock and re-check the open Lead before updating only its contact
   snapshot; never change owner/stage, and do not lock unrelated tables.
 - Keep source creation and audit on the same transaction client.
+- Generate client codes with `generateClientCodeWithClient(tx)` only inside a
+  NEW Client branch. This executes the atomic SystemSetting upsert through the
+  current transaction client and never opens a nested transaction.
 - Keep `set_config('statement_timeout', ..., true)` inside the individual-search
   transaction. Do not change instance/global PostgreSQL settings.
 - Record the scale follow-up for Task 17: normalized/expression indexes or
   normalized search keys, plus a global infrastructure-level limiter whose
   threshold is validated under realistic client volume.
+
+```powershell
+$env:DATABASE_URL = '<isolated integration database URL>'
+$env:CRM_CUSTOMER_INTEGRATION_POOL_MAX = '1'
+npx vitest run src/tests/integration/crm-customer-entry.postgres.test.ts
+```
+
+Expected: pass with PostgreSQL; skip with an explicit message when the guarded
+integration database is not configured. A skipped run is not evidence that the
+restricted-pool scenarios passed.
 
 **Step 4: Run green test**
 
@@ -1886,19 +1909,24 @@ git commit -m "docs: verify sales customer quick create"
 
 **Step 1: Run all related suites**
 
-Run these 19 existing files in one Vitest invocation with its default file
-parallelism. Do not add Task 11 files until that task exists.
+Run these 22 files in one Vitest invocation with its default file
+parallelism. The counter/code-generator files are authoritative unit coverage;
+the PostgreSQL integration file is guarded and may explicitly skip without an
+isolated database.
 
 ```powershell
 npx.cmd vitest run `
   src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts `
   src/tests/lib/sales-customer-task10-env-restore.test.ts `
   src/tests/lib/sales-customer-task10-generated-dir-guard.test.ts `
+  src/tests/lib/system-counter-transaction.test.ts `
   src/tests/server/crm-customer-entry-schema.test.ts `
+  src/tests/server/client-code-generator.test.ts `
   src/tests/server/crm-customer-entry-status.test.ts `
   src/tests/server/crm-customer-entry-actions.test.ts `
   src/tests/server/crm-customer-entry-search.test.ts `
   src/tests/server/crm-customer-entry-create.test.ts `
+  src/tests/integration/crm-customer-entry.postgres.test.ts `
   src/tests/server/crm-customer-entry-individual-match.test.ts `
   src/tests/app/crm-customer-create-page.test.tsx `
   src/tests/lib/crm-page-session.test.ts `

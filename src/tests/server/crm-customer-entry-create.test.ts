@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => {
     requireCrmSession: vi.fn(),
     requireEnterpriseSession: vi.fn(),
     generateClientCode: vi.fn(),
+    generateClientCodeWithClient: vi.fn(),
     decryptEnterpriseUscc: vi.fn(),
     sealIdNumber: vi.fn(),
     blindIdNumber: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock("@/server/enterprise/access", () => ({
 }));
 vi.mock("@/server/clients/code-generator", () => ({
   generateClientCode: mocks.generateClientCode,
+  generateClientCodeWithClient: mocks.generateClientCodeWithClient,
 }));
 vi.mock("@/lib/enterprise/contact-crypto", () => ({
   decryptEnterpriseUscc: mocks.decryptEnterpriseUscc,
@@ -435,6 +437,9 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       user: crmSession().session.user,
     });
     mocks.generateClientCode.mockResolvedValue("KH-2026-0001");
+    mocks.generateClientCodeWithClient.mockResolvedValue(
+      "KH-2026-0001",
+    );
     mocks.decryptEnterpriseUscc.mockReturnValue(`  ${USCC.toLowerCase()}  `);
     mocks.blindIdNumber.mockReturnValue("client-uscc-blind");
     mocks.sealIdNumber.mockReturnValue({
@@ -487,7 +492,11 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     expect(mocks.requireEnterpriseSession).toHaveBeenCalledWith(
       "enterprise.read",
     );
-    expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledWith(
+      mocks.tx,
+    );
+    expect(mocks.generateClientCode).not.toHaveBeenCalled();
 
     const lockSql = mocks.tx.$queryRaw.mock.calls[0][0];
     expect(lockSql.text).toContain(
@@ -633,7 +642,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       clientId: CLIENT_ID,
       leadId: LEAD_ID,
     });
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -728,7 +737,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
         await expect(operation).resolves.toMatchObject({ ok: true });
       }
 
-      expect(mocks.generateClientCode).not.toHaveBeenCalled();
+      expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
       expect(mocks.tx.client.create).not.toHaveBeenCalled();
     },
   );
@@ -1233,7 +1242,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       clientId: CLIENT_ID,
       leadId: LEAD_ID,
     });
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.replayOrReserveOperation).toHaveBeenCalledWith(mocks.tx, {
       operationId: OPERATION_ID,
       actorId: USER_ID,
@@ -1290,7 +1299,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       leadId: LEAD_ID,
     });
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).toHaveBeenCalledTimes(1);
     expect(mocks.tx.salesLead.update).toHaveBeenCalledWith({
@@ -1330,7 +1339,11 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       leadId: LEAD_ID,
     });
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
-    expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledWith(
+      mocks.tx,
+    );
+    expect(mocks.generateClientCode).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).toHaveBeenCalledTimes(1);
     expect(mocks.tx.salesLead.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -1351,6 +1364,50 @@ describe("createSalesCustomerWithLead 企业客户", () => {
         leadId: LEAD_ID,
       },
     );
+  });
+
+  it("NEW 事务因开放机会 P2002 回滚重试时重新分配客户编号", async () => {
+    mocks.tx.client.findMany.mockResolvedValue([]);
+    mocks.generateClientCodeWithClient
+      .mockResolvedValueOnce("KH-2026-0001")
+      .mockResolvedValueOnce("KH-2026-0002");
+    mocks.tx.salesLead.create
+      .mockRejectedValueOnce(
+        uniqueConstraintError({
+          target: ["clientId"],
+          modelName: "SalesLead",
+        }),
+      )
+      .mockResolvedValueOnce({
+        id: LEAD_ID,
+        clientId: CLIENT_ID,
+      });
+
+    await expect(
+      createSalesCustomerWithLead(enterpriseInput),
+    ).resolves.toMatchObject({
+      ok: true,
+      clientId: CLIENT_ID,
+      leadId: LEAD_ID,
+    });
+
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledTimes(2);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenNthCalledWith(
+      1,
+      mocks.tx,
+    );
+    expect(mocks.generateClientCodeWithClient).toHaveBeenNthCalledWith(
+      2,
+      mocks.tx,
+    );
+    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(
+      mocks.tx.client.create.mock.calls.map(
+        ([input]) => input.data.internalCode,
+      ),
+    ).toEqual(["KH-2026-0001", "KH-2026-0002"]);
+    expect(mocks.finishOperation).toHaveBeenCalledTimes(1);
   });
 
   it("operation receipt P2002 仅凭 target 字段数组回滚重放", async () => {
@@ -1382,7 +1439,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     });
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(mocks.replayOrReserveOperation).toHaveBeenCalledTimes(2);
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
   });
@@ -1413,7 +1470,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
       leadId: LEAD_ID,
     });
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1471,6 +1528,9 @@ describe("createSalesCustomerWithLead 企业客户", () => {
 
   it("可协调 P2002 重试耗尽后返回稳定并发错误，不无限重试", async () => {
     mocks.tx.client.findMany.mockResolvedValue([]);
+    mocks.generateClientCodeWithClient
+      .mockResolvedValueOnce("KH-2026-0001")
+      .mockResolvedValueOnce("KH-2026-0002");
     mocks.tx.client.create.mockRejectedValue(
       uniqueConstraintError(
         "Client_idType_idNumberBlind_active_key",
@@ -1492,12 +1552,20 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(mocks.replayOrReserveOperation).toHaveBeenCalledTimes(2);
     expect(mocks.tx.client.create).toHaveBeenCalledTimes(2);
-    expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledTimes(2);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenNthCalledWith(
+      1,
+      mocks.tx,
+    );
+    expect(mocks.generateClientCodeWithClient).toHaveBeenNthCalledWith(
+      2,
+      mocks.tx,
+    );
     expect(
       mocks.tx.client.create.mock.calls.map(
         ([input]) => input.data.internalCode,
       ),
-    ).toEqual(["KH-2026-0001", "KH-2026-0001"]);
+    ).toEqual(["KH-2026-0001", "KH-2026-0002"]);
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
@@ -1602,7 +1670,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     ).rejects.toThrow("无权新增客户");
     expect(mocks.requireCrmSession).toHaveBeenCalledWith("crm.write");
     expect(mocks.requireEnterpriseSession).not.toHaveBeenCalled();
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
   });
 
@@ -1615,7 +1683,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     ).rejects.toBeInstanceOf(ZodError);
     expect(mocks.requireCrmSession).toHaveBeenCalledWith("crm.write");
     expect(mocks.requireEnterpriseSession).not.toHaveBeenCalled();
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
   });
 
@@ -1630,7 +1698,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     expect(mocks.requireEnterpriseSession).toHaveBeenCalledWith(
       "enterprise.read",
     );
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
   });
 
@@ -1658,7 +1726,7 @@ describe("createSalesCustomerWithLead 企业客户", () => {
     const transactionOrder =
       mocks.prisma.$transaction.mock.invocationCallOrder[0];
     const generationOrder =
-      mocks.generateClientCode.mock.invocationCallOrder[0];
+      mocks.generateClientCodeWithClient.mock.invocationCallOrder[0];
     const enterpriseLockOrder =
       mocks.tx.$queryRaw.mock.invocationCallOrder[0];
     const clientLockOrder =
@@ -1706,6 +1774,9 @@ describe("createSalesCustomerWithLead 个人客户", () => {
       user: crmSession().session.user,
     });
     mocks.generateClientCode.mockResolvedValue("KH-2026-0001");
+    mocks.generateClientCodeWithClient.mockResolvedValue(
+      "KH-2026-0001",
+    );
     mocks.ensureClientSource.mockResolvedValue({ id: "source-1" });
     mocks.replayOrReserveOperation.mockResolvedValue({
       replay: false,
@@ -1775,7 +1846,11 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     });
     expect(mocks.requireCrmSession).toHaveBeenCalledWith("crm.write");
     expect(mocks.requireEnterpriseSession).not.toHaveBeenCalled();
-    expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledWith(
+      mocks.tx,
+    );
+    expect(mocks.generateClientCode).not.toHaveBeenCalled();
 
     const candidateQuery = mocks.tx.$queryRaw.mock.calls[0][0];
     expect(candidateQuery.text).toContain('c."type" = \'INDIVIDUAL\'');
@@ -1869,7 +1944,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
           confirmPossibleDuplicate,
         }),
       ).rejects.toThrow("姓名和手机号均匹配已有客户，请选择已有客户");
-      expect(mocks.generateClientCode).not.toHaveBeenCalled();
+      expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
       expect(mocks.tx.client.create).not.toHaveBeenCalled();
       expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
       expect(mocks.finishOperation).not.toHaveBeenCalled();
@@ -1963,7 +2038,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     await expect(
       createSalesCustomerWithLead(individualInput),
     ).rejects.toThrow("发现可能重复的客户，请确认是否仍按新客户创建");
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
   });
@@ -2013,7 +2088,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
         "发现可能重复的客户已有其他销售跟进，请联系销售负责人处理",
       );
       expect(error.message).not.toContain("other-owner");
-      expect(mocks.generateClientCode).not.toHaveBeenCalled();
+      expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
       expect(mocks.tx.client.create).not.toHaveBeenCalled();
       expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
       expect(mocks.finishOperation).not.toHaveBeenCalled();
@@ -2039,7 +2114,10 @@ describe("createSalesCustomerWithLead 个人客户", () => {
       clientId: CLIENT_ID,
       leadId: LEAD_ID,
     });
-    expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledWith(
+      mocks.tx,
+    );
     expect(mocks.tx.client.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -2075,7 +2153,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
       clientId: CLIENT_ID,
       leadId: LEAD_ID,
     });
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -2123,7 +2201,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     expect(error.message).toBe("所选客户不可用，请重新选择");
     expect(error.message).not.toContain(String(row.name));
     expect(error.message).not.toContain(String(row.phone));
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
     expect(mocks.auditTx).not.toHaveBeenCalled();
@@ -2182,7 +2260,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
       clientId: CLIENT_ID,
       leadId: LEAD_ID,
     });
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.update).toHaveBeenCalledWith({
@@ -2279,7 +2357,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
       callOrder.push("relation-read");
       return [];
     });
-    mocks.generateClientCode.mockImplementation(async () => {
+    mocks.generateClientCodeWithClient.mockImplementation(async () => {
       callOrder.push("code-generate");
       return "KH-2026-0001";
     });
@@ -2375,7 +2453,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
       clientId: CLIENT_ID,
       leadId: LEAD_ID,
     });
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.tx.$queryRaw).not.toHaveBeenCalled();
     expect(mocks.tx.client.findMany).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
@@ -2425,7 +2503,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
       leadId: LEAD_ID,
     });
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(2);
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.tx.client.create).not.toHaveBeenCalled();
     expect(mocks.tx.salesLead.create).toHaveBeenCalledTimes(1);
     expect(mocks.tx.salesLead.update).toHaveBeenCalledWith({
@@ -2453,7 +2531,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
     expect(error.code).toBe("CRM_CUSTOMER_CREATE_CONFLICT");
     expect(error.message).toBe("客户建档发生数据冲突，请刷新后重试");
     expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(mocks.generateClientCode).toHaveBeenCalledTimes(1);
+    expect(mocks.generateClientCodeWithClient).toHaveBeenCalledTimes(1);
     expect(mocks.tx.salesLead.create).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
@@ -2492,7 +2570,7 @@ describe("createSalesCustomerWithLead 个人客户", () => {
 
     expect(mocks.requireCrmSession).toHaveBeenCalledWith("crm.write");
     expect(mocks.requireEnterpriseSession).not.toHaveBeenCalled();
-    expect(mocks.generateClientCode).not.toHaveBeenCalled();
+    expect(mocks.generateClientCodeWithClient).not.toHaveBeenCalled();
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled();
   });
 });

@@ -8,7 +8,7 @@ import { requireCrmSession } from "@/lib/crm/session";
 import { decryptEnterpriseUscc } from "@/lib/enterprise/contact-crypto";
 import { prisma } from "@/lib/prisma";
 import { auditTx } from "@/server/audit";
-import { generateClientCode } from "@/server/clients/code-generator";
+import { generateClientCodeWithClient } from "@/server/clients/code-generator";
 import { requireEnterpriseSession } from "@/server/enterprise/access";
 import {
   finishOperation,
@@ -379,7 +379,6 @@ async function createEnterpriseInTransaction(
     { kind: "ENTERPRISE" }
   >,
   userId: string,
-  getInternalCode: () => Promise<string>,
 ): Promise<OperationResult> {
   const operation = await replayOrReserveOperation(tx, {
     operationId: data.operationId,
@@ -486,7 +485,7 @@ async function createEnterpriseInTransaction(
       createdClient = false;
       break;
     case "NEW": {
-      const internalCode = await getInternalCode();
+      const internalCode = await generateClientCodeWithClient(tx);
       const client = await tx.client.create({
         data: {
           name: enterprise.name,
@@ -557,7 +556,6 @@ async function createIndividualInTransaction(
   tx: Prisma.TransactionClient,
   data: IndividualCreateData,
   userId: string,
-  getInternalCode: () => Promise<string>,
   normalizedName: string,
   normalizedPhone: string,
 ): Promise<OperationResult> {
@@ -663,7 +661,7 @@ async function createIndividualInTransaction(
       throw weakIndividualDuplicateError();
     }
 
-    const internalCode = await getInternalCode();
+    const internalCode = await generateClientCodeWithClient(tx);
     const client = await tx.client.create({
       data: {
         name: customerName,
@@ -745,14 +743,6 @@ export async function createSalesCustomerWithLead(
     };
   }
 
-  let internalCode: string | undefined;
-  const getInternalCode = async () => {
-    // The code provider stays cached for transaction retries. A non-P2002
-    // failure after allocation may still consume a code; rejected/reused
-    // paths never invoke this provider.
-    internalCode ??= await generateClientCode();
-    return internalCode;
-  };
   let result: OperationResult | undefined;
   for (let attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt += 1) {
     try {
@@ -762,7 +752,6 @@ export async function createSalesCustomerWithLead(
             tx,
             data,
             session.user.id,
-            getInternalCode,
           );
         }
         if (!normalizedIndividual) {
@@ -772,7 +761,6 @@ export async function createSalesCustomerWithLead(
           tx,
           data,
           session.user.id,
-          getInternalCode,
           normalizedIndividual.name,
           normalizedIndividual.phone,
         );
