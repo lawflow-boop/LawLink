@@ -66,7 +66,7 @@ const words: Record<string, string> = {
   REBIND: "重新绑定", RECEIVABLE: "应收", RECIPIENT: "接收人", RENDER: "渲染", RESET: "重置",
   RETURN: "归还", REVEAL: "查看明文", RULE: "规则", SAVED: "已保存", SCHEDULE: "日程",
   SIGN: "签署", TEXT: "正文", TOTP: "二次验证", VERSION: "版本", JANITOR: "清理",
-  EXACT: "精确", OPEN: "打开", EMAIL: "邮箱"
+  EXACT: "精确", OPEN: "打开", EMAIL: "邮箱", PROGRESS: "进度"
 };
 export function auditActionLabel(code: string): string {
   const parts = code.split("_");
