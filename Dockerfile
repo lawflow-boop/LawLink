@@ -4,6 +4,7 @@ ARG NODE_IMAGE=node:22-alpine
 
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
+ARG NPM_REGISTRY=https://registry.npmjs.org
 # openssl 必须显式安装（2026-09-21 Docker 部署验证暴露）：node:22-alpine 只带
 # libssl3，不带 openssl 命令行；Prisma 在安装/生成时用它探测 OpenSSL 版本，探测
 # 失败会回退选择 openssl-1.1.x 的引擎二进制，而运行环境只有 libssl3 —— 引擎加载
@@ -11,7 +12,9 @@ WORKDIR /app
 RUN apk add --no-cache libc6-compat openssl
 COPY package*.json ./
 COPY prisma ./prisma
-RUN npm ci
+RUN npm config set registry "${NPM_REGISTRY}" \
+    && npm config set replace-registry-host always \
+    && npm ci
 
 FROM ${NODE_IMAGE} AS builder
 WORKDIR /app
