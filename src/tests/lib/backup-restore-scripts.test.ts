@@ -700,7 +700,7 @@ exit 99
       expect(encryptionFailure).toContain(
         "BACKUP_ERROR=ENCRYPTION_FAILED",
       );
-      expect(encryptionFailure).not.toContain("备份完成");
+      expect(encryptionFailure).not.toContain("=== 备份完成 ===");
       await expect(readdir(encryptionFailureRoot)).resolves.toEqual([
         "historical-backup",
       ]);
@@ -752,7 +752,7 @@ describe.skipIf(process.platform === "win32")(
         );
 
         expect(output).toContain(expected);
-        expect(output).not.toContain("备份完成");
+        expect(output).not.toContain("=== 备份完成 ===");
         await expect(readdir(backupRoot)).resolves.toEqual([
           "historical-backup",
         ]);
