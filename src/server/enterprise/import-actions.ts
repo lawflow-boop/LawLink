@@ -1,6 +1,6 @@
 "use server";
 
-import { z } from "zod";
+import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
 import {
   ENTERPRISE_IMPORT_FILE_TOO_LARGE_MESSAGE,

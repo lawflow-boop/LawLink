@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { isIP } from "node:net";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 const failures = [];
 

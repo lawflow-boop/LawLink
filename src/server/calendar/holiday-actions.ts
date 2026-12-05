@@ -3,7 +3,7 @@
  * 法定放假安排管理（F-5）：仅超级管理员；每年按国务院通知录入一批，
  * 期限引擎据此顺延届满日（src/lib/calendar/holidays.ts）。
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { isSystemAdmin } from "@/lib/auth/system-role";

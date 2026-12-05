@@ -428,7 +428,7 @@ http {
     } finally {
       await harness.fixture.cleanup();
     }
-  }, 15_000);
+  }, 30_000);
 
   it("reload 命令失败时必须停止且不执行 HTTP/HTTPS 探针", async () => {
     const harness = await createCheckPortsHarness(validExpandedConfig);

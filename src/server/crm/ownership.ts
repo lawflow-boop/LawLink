@@ -2,7 +2,7 @@
 
 import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
 import { assertAssignableOwner } from "@/lib/crm/access";
 import { requireCrmSession } from "@/lib/crm/session";

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Prisma } from "@prisma/client";
 import { installmentInput } from "./registration";
 import { actualDate } from "./corrections";

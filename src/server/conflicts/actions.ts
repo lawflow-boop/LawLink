@@ -3,7 +3,7 @@ import { approvalTransaction } from "@/lib/approvals/service";
 import { assertIntakeEditor, intakeState, intakeWorkflowReady, currentActor } from "@/server/intakes/workflow";
 
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { audit } from "@/server/audit";

@@ -1,5 +1,5 @@
 /** 批准与执行终止是不同事实，原批准不被覆盖。 */
-import {randomUUID} from 'node:crypto';import {Prisma} from '@prisma/client';import {z} from 'zod';import {canApproveItem,canExecuteInvoice,approvalAudit} from '@/lib/approvals/service';import {resolveRoleUser} from '@/lib/roles/service';
+import {randomUUID} from 'node:crypto';import {Prisma} from '@prisma/client';import {z} from 'zod/v3';import {canApproveItem,canExecuteInvoice,approvalAudit} from '@/lib/approvals/service';import {resolveRoleUser} from '@/lib/roles/service';
 import { ActionError } from "@/lib/action-error";
 export type ExecutionKind='INVOICE'|'SEAL';
 export async function terminationReady(db:Prisma.TransactionClient){const [r]=await db.$queryRaw<{ready:boolean}[]>`SELECT to_regclass('public."ExecutionTermination"') IS NOT NULL AS ready`;return r?.ready===true;}

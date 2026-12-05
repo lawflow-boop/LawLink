@@ -9,7 +9,7 @@
  * AI 案由推荐、委托合同加密上传。提交后自动携带全部主体发起冲突检索（与收案详情同一入口）。
  */
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { useForm, useFieldArray, FormProvider, useWatch, type FieldErrors, type FieldPath } from "react-hook-form";
+import { useForm, useFieldArray, FormProvider, useWatch, type FieldErrors, type FieldPath, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -183,7 +183,7 @@ export function IntakeWizard({
   const [aiManualOpen, setAiManualOpen] = useState(false);
 
   const methods = useForm<IntakeCreateInput>({
-    resolver: zodResolver(intakeCreateSchema),
+    resolver: zodResolver(intakeCreateSchema) as Resolver<IntakeCreateInput>,
     defaultValues: {
       ...freshDefaults(),
       ownerUserId: session?.user?.id ?? "",

@@ -1,5 +1,5 @@
 'use server';
-import {z} from 'zod';
+import {z} from 'zod/v3';
 import {hasCustomPermission} from '@/lib/roles/catalog';
 import {decryptIdNumber} from '@/lib/clients/id-number-crypto';
 import {readWorkRows} from '@/server/reminders/responsibility';

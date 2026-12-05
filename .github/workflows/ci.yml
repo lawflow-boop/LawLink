@@ -56,7 +56,8 @@ jobs:
         run: npm ci
 
       - name: Audit dependencies
-        run: npm audit
+        # 中危开发工具链问题不阻断发布；高危与严重问题必须清零。
+        run: npm audit --audit-level=high
 
       - name: Generate Prisma client
         run: npm run prisma:generate

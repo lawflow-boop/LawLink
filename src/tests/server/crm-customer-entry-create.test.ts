@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ZodError } from "zod";
+import { ZodError } from "zod/v3";
 import { actionErrorMessage } from "@/lib/action-error";
 
 const mocks = vi.hoisted(() => {

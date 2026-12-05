@@ -1,5 +1,5 @@
 /** 主办交接：接收确认前保留原主办；紧急接管须独立权限。 */
-import {randomUUID} from 'node:crypto';import {Prisma} from '@prisma/client';import {z} from 'zod';
+import {randomUUID} from 'node:crypto';import {Prisma} from '@prisma/client';import {z} from 'zod/v3';
 import {resolveRoleUser} from '@/lib/roles/service';import {scopeFor} from '@/lib/roles/catalog';
 import {assertLiveAssignees,fingerprint,currentActor} from '@/server/intakes/workflow';
 import {readWorkRows,responsibilityReady} from '@/server/reminders/responsibility';

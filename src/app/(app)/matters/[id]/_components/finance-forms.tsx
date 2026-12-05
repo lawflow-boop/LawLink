@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { useForm, useWatch, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 import { Loader2, Paperclip, FileText, Sparkles } from "lucide-react";
@@ -66,7 +66,7 @@ export function AddBillingSheet({
     reset,
     formState: { errors }
   } = useForm<BillingCreateInput>({
-    resolver: zodResolver(billingCreateSchema),
+    resolver: zodResolver(billingCreateSchema) as Resolver<BillingCreateInput>,
     defaultValues: {
       matterId,
       title: "",
@@ -251,7 +251,7 @@ export function AddFeeEntrySheet({
     reset,
     formState: { errors }
   } = useForm<FeeEntryCreateInput>({
-    resolver: zodResolver(feeEntryCreateSchema),
+    resolver: zodResolver(feeEntryCreateSchema) as Resolver<FeeEntryCreateInput>,
     defaultValues: feeEntryDefaults(matterId)
   });
 

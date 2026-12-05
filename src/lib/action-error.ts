@@ -22,7 +22,7 @@ export class ActionError extends Error {
   }
 }
 
-import { ZodError } from "zod";
+import { ZodError } from "zod/v3";
 
 // ZodError 同样经 React Flight 脱敏（2026-09-21 生产实测：schema.parse 的校验失败
 // 在客户端表现为 Minified React error #441）。zod 的 issue message 本仓库全部面向

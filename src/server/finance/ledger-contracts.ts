@@ -106,7 +106,7 @@ export async function cancelAmendmentTx(db:Prisma.TransactionClient,userId:strin
 
 /** 明确既有合同覆盖范围；不改变价款，保留修改审计。 */
 export async function bindContractScopeTx(db:Prisma.TransactionClient,userId:string,input:{billingId:string;revision:number;procedureId:string;state:'COVERED'|'SUPPLEMENT_REQUIRED'|'PENDING_REVIEW';note:string}){
- const {z}=await import('zod');const d=z.object({billingId:z.string().min(1),revision:z.number().int().nonnegative(),procedureId:z.string().cuid(),state:z.enum(['COVERED','SUPPLEMENT_REQUIRED','PENDING_REVIEW']),note:z.string().trim().min(1,'请填写覆盖条款或零收费豁免依据').max(1000)}).parse(input);
+ const {z}=await import('zod/v3');const d=z.object({billingId:z.string().min(1),revision:z.number().int().nonnegative(),procedureId:z.string().cuid(),state:z.enum(['COVERED','SUPPLEMENT_REQUIRED','PENDING_REVIEW']),note:z.string().trim().min(1,'请填写覆盖条款或零收费豁免依据').max(1000)}).parse(input);
  const b=await db.billing.findUniqueOrThrow({where:{id:d.billingId},select:{matterId:true}});await assertLedgerWrite(db,userId,b.matterId,'finance.write',{allowTail:false});
  if(!await db.matter.count({where:{id:b.matterId,...matterAssociationFilter(userId)}}))throw new ActionError('仅本案经办可以确认代理范围');
  await sourceForUpdate(db,d.billingId,d.revision);

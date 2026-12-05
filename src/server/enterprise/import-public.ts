@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 import {
   IMPORT_ERROR_REASON,
   SAFE_IMPORT_REASON_PATTERN,

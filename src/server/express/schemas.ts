@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const expressCreateSchema = z.object({
   trackingNo: z.string().min(6, "单号至少 6 位").max(40),

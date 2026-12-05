@@ -3,7 +3,7 @@ import { roleMutation, checkRoleMutation } from "@/lib/roles/service";
 import { isManager } from "@/lib/permissions";
 
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";

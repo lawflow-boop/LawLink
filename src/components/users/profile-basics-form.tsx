@@ -1,12 +1,12 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { useForm, useWatch, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { toast } from "sonner";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,7 +28,7 @@ export function ProfileBasicsForm({ profile, adminTargetId, isSelf = true, onSav
   const [pending, start] = useTransition();
   const [showPhone, setShowPhone] = useState(false);
   const { register, handleSubmit, control, resetField, setValue, formState: { errors } } = useForm<Values>({
-    resolver: zodResolver(myProfileSchema),
+    resolver: zodResolver(myProfileSchema) as Resolver<Values>,
     defaultValues: { name: profile.name, email: profile.email, phone: undefined, expectedUpdatedAt: profile.updatedAt, currentPassword: "" }
   });
   const emailChanged = useWatch({ control, name: "email" }).trim() !== profile.email;

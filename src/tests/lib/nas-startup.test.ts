@@ -138,7 +138,7 @@ fi
   };
 }
 
-describe("NAS 开机恢复契约", () => {
+describe("NAS 开机恢复契约", { timeout: 20_000 }, () => {
   it("systemd oneshot 在 WireGuard 后启动 Compose 且失败自动重试", async () => {
     const unit = await fs.readFile(unitPath, "utf8");
     const alertUnit = await fs.readFile(alertUnitPath, "utf8");

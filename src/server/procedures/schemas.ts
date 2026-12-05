@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 import { procedureTypeSchema } from "@/server/matters/schemas";
 
 export const procedureEngagementSchema = z.enum(["ENGAGED", "INFORMATIONAL"]);

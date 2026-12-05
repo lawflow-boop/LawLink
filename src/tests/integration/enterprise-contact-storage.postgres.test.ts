@@ -113,7 +113,7 @@ async function createEnterpriseFixture() {
       ${id}, ${"企业联系集成测试"}, ${"企业联系集成测试"},
       ${"test-encrypted-uscc"},
       ${createHash("sha256").update(id).digest("hex")},
-      ${"TEST"}, ${"MANUAL"}, CURRENT_TIMESTAMP
+      ${"TEST"}, ${"MANUAL"}::"EnterpriseSourceType", CURRENT_TIMESTAMP
     )
   `;
   return id;

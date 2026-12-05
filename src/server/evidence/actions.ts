@@ -11,7 +11,7 @@
  * matters.read（assertCanReadMatter，含团队只读授权）。
  * UI 入口待 A 线接入（报告 §6.3 第二阶段做报告内嵌引用）。
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { auditTx } from "@/server/audit";

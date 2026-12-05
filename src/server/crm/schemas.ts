@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 
 const EFFECTIVE_SUMMARY_OUTCOMES = new Set([
   "CONNECTED",

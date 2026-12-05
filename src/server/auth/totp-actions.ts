@@ -5,7 +5,7 @@
  * secret 以 AES-GCM（复用附件密钥）加密存 User.totpSecret，格式 iv.authTag.ct（base64）；
  * 恢复码只存 sha256 哈希，核销即从数组移除。
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { auditTx } from "@/server/audit";

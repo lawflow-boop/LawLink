@@ -1,5 +1,5 @@
 import { PERSON_ID_TYPES, personIdError } from "@/lib/clients/person-id";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const matterCategorySchema = z.enum([
   "CIVIL_COMMERCIAL",

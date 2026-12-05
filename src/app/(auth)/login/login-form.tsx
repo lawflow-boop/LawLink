@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2, AlertCircle, Mail, LockKeyhole, ShieldCheck } from "lucide-react";
@@ -31,7 +31,7 @@ export function LoginForm() {
     handleSubmit,
     formState: { errors, isSubmitting }
   } = useForm<FormValues>({
-    resolver: zodResolver(schema)
+    resolver: zodResolver(schema) as Resolver<FormValues>
   });
 
   async function onSubmit(values: FormValues) {

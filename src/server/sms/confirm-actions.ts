@@ -5,7 +5,7 @@
  * 同批无冲突建议一次确认，应用原子提交（单项失败整批回滚，可重试）。
  * AI 只准备建议；正式业务变更仅在本 action 生效。缴费类通知只建待办，不自动记财务。
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Prisma, type SmsSuggestion } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
 

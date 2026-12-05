@@ -3,7 +3,7 @@ import {
   normalizeDialableContactPhone,
   normalizeIndividualInputPhone,
 } from "@/lib/enterprise/contact-phone";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const INDIVIDUAL_DUPLICATE_INPUT_INVALID =
   "请至少填写姓名或有效手机号";

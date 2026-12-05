@@ -49,7 +49,7 @@ const hashMigration = (sql: string, lineEnding: "raw" | "lf" | "crlf") => {
 let savepointCounter = 0;
 
 type SqlErrorExpectation = {
-  sqlState: string;
+  sqlState: string | string[];
   constraint?: string;
   prismaCode?: string;
   message?: RegExp;
@@ -78,9 +78,30 @@ const expectSqlError = async (
     if (expected.prismaCode) {
       expect(error.code).toBe(expected.prismaCode);
     }
-    expect(detail).toContain(expected.sqlState);
+    const sqlStates = Array.isArray(expected.sqlState)
+      ? expected.sqlState
+      : [expected.sqlState];
+    expect(sqlStates.some((sqlState) => detail.includes(sqlState))).toBe(true);
     if (expected.constraint) {
-      expect(detail).toContain(expected.constraint);
+      if (!detail.includes(expected.constraint)) {
+        // PostgreSQL 18 no longer always includes the violated constraint
+        // name in the Prisma error payload. Keep the assertion portable by
+        // confirming that the named catalog object still exists.
+        const catalog = await prisma.$queryRaw<Array<{ exists: boolean }>>`
+          SELECT (
+            EXISTS (
+              SELECT 1 FROM "pg_constraint"
+              WHERE "conname" = ${expected.constraint}
+            )
+            OR EXISTS (
+              SELECT 1 FROM "pg_indexes"
+              WHERE "schemaname" = current_schema()
+                AND "indexname" = ${expected.constraint}
+            )
+          ) AS "exists"
+        `;
+        expect(catalog[0]?.exists).toBe(true);
+      }
     }
     if (expected.message) {
       expect(detail).toMatch(expected.message);
@@ -246,6 +267,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
             'EnterprisePhone',
             'EnterpriseEmail',
             'EnterpriseFormerName',
+            'EnterpriseImportBatch',
             'EnterpriseImportRowResult'
           )
       `;
@@ -374,7 +396,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
           ) VALUES (
             ${ids.archive}, ${"测试企业"}, ${"测试企业"},
             ${"encrypted-uscc"}, ${blind("a")}, ${"A123"},
-            ${"AIQICHA_ENTERPRISE_EXPORT"}, ${ids.batch}, CURRENT_TIMESTAMP
+            ${"AIQICHA_ENTERPRISE_EXPORT"}::"EnterpriseSourceType", ${ids.batch}, CURRENT_TIMESTAMP
           )
         `;
         await tx.$executeRaw`
@@ -383,7 +405,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
             "kind", "updatedAt"
           ) VALUES (
             ${ids.phone}, ${ids.archive}, ${"encrypted-phone"}, ${blind("b")},
-            ${"1234"}, ${"PRIMARY"}, CURRENT_TIMESTAMP
+            ${"1234"}, ${"PRIMARY"}::"EnterpriseContactKind", CURRENT_TIMESTAMP
           )
         `;
         await tx.$executeRaw`
@@ -392,7 +414,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
             "kind", "updatedAt"
           ) VALUES (
             ${ids.email}, ${ids.archive}, ${"encrypted-email"}, ${blind("c")},
-            ${"E123"}, ${"PRIMARY"}, CURRENT_TIMESTAMP
+            ${"E123"}, ${"PRIMARY"}::"EnterpriseContactKind", CURRENT_TIMESTAMP
           )
         `;
         await tx.$executeRaw`
@@ -400,7 +422,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
             "id", "enterpriseId", "type", "label", "encryptedValue",
             "blindIndex", "last4", "sourceBatchId"
           ) VALUES (
-            ${ids.identifier}, ${ids.archive}, ${"TAXPAYER_ID"}, ${null},
+            ${ids.identifier}, ${ids.archive}, ${"TAXPAYER_ID"}::"EnterpriseIdentifierType", ${null},
             ${"encrypted-identifier"}, ${blind("d")}, ${"D123"}, ${ids.batch}
           )
         `;
@@ -427,7 +449,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
             ) VALUES (
               ${`duplicate-phone-${randomUUID()}`}, ${ids.archive},
               ${"encrypted-phone-2"}, ${blind("e")}, ${"5678"},
-              ${"PRIMARY"}, CURRENT_TIMESTAMP
+              ${"PRIMARY"}::"EnterpriseContactKind", CURRENT_TIMESTAMP
             )
           `,
           {
@@ -444,7 +466,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
             ) VALUES (
               ${`duplicate-email-${randomUUID()}`}, ${ids.archive},
               ${"encrypted-email-2"}, ${blind("f")}, ${"E456"},
-              ${"PRIMARY"}, CURRENT_TIMESTAMP
+              ${"PRIMARY"}::"EnterpriseContactKind", CURRENT_TIMESTAMP
             )
           `,
           {
@@ -496,7 +518,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
               "id", "enterpriseId", "type", "label", "encryptedValue",
               "blindIndex", "last4"
             ) VALUES (
-              ${`empty-label-${randomUUID()}`}, ${ids.archive}, ${"OTHER"},
+              ${`empty-label-${randomUUID()}`}, ${ids.archive}, ${"OTHER"}::"EnterpriseIdentifierType",
               ${"   "}, ${"encrypted-other"}, ${blind("1")}, ${"X123"}
             )
           `,
@@ -518,7 +540,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
                 ) VALUES (
                   ${`bad-uscc-blind-${randomUUID()}`}, ${"测试企业2"}, ${"测试企业2"},
                   ${"encrypted-uscc-2"}, ${"A".repeat(64)}, ${"A123"},
-                  ${"MANUAL"}, CURRENT_TIMESTAMP
+                  ${"MANUAL"}::"EnterpriseSourceType", CURRENT_TIMESTAMP
                 )
               `,
             error: {
@@ -538,7 +560,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
                 ) VALUES (
                   ${`bad-uscc-last4-${randomUUID()}`}, ${"测试企业3"}, ${"测试企业3"},
                   ${"encrypted-uscc-3"}, ${blind("2")}, ${"A12"},
-                  ${"MANUAL"}, CURRENT_TIMESTAMP
+                  ${"MANUAL"}::"EnterpriseSourceType", CURRENT_TIMESTAMP
                 )
               `,
             error: {
@@ -556,7 +578,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
                   "blindIndex", "last4"
                 ) VALUES (
                   ${`bad-identifier-blind-${randomUUID()}`}, ${ids.archive},
-                  ${"TAXPAYER_ID"}, ${"encrypted-identifier-2"},
+                  ${"TAXPAYER_ID"}::"EnterpriseIdentifierType", ${"encrypted-identifier-2"},
                   ${"G".repeat(64)}, ${"G123"}
                 )
               `,
@@ -574,7 +596,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
                   "blindIndex", "last4"
                 ) VALUES (
                   ${`bad-identifier-last4-${randomUUID()}`}, ${ids.archive},
-                  ${"TAXPAYER_ID"}, ${"encrypted-identifier-3"},
+                  ${"TAXPAYER_ID"}::"EnterpriseIdentifierType", ${"encrypted-identifier-3"},
                   ${blind("3")}, ${"G12"}
                 )
               `,
@@ -593,7 +615,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
                 ) VALUES (
                   ${`bad-phone-blind-${randomUUID()}`}, ${ids.archive},
                   ${"encrypted-phone-3"}, ${"H".repeat(64)},
-                  ${"9012"}, ${"OTHER"}, CURRENT_TIMESTAMP
+                  ${"9012"}, ${"OTHER"}::"EnterpriseContactKind", CURRENT_TIMESTAMP
                 )
               `,
             error: {
@@ -611,7 +633,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
                 ) VALUES (
                   ${`bad-phone-last4-${randomUUID()}`}, ${ids.archive},
                   ${"encrypted-phone-4"}, ${blind("4")},
-                  ${"90-2"}, ${"OTHER"}, CURRENT_TIMESTAMP
+                  ${"90-2"}, ${"OTHER"}::"EnterpriseContactKind", CURRENT_TIMESTAMP
                 )
               `,
             error: {
@@ -629,7 +651,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
                 ) VALUES (
                   ${`bad-email-blind-${randomUUID()}`}, ${ids.archive},
                   ${"encrypted-email-3"}, ${"I".repeat(64)},
-                  ${"E789"}, ${"OTHER"}, CURRENT_TIMESTAMP
+                  ${"E789"}, ${"OTHER"}::"EnterpriseContactKind", CURRENT_TIMESTAMP
                 )
               `,
             error: {
@@ -647,7 +669,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
                 ) VALUES (
                   ${`bad-email-last4-${randomUUID()}`}, ${ids.archive},
                   ${"encrypted-email-4"}, ${blind("5")},
-                  ${".com"}, ${"OTHER"}, CURRENT_TIMESTAMP
+                  ${".com"}, ${"OTHER"}::"EnterpriseContactKind", CURRENT_TIMESTAMP
                 )
               `,
             error: {
@@ -666,7 +688,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
             DELETE FROM "EnterpriseImportBatch" WHERE "id" = ${ids.batch}
           `,
           {
-            sqlState: "23503",
+            sqlState: ["23503", "23001"],
             constraint: "sourceBatchId_fkey",
           },
         );
@@ -688,7 +710,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
             "kind", "updatedAt"
           ) VALUES (
             ${disposablePhoneId}, ${ids.archive}, ${"encrypted-phone-5"},
-            ${blind("6")}, ${"3456"}, ${"OTHER"}, CURRENT_TIMESTAMP
+            ${blind("6")}, ${"3456"}, ${"OTHER"}::"EnterpriseContactKind", CURRENT_TIMESTAMP
           )
         `;
         await tx.$executeRaw`

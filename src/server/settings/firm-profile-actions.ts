@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z } from "zod/v3";
 import type { MatterCategory } from "@prisma/client";
 
 import { requireSystemAdmin } from "@/lib/auth/session";

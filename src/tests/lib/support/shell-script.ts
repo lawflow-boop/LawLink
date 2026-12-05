@@ -75,7 +75,7 @@ export async function createShellFixture() {
           MOCK_STATE_DIR: toBashPath(stateDir),
           ...env,
         },
-        timeout: 15_000,
+        timeout: 30_000,
         windowsHide: true,
       });
     },

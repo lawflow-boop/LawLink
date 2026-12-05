@@ -10,7 +10,7 @@ import { selfConfirmEligible } from "@/lib/approvals/self-confirm";
 
 import { revalidatePath } from "next/cache";
 import { verifyCheckoutToken } from "@/lib/desktop/checkout-token";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";

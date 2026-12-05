@@ -1,7 +1,7 @@
 "use server";
 import {adjustInvoiceTx,invoiceAdjustmentInput,invoiceAdjustmentReady} from "@/server/invoices/adjustments";
 import { scopeFor } from "@/lib/roles/catalog";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { actionErrorMessage } from "@/lib/action-error";
 import { bindContractScopeTx,draftAmendmentTx,activateAmendmentTx,cancelAmendmentTx } from "./ledger-contracts";
 import type { ContractTermsInput } from "@/lib/finance/contracts";

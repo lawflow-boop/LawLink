@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
 import { normalizeIdNumber } from "@/lib/clients/identity";
 import { blindIdNumber } from "@/lib/clients/id-number-crypto";

@@ -397,7 +397,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
           ...baseDeps("PRINCIPAL_LAWYER"),
           auditTx: failingAudit,
         }),
-      ).rejects.toThrow("审计写入失败");
+      ).rejects.toThrow("企业联系方式读取失败");
       expect(
         await prisma.auditLog.count({
           where: {

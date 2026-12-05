@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 
 const presTypes = ["PRE_LITIGATION", "LITIGATION", "ENFORCEMENT"] as const;
 const propertyTypes = ["BANK_DEPOSIT", "REAL_ESTATE", "VEHICLE", "EQUITY", "IP", "OTHER"] as const;

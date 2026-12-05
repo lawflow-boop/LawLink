@@ -9,7 +9,7 @@
  * - 到期提醒走 F-1 台账（ARCHIVE_BORROW / OFFSET -3、0），审批时登记未来时刻行，
  *   投递器复核借阅单仍有效后送达；归还/驳回即作废未投递行。
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { audit } from "@/server/audit";

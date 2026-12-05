@@ -9,7 +9,7 @@ import { roleMutation } from "@/lib/roles/service";
  * - pinned + 未过期 + 未归档的公告显示为顶部 banner
  */
 import { customOrLegacy, type RoleUser } from "@/lib/roles/catalog";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { requireSession } from "@/lib/auth/session";

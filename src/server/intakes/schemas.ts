@@ -1,5 +1,5 @@
 import { ALL_CLIENT_ID_TYPES } from "@/lib/clients/person-id";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { matterCategorySchema, partyInputSchema, procedureTypeSchema } from "@/server/matters/schemas";
 
 export const intakeStatusSchema = z.enum([

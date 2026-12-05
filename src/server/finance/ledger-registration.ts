@@ -1,7 +1,7 @@
 /** 财务登记与确认的事务内服务；调用者必须使用 Serializable 事务。 */
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { billingRegistrationInput, receiptRegistrationInput, billingSignInput, conditionInput, type BillingRegistration, type ReceiptRegistration } from "@/lib/finance/registration";
 import type { MoneyKind } from "@/lib/finance/ledger-labels";
 import { requireFinanceLedger } from "./ledger-storage";

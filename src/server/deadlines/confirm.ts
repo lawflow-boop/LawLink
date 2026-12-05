@@ -8,7 +8,7 @@
  * 现阶段没有自动重算引擎——保护规则先行落地：任何批量/规则侧更新
  * 必须跳过 CONFIRMED/ADJUSTED 期限（assertDeadlineRecalcWritable）。
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { auditTx } from "@/server/audit";
