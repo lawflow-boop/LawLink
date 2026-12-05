@@ -1,0 +1,99 @@
+# 销售快捷建档桌面与手机验收
+
+- 验收时间：2026-12-05（Asia/Shanghai）
+- 分支：`feature/client-crm-mobile-pool`
+- 验收基线：`ffb39b36247229283f9da2e368a5dbf2670a2246`
+- 浏览器：GEO browser / ego lite 2.2.1
+- 视口：桌面 `1440 × 900`；手机 `390 × 844`（设备像素比 2）
+- 应用：本地生产构建 `http://127.0.0.1:3102`
+- 数据库：隔离 PostgreSQL schema `crm_ui_test_944f8aef424796cfa8a5`
+- 数据：仅使用带「Task16 合成」标识的企业、客户、销售机会和测试账号
+
+## 权限与 HTTP 结果
+
+| 账号/权限 | 路径 | 结果 |
+|---|---|---:|
+| 未登录 | `/` | 307 → `/login?callbackUrl=%2F` |
+| 未登录 | `/crm/customers/new` | 307 → `/login?callbackUrl=%2Fcrm%2Fcustomers%2Fnew` |
+| 内置客户顾问 | `/crm/customers/new` | 200，显示“新增客户” |
+| 内置谈案助理 | `/crm/customers/new` | 200，显示“新增客户” |
+| CUSTOM `crm.read + crm.write + enterprise.read` | `/crm/customers/new` | 200，企业/个人均可选 |
+| CUSTOM `crm.read + crm.write` | `/crm/customers/new` | 200，个人可用，企业明确禁用 |
+| CUSTOM `crm.write` only | `/crm/customers/new` | 403，`data-forbidden-boundary="route-group"` |
+| CUSTOM `crm.read` only | `/crm/customers/new` | 403，`data-forbidden-boundary="crm-segment"` |
+
+write-only 的父级 403 页面只提供“返回工作台”。实际点击后返回 `/`，未再次进入 CRM 403，也没有“返回销售机会”回路。read-only 的深层 403 同时提供“返回销售机会”和“返回首页”，不渲染新增客户表单。
+
+## 桌面端
+
+1. 销售机会页显示“新增客户”入口；已领取机会的联系人显示销售机会联系人快照 `13600000033`，而不是客户主电话 `13900000003`。
+2. 企业搜索已验证企业名称、完整电话、统一社会信用代码和法定代表人四种检索方式。
+3. 服务端可信预览显示企业名称、USCC、法人、登记状态、完整长注册地址、行业和掩码企业电话；联系人姓名、电话保持可编辑。
+4. 新建企业客户成功，跳转到新销售机会详情；联系人快照保存为 `+8613800000000;ext=123`，拨号链接包含相同分机号。
+5. 已有客户企业显示“已有客户档案，可复用”。
+6. 本人跟进企业显示“继续跟进”；提交后返回原销售机会，联系人快照被更新，没有新建第二条机会。
+7. 他人跟进企业不可选择，不显示其他销售负责人。
+8. 停用客户和多客户档案均明确阻断，不显示可提交操作。
+9. 公海机会领取前不显示联系人姓名、联系人电话或客户电话，也不生成 `tel:` 链接；页面显示“领取后查看”。
+
+截图：
+
+- [销售机会页](./assets/task16-desktop-leads.png)
+- [企业名称搜索](./assets/task16-enterprise-search-name.png)
+- [企业可信预览](./assets/task16-enterprise-preview-desktop.png)
+- [新客户与销售机会创建成功](./assets/task16-created-lead-desktop.png)
+- [本人已有机会跳转](./assets/task16-own-open-redirect.png)
+- [多客户阻断](./assets/task16-multiple-clients-blocked.png)
+- [公海联系方式隐藏](./assets/task16-pool-privacy.png)
+
+## 手机端
+
+1. 390px 下单列布局生效，底部固定提交栏位于移动导航上方，内容区为提交栏和安全区预留空间。
+2. 焦点进入手机号输入框并将可用视口缩至 560px 后，固定提交栏仍完整可见。
+3. 强重复“姓名 + 手机号均匹配”要求选择已有客户，不提供“仍按新客户创建”的绕过路径。
+4. 弱重复显示“可能重复”和“仍按新客户创建”；确认后成功创建新客户和销售机会。
+5. 长注册地址在手机端可正常折行和纵向滚动，没有水平溢出。
+6. 原生日期时间控件可聚焦；自动化环境无法可靠驱动 Chromium 日期分段控件，因此时区换算使用 Task13 的自动化测试验证：`2026-12-10T09:30` 按 Asia/Shanghai 解析为 `2026-12-10T01:30:00.000Z`。
+
+截图：
+
+- [手机个人客户表单](./assets/task16-mobile-personal.png)
+- [手机强/弱重复确认](./assets/task16-mobile-strong-duplicate.png)
+
+## 离线
+
+在已加载的个人客户页面将通过 CDP 切为离线后：
+
+- `navigator.onLine === false`
+- 页面显示“新增客户需要联网完成”
+- 提交按钮为原生禁用状态
+- 未生成 `operationId`
+- 未调用新增客户 Server Action
+- `indexedDB.databases()` 为空，没有客户草稿或待同步记录
+
+截图：
+
+- [手机离线状态](./assets/task16-mobile-offline.png)
+
+## 权限页面截图
+
+- [内置谈案助理 200](./assets/task16-case-consultant-200.png)
+- [自定义读写+企业 200](./assets/task16-custom-rw-enterprise-200.png)
+- [自定义读写无企业个人可用](./assets/task16-custom-rw-no-enterprise-200.png)
+- [write-only route-group 403](./assets/task16-write-only-403-route-group.png)
+- [read-only crm-segment 403](./assets/task16-read-only-403-crm-segment.png)
+
+## 环境隔离与残留
+
+- 使用随机测试 schema，完整应用 11 个迁移，共 99 张表。
+- 运行时角色仅拥有测试 schema 写权限，对 `public` 表 DML 权限为 0。
+- 为复用 `public` 中的 `pg_trgm` 扩展，测试运行时角色的 `search_path` 固定为 `测试 schema, public`。
+- 验收前后 `public` 保持 25 张表，指纹 `bb177720350eb511a7059f8ecc872258` 未变化。
+- 浏览器不保存企业检索结果、客户草稿或操作编号到 localStorage/IndexedDB。
+- 本次未部署腾讯云，也未修改现有 public 业务数据。
+
+## 剩余风险
+
+- 手机键盘采用视口收缩模拟，而非真实 iOS/Android 软键盘；Task17 仍应在目标安卓设备做一次真机点击与键盘收展检查。
+- GEO 自动化不能可靠操作 Chromium 原生 `datetime-local` 日期分段和浏览器密码/通知提示；交付规范已要求此类提示统一选择“否/不允许”。
+- 隔离 schema 是本地 PostgreSQL 18，CI 使用 PostgreSQL 16；真实并发和事务矩阵另由 Task15 的 PostgreSQL 测试门禁覆盖。
