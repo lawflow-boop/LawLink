@@ -2056,6 +2056,8 @@ git commit -m "docs: verify sales customer quick create"
   `src/tests/lib/enterprise-ci-workflow.test.ts`,
   `src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts`, and
   verification documentation when the CI gate or release evidence changes.
+- Create:
+  `docs/verification/2026-12-04-sales-customer-release-handoff.md`.
 
 **Step 1: Run all related suites**
 
@@ -2499,4 +2501,42 @@ Report:
 - deployment status
 
 Do not deploy without a new explicit user instruction containing “部署”.
+
+### Task17 Execution Evidence (2026-12-05)
+
+- Verification baseline:
+  `feature/client-crm-mobile-pool` at
+  `d686450b1ebf39085a0e30dfbe6fe2c7dff08a47`.
+- Planned related suite: 24 files and 377 tests passed with default file
+  parallelism; no test or subprocess timeout occurred.
+- Windows cleanup gate rerun: 3 files and 10 tests passed. Absent, empty, and
+  nonempty environment restoration plus nested junction refusal all passed.
+- Task10 routed permission gate rerun: 8 files and 31 tests passed against the
+  real `CrmLayout` and page guard, including write-only parent rejection,
+  write-only direct page rejection, and read-only page rejection.
+- Real PostgreSQL runner: random schema
+  `crm_counter_test_67ec8758bf63d15d`, all 11 migrations applied,
+  `1 passed` file, `20 passed` tests, zero skipped. The runner reported
+  `CRM_COUNTER_SCHEMA_REMOVED`, `CRM_COUNTER_SCHEMA_PATTERN_REMAINING=0`,
+  `CRM_PUBLIC_BUSINESS_TABLES_UNCHANGED=true`, and
+  `CRM_TEST_ENV_RESTORED=true`. Independent read-only checks found zero
+  `crm_counter_test_%` schemas and 25 `public` tables.
+- Static checks: Next `typegen`, `tsc --noEmit`, and ESLint passed using the
+  asserted `.next-dev` cleanup path.
+- Production build: `npx.cmd next build --webpack` passed with a random,
+  never-printed 32-byte temporary `STORAGE_ENCRYPTION_KEY` and isolated
+  `.next-build`. The route table included `├ ƒ /crm/customers/new`; app path
+  evidence was `/(app)/crm/customers/new/page`. Production static chunks
+  included `app/(app)/forbidden-*.js` and `app/(app)/crm/forbidden-*.js`.
+  The build output contained both `route-group` and `crm-segment` markers.
+  `.next-dev` and `.next-build` were removed after capturing this text.
+- Task16 committed HTTP evidence: four allowed identities returned 200 with
+  create shells, write-only returned 403 at `route-group`, read-only returned
+  403 at `crm-segment`, and anonymous navigation returned 307 to
+  `/login?callbackUrl=%2Fcrm%2Fcustomers%2Fnew`.
+- CI workflow: YAML parsed successfully; the exact generic exclusion command
+  precedes the dedicated PostgreSQL runner; build follows both; job timeout is
+  30 minutes. `enterprise-ci-workflow.test.ts` passed 4/4.
+- Release handoff:
+  `docs/verification/2026-12-04-sales-customer-release-handoff.md`.
 
