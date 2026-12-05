@@ -1798,6 +1798,7 @@ git commit -m "test: verify sales customer concurrency"
 **Files:**
 
 - Create: `docs/verification/2026-12-04-sales-customer-quick-create.md`
+- Create: `docs/verification/assets/task16-http-matrix.json`
 
 **Step 1: Run the app**
 
@@ -2025,6 +2026,10 @@ page test that directly mocks the CRM permission function.
 
 Write:
 
+- machine-readable HTTP matrix in
+  `docs/verification/assets/task16-http-matrix.json`, including the build
+  commit, response status/location, forbidden-boundary evidence, create-shell
+  detection, body-text phrases, and response-body hashes
 - viewport sizes
 - test identities/roles
 - HTTP status for allowed 200, authenticated 403 and unauthenticated redirect

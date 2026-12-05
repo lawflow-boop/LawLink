@@ -5,8 +5,9 @@
 - 验收基线：`7c137cfe47afe337a4cafaa853bf3d60fe1d3c0f`
 - 浏览器：GEO browser / ego lite 2.2.1
 - 视口：桌面 `1440 × 900`；手机 `390 × 844`（设备像素比 2）
-- 每个桌面/手机截图均在该 GEO 进程内重新设置视口；桌面截图 PNG 内容宽
-  `1432px`（扣除滚动条），手机截图内容宽 `391px`。
+- 每个桌面/手机截图均在该 GEO 进程内重新设置视口；桌面内容宽为
+  `1432px`（页面有纵向滚动条）或 `1441px`（无纵向滚动条），手机内容宽
+  `391px`。
 - 应用：本地生产构建 `http://127.0.0.1:3102`
 - 数据库：隔离 PostgreSQL schema `crm_ui_test_944f8aef424796cfa8a5`
 - 数据：仅使用带「Task16 合成」标识的企业、客户、销售机会和测试账号
@@ -25,6 +26,9 @@
 | CUSTOM `crm.read` only | `/crm/customers/new` | 403，`data-forbidden-boundary="crm-segment"` |
 
 write-only 的父级 403 页面只提供“返回工作台”。实际点击后返回 `/`，未再次进入 CRM 403，也没有“返回销售机会”回路。read-only 的深层 403 同时提供“返回销售机会”和“返回首页”，不渲染新增客户表单。
+
+最终响应状态、Location、边界标记、创建页 Shell 和 JSON SHA-256 已持久化为
+[HTTP 矩阵原始证据](./assets/task16-http-matrix.json)。
 
 ## 桌面端
 
@@ -62,6 +66,7 @@ write-only 的父级 403 页面只提供“返回工作台”。实际点击后�
 
 - [手机个人客户表单](./assets/task16-mobile-personal.png)
 - [手机强/弱重复确认](./assets/task16-mobile-strong-duplicate.png)
+- [手机弱重复确认后创建成功](./assets/task16-mobile-created-lead.png)
 - [手机企业长地址预览](./assets/task16-mobile-enterprise-preview.png)
 
 ## 离线
@@ -102,3 +107,6 @@ write-only 的父级 403 页面只提供“返回工作台”。实际点击后�
 - 手机键盘采用视口收缩模拟，而非真实 iOS/Android 软键盘；Task17 仍应在目标安卓设备做一次真机点击与键盘收展检查。
 - GEO 自动化不能可靠操作 Chromium 原生 `datetime-local` 日期分段和浏览器密码/通知提示；交付规范已要求此类提示统一选择“否/不允许”。
 - 隔离 schema 是本地 PostgreSQL 18，CI 使用 PostgreSQL 16；真实并发和事务矩阵另由 Task15 的 PostgreSQL 测试门禁覆盖。
+- 企业法人中文检索新增了精确、前缀和包含回退，PostgreSQL `C` locale
+  下可正常工作；大面积数据时 `%keyword%` 回退可能顺序扫描。生产规模上线前
+  应按真实企业量压测，并评估表达式索引、规范化检索键或扫描超时。
