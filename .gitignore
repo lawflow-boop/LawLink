@@ -13,6 +13,7 @@ storage/*
 coverage
 dist
 *.log
+!docs/verification/assets/task17-postgres-evidence.log
 .playwright-cli/
 
 # macOS

@@ -270,6 +270,36 @@ describe("企业导入入口契约", () => {
 });
 
 describe("企业导入构建上下文", () => {
+  it("本地临时目录、Next 生成物和日志不进入 Docker build context", async () => {
+    const rules = (
+      await readFile(path.join(process.cwd(), ".dockerignore"), "utf8")
+    )
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+
+    expect(rules).toEqual(
+      expect.arrayContaining([
+        ".tmp/",
+        ".next/",
+        ".next-dev/",
+        ".next-build/",
+        ".next-*/",
+        "*.log",
+        "**/*.log",
+        "tsconfig.tsbuildinfo",
+      ]),
+    );
+    for (const source of [
+      "Dockerfile",
+      "src/app/(app)/crm/customers/new/page.tsx",
+      "src/server/crm/customer-entry/create.ts",
+      "prisma/schema.prisma",
+    ]) {
+      expect(rules).not.toContain(source);
+    }
+  });
+
   it("imports/ 同时被 Git 与 Docker build context 排除", async () => {
     const ignored = execFileSync(
       "git",

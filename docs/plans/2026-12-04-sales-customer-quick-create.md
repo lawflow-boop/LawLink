@@ -2056,8 +2056,12 @@ git commit -m "docs: verify sales customer quick create"
   `src/tests/lib/enterprise-ci-workflow.test.ts`,
   `src/tests/lib/sales-customer-task10-next-cleanup-plan.test.ts`, and
   verification documentation when the CI gate or release evidence changes.
+- Update: `.dockerignore`, `.gitignore`, and
+  `src/tests/server/enterprise-import.test.ts` for Docker build-context
+  exclusions and the single committed PostgreSQL evidence log.
 - Create:
-  `docs/verification/2026-12-04-sales-customer-release-handoff.md`.
+  `docs/verification/2026-12-04-sales-customer-release-handoff.md` and
+  `docs/verification/assets/task17-postgres-evidence.log`.
 
 **Step 1: Run all related suites**
 
@@ -2113,12 +2117,19 @@ runner contract test verifies that the child's `DATABASE_URL` and
 `CRM_COUNTER_TEST_DATABASE_URL` both equal the generated test URL, credentials
 are redacted, and timeout/kill plans are safe.
 
-GitHub Actions must use the same two-step gate after typecheck and before build:
-run the exact generic command above, then
-`npm run test:crm-customer-entry-postgres`. The CI job timeout must be 30
-minutes so the generic suite plus the isolated full-CRM PostgreSQL runner both
-complete. The generic step must not use `CRM_COUNTER_TEST_DATABASE_URL`; the
-runner creates and owns the random schema.
+GitHub Actions intentionally uses a stricter two-step gate after typecheck and
+before build: the full Vitest suite excluding only the dedicated CRM
+PostgreSQL file, followed by
+`npm run test:crm-customer-entry-postgres`. The full exclusion command is a
+superset of the 24-file related command above and is accepted as the CI gate.
+The local 24-file run is focused release evidence, not a substitute for remote
+CI. The CI job timeout must be 30 minutes so the generic suite plus the isolated
+full-CRM PostgreSQL runner both complete. The generic step must not use
+`CRM_COUNTER_TEST_DATABASE_URL`; the runner creates and owns the random schema.
+
+Remote CI cannot be green until an explicitly authorized push/PR runs the
+workflow. A successful push/PR workflow on the final release commit is a
+required release gate before any NAS deployment.
 
 **Step 2: Complete the Windows PowerShell cleanup gate**
 
@@ -2507,6 +2518,9 @@ Do not deploy without a new explicit user instruction containing “部署”.
 - Verification baseline:
   `feature/client-crm-mobile-pool` at
   `d686450b1ebf39085a0e30dfbe6fe2c7dff08a47`.
+- Docs-only Task17 baseline:
+  `495e478bb9b76f73573a410fa809fbadbd02c114`; the release-control revision is
+  the later docs/config/log commit whose immutable SHA is reported after commit.
 - Planned related suite: 24 files and 377 tests passed with default file
   parallelism; no test or subprocess timeout occurred.
 - Windows cleanup gate rerun: 3 files and 10 tests passed. Absent, empty, and
@@ -2514,15 +2528,19 @@ Do not deploy without a new explicit user instruction containing “部署”.
 - Task10 routed permission gate rerun: 8 files and 31 tests passed against the
   real `CrmLayout` and page guard, including write-only parent rejection,
   write-only direct page rejection, and read-only page rejection.
-- Real PostgreSQL runner: random schema
-  `crm_counter_test_67ec8758bf63d15d`, all 11 migrations applied,
+- Real PostgreSQL runner: UTC `2026-12-05T03:26:52.718Z`, PostgreSQL `18.1`,
+  random schema `crm_counter_test_64519dc0e5ff9d55`, all 11 migrations applied,
   `1 passed` file, `20 passed` tests, zero skipped. The runner reported
   `CRM_COUNTER_SCHEMA_REMOVED`, `CRM_COUNTER_SCHEMA_PATTERN_REMAINING=0`,
   `CRM_PUBLIC_BUSINESS_TABLES_UNCHANGED=true`, and
-  `CRM_TEST_ENV_RESTORED=true`. Independent read-only checks found zero
-  `crm_counter_test_%` schemas and 25 `public` tables.
+  `CRM_TEST_ENV_RESTORED=true`, with exit code 0. Sanitized raw evidence is
+  `docs/verification/assets/task17-postgres-evidence.log`.
 - Static checks: Next `typegen`, `tsc --noEmit`, and ESLint passed using the
   asserted `.next-dev` cleanup path.
+- Docker build context: `.dockerignore` excludes `.tmp/`, `.next/`,
+  `.next-dev/`, `.next-build/`, `.next-*/`, `tsconfig.tsbuildinfo`, and nested
+  logs while retaining source paths. The existing
+  `enterprise-import.test.ts` build-context gate passed.
 - Production build: `npx.cmd next build --webpack` passed with a random,
   never-printed 32-byte temporary `STORAGE_ENCRYPTION_KEY` and isolated
   `.next-build`. The route table included `├ ƒ /crm/customers/new`; app path
@@ -2534,9 +2552,12 @@ Do not deploy without a new explicit user instruction containing “部署”.
   create shells, write-only returned 403 at `route-group`, read-only returned
   403 at `crm-segment`, and anonymous navigation returned 307 to
   `/login?callbackUrl=%2Fcrm%2Fcustomers%2Fnew`.
-- CI workflow: YAML parsed successfully; the exact generic exclusion command
+- CI workflow: YAML parsed successfully; the full Vitest exclusion command
   precedes the dedicated PostgreSQL runner; build follows both; job timeout is
-  30 minutes. `enterprise-ci-workflow.test.ts` passed 4/4.
+  30 minutes. `enterprise-ci-workflow.test.ts` passed 4/4 locally. This command
+  is stricter than the 24-file related suite. Remote CI has not run because the
+  branch was not pushed; an authorized push/PR with a green final-commit
+  workflow remains a mandatory pre-deployment gate.
 - Release handoff:
   `docs/verification/2026-12-04-sales-customer-release-handoff.md`.
 
