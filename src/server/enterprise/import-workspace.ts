@@ -527,6 +527,7 @@ export interface JanitorResult {
 type SidecarReadResult =
   | { status: "missing" }
   | { status: "invalid" }
+  | { status: "unsafe" }
   | { status: "valid"; sidecar: AbandonedSidecar };
 
 async function readAbandonedSidecar(
@@ -549,13 +550,11 @@ async function readAbandonedSidecar(
     }
     return { status: "invalid" };
   }
-  if (
-    metadata.isSymbolicLink() ||
-    !metadata.isFile() ||
-    metadata.size > 4096 ||
-    (process.platform !== "win32" && (metadata.mode & 0o077) !== 0)
-  ) {
+  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size > 4096) {
     return { status: "invalid" };
+  }
+  if (process.platform !== "win32" && (metadata.mode & 0o077) !== 0) {
+    return { status: "unsafe" };
   }
   let content: string;
   try {
@@ -637,9 +636,15 @@ async function runStaleWorkspaceJanitor(
           entry.name,
           dependencies,
         );
-        if (sidecarResult.status === "invalid") {
+        if (
+          sidecarResult.status === "invalid" ||
+          sidecarResult.status === "unsafe"
+        ) {
           fsCodes.add("INVALID_SIDECAR");
           failureCount += 1;
+        }
+        if (sidecarResult.status === "unsafe") {
+          continue;
         }
         if (sidecarResult.status === "valid") {
           if (

@@ -30,12 +30,10 @@ function runExpectFailure(run: () => void): string {
     const failure = error as {
       stdout?: Buffer;
       stderr?: Buffer;
-      message?: string;
     };
     return [
       failure.stdout?.toString() ?? "",
       failure.stderr?.toString() ?? "",
-      failure.message ?? "",
     ].join("\n");
   }
   throw new Error("预期脚本失败，但命令成功");

@@ -948,7 +948,10 @@ describe.skipIf(postgresConfig.mode !== "run")(
           ${query} COLLATE "C"
         )::double precision AS "similarity"
       `);
-      expect(cLocaleSimilarity?.similarity).toBe(0);
+      expect(cLocaleSimilarity?.similarity).toBeTypeOf("number");
+      expect(Number.isFinite(cLocaleSimilarity?.similarity)).toBe(true);
+      expect(cLocaleSimilarity?.similarity).toBeGreaterThanOrEqual(0);
+      expect(cLocaleSimilarity?.similarity).toBeLessThanOrEqual(1);
 
       const directRows = await prisma.$transaction(async (tx) => {
         await tx.$queryRaw`

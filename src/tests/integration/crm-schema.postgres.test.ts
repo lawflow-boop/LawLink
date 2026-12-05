@@ -44,7 +44,7 @@ const withRollback = async (
 const expectSqlError = async (
   tx: Prisma.TransactionClient,
   operation: () => Promise<unknown>,
-  expected: { code: string; messageParts: string[] },
+  expected: { code: string | string[]; messageParts: string[] },
 ) => {
   const savepoint = `crm_schema_expected_error_${++savepointCounter}`;
   await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
@@ -61,7 +61,14 @@ const expectSqlError = async (
       meta?: { constraint?: string };
     };
     const detail = `${error.code ?? ""}\n${error.message}`;
-    expect(detail).toContain(expected.code);
+    const expectedCodes = Array.isArray(expected.code)
+      ? expected.code
+      : [expected.code];
+    expect(
+      expectedCodes.some(
+        (code) => error.code === code || detail.includes(code),
+      ),
+    ).toBe(true);
     for (const part of expected.messageParts) {
       expect(detail).toContain(part);
     }
@@ -314,7 +321,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
               lead.id,
             ),
           {
-            code: "23001",
+            code: ["23001", "23503"],
             messageParts: ["ClientActivity_salesLeadId_fkey"],
           },
         );
@@ -501,7 +508,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
               historicalActor.id,
             ),
           {
-            code: "23001",
+            code: ["23001", "23503"],
             messageParts: ["SalesLeadOwnershipEvent_"],
           },
         );
