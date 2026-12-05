@@ -525,64 +525,52 @@ export function buildEnterpriseLegalRepresentativeCandidateQuery(
   const prefixPattern = `${escaped}%`;
   const containsPattern = `%${escaped}%`;
   const queryLength = [...normalized].length;
+  const branches = [
+    legalCandidateBranch({
+      condition: Prisma.sql`${legalRepresentative} = ${normalized}`,
+      filters,
+      orderBy: updatedAtOrder(),
+      similarity: fixedScore(1),
+    }),
+    legalCandidateBranch({
+      condition: Prisma.sql`
+        ${legalRepresentative} ILIKE ${prefixPattern} ESCAPE '\\'
+      `,
+      filters,
+      orderBy: updatedAtOrder(),
+      similarity: fixedScore(queryLength === 2 ? 0.75 : 0.8),
+    }),
+    legalCandidateBranch({
+      condition: Prisma.sql`
+        ${legalRepresentative} ILIKE ${containsPattern} ESCAPE '\\'
+      `,
+      filters,
+      orderBy: similarityOrder(legalRepresentative, normalized),
+      similarity: fixedScore(queryLength === 2 ? 0.5 : 0.6),
+    }),
+  ];
 
   if (queryLength >= 3) {
-    return Prisma.sql`
-      WITH "legalCandidates" AS (
-        SELECT
-          ${candidateColumns},
-          ${similarity}::double precision AS "similarity"
-        FROM "EnterpriseArchive" e
-        WHERE e."deletedAt" IS NULL
-          ${filterSql(filters)}
-          AND ${legalRepresentative} IS NOT NULL
-          AND ${legalRepresentative} % ${normalized}
-        ORDER BY
-          "similarity" DESC,
-          e."updatedAt" DESC,
-          e."id" ASC
-        LIMIT ${candidateLimit()}
-      )
-      SELECT *
-      FROM "legalCandidates" e
-      WHERE e."similarity" >=
-        ${LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD}
-      ORDER BY e."similarity" DESC, e."updatedAt" DESC, e."id" ASC
-      LIMIT ${candidateLimit()}
-    `;
+    branches.push(
+      legalCandidateBranch({
+        condition: Prisma.sql`
+          ${legalRepresentative} % ${normalized}
+          AND ${similarity} >=
+            ${LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD}
+        `,
+        filters,
+        orderBy: similarityOrder(
+          legalRepresentative,
+          normalized,
+        ),
+        similarity,
+      }),
+    );
   }
-
-  const branches = Prisma.join(
-    [
-      legalCandidateBranch({
-        condition: Prisma.sql`${legalRepresentative} = ${normalized}`,
-        filters,
-        orderBy: updatedAtOrder(),
-        similarity: fixedScore(1),
-      }),
-      legalCandidateBranch({
-        condition: Prisma.sql`
-          ${legalRepresentative} ILIKE ${prefixPattern} ESCAPE '\\'
-        `,
-        filters,
-        orderBy: updatedAtOrder(),
-        similarity: fixedScore(0.75),
-      }),
-      legalCandidateBranch({
-        condition: Prisma.sql`
-          ${legalRepresentative} ILIKE ${containsPattern} ESCAPE '\\'
-        `,
-        filters,
-        orderBy: similarityOrder(legalRepresentative, normalized),
-        similarity: fixedScore(0.5),
-      }),
-    ],
-    " UNION ALL ",
-  );
 
   return Prisma.sql`
     WITH "candidateBranches" AS (
-      ${branches}
+      ${Prisma.join(branches, " UNION ALL ")}
     ),
     "dedupedCandidates" AS (
       SELECT DISTINCT ON ("id") *

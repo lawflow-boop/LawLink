@@ -12,6 +12,7 @@ import {
   buildEnterpriseNameCandidateQuery,
   ENTERPRISE_CANDIDATE_BRANCH_LIMIT,
   escapeEnterpriseLikePattern,
+  LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
   searchEnterpriseArchives,
   TWO_CHARACTER_SEARCH_STATEMENT_TIMEOUT_MS,
   TWO_CHARACTER_SEARCH_TRANSACTION_TIMEOUT_MS,
@@ -105,18 +106,29 @@ describe("企业模糊检索 SQL", () => {
     expect(query.values).toContain("浦东新区");
   });
 
-  it("法人候选只使用 0.35 trigram 候选并独立限流", () => {
+  it("三字法人候选始终包含精确、前缀、包含 fallback 并保留 trigram", () => {
     const query =
       buildEnterpriseLegalRepresentativeCandidateQuery("周慕云");
     const sql = query.strings.join("");
     const compactSql = sql.replace(/\s+/g, " ");
 
     expect(compactSql).toContain(
+      'e."normalizedLegalRepresentative" = ',
+    );
+    expect(compactSql).toContain(
+      'e."normalizedLegalRepresentative" ILIKE',
+    );
+    expect(sql).toContain("ESCAPE '\\'");
+    expect(compactSql).toContain(
       'e."normalizedLegalRepresentative" %',
     );
     expect(compactSql).toContain('AS "similarity"');
-    expect(compactSql).toContain('e."similarity" >= ');
-    expect(sql.match(/LIMIT 50/g)).toHaveLength(2);
+    expect(compactSql).toContain(") UNION ALL (");
+    expect(query.values).toContain(1);
+    expect(query.values).toContain(0.8);
+    expect(query.values).toContain(0.6);
+    expect(query.values).toContain(LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD);
+    expect(sql.match(/LIMIT 50/g)).toHaveLength(5);
     expect(query.values).toContain("周慕云");
   });
 
@@ -137,6 +149,18 @@ describe("企业模糊检索 SQL", () => {
 
   it("模糊 SQL 构建器对短文本返回空 SQL", () => {
     expect(buildEnterpriseNameCandidateQuery("甲").strings.join("")).toBe("");
+    expect(
+      buildEnterpriseLegalRepresentativeCandidateQuery("甲").strings.join(""),
+    ).toBe("");
+  });
+
+  it("法人 fallback 的 ILIKE 模式沿用反斜杠、百分号和下划线转义", () => {
+    const query =
+      buildEnterpriseLegalRepresentativeCandidateQuery("A\\B%C_D法");
+
+    expect(query.strings.join("")).toContain("ESCAPE '\\'");
+    expect(query.values).toContain("A\\\\B\\%C\\_D法%");
+    expect(query.values).toContain("%A\\\\B\\%C\\_D法%");
   });
 
   it("两字查询生成精确、前缀和包含 fallback，但不使用 trigram 运算符", () => {

@@ -290,6 +290,37 @@ async function createLargeSearchCorpus(count = 5_000) {
         ${updatedAt} - (i % 30) * interval '1 minute'
       FROM generate_series(1, ${count}) AS i
     `);
+
+    const currentTrigramName = "AlphaCurrentTechnology";
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "EnterpriseArchive"
+      SET
+        "name" = ${currentTrigramName},
+        "normalizedName" = ${currentTrigramName}
+      WHERE "id" IN (
+        ${Prisma.join(currentIds.slice(matching, matching * 2))}
+      )
+    `);
+    const formerTrigramName = "BetaFormerServices";
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "EnterpriseFormerName"
+      SET
+        "name" = ${formerTrigramName},
+        "normalizedName" = ${formerTrigramName}
+      WHERE "enterpriseId" IN (
+        ${Prisma.join(formerIds.slice(matching, matching * 2))}
+      )
+    `);
+    const legalTrigramName = "GammaLegalRepresentative";
+    await tx.$executeRaw(Prisma.sql`
+      UPDATE "EnterpriseArchive"
+      SET
+        "legalRepresentative" = ${legalTrigramName},
+        "normalizedLegalRepresentative" = ${legalTrigramName}
+      WHERE "id" IN (
+        ${Prisma.join(legalIds.slice(matching, matching * 2))}
+      )
+    `);
   }, { timeout: 120_000 });
 
   fixtureIds.push(...currentIds, ...formerIds, ...legalIds);
@@ -315,6 +346,20 @@ async function createLargeSearchCorpus(count = 5_000) {
     legalRepresentative: {
       query: "周慕云",
       expectedIds: legalIds.slice(0, matching),
+    },
+    trigramPlan: {
+      current: {
+        query: "AlphaCurrentTeknology",
+        expectedIds: currentIds.slice(matching, matching * 2),
+      },
+      former: {
+        query: "BetaFormerServises",
+        expectedIds: formerIds.slice(matching, matching * 2),
+      },
+      legalRepresentative: {
+        query: "GammaLegalRepresantative",
+        expectedIds: legalIds.slice(matching, matching * 2),
+      },
     },
   };
 }
@@ -683,16 +728,9 @@ function expectNaturalTrigramPlan(
     nodes.some((node) => node["Index Name"] === indexName),
     summary,
   ).toBe(true);
-  expect(
-    nodes.some(
-      (node) =>
-        String(node["Node Type"] ?? "").includes("Seq Scan") &&
-        ["EnterpriseArchive", "EnterpriseFormerName"].includes(
-          String(node["Relation Name"] ?? ""),
-        ),
-    ),
-    summary,
-  ).toBe(false);
+  // Candidate SQL always UNIONs deterministic exact/prefix/contains fallback
+  // branches. PostgreSQL may choose sequential scans for those branches while
+  // still using the asserted trigram GIN index for the fuzzy branch.
 }
 
 async function destroyFixtures() {
@@ -792,7 +830,7 @@ describe.skipIf(postgresConfig.mode !== "run")(
       expect(former.filter((item) => item.id === target.id)).toHaveLength(1);
     });
 
-    it("当前名、曾用名和法人姓名使用 pg_trgm 模糊匹配且法人空值安全", async () => {
+    it("C locale 下当前名、曾用名和法人 exact/prefix/contains fallback 仍命中且法人空值安全", async () => {
       const target = await createEnterpriseFixture({
         label: "华东星河科技有限公司",
         formerName: "华东星河网络有限公司旧",
@@ -810,16 +848,16 @@ describe.skipIf(postgresConfig.mode !== "run")(
       );
       expect(prefix[0]).toMatchObject({ id: target.id, rank: 700 });
 
-      const fuzzyName = await searchEnterpriseArchives(
-        "华东星何科技有限公司",
+      const nameContains = await searchEnterpriseArchives(
+        "星河科技",
         {},
         prisma,
       );
-      const fuzzyRank = fuzzyName.find(
+      const nameContainsRank = nameContains.find(
         (item) => item.id === target.id,
       )?.rank;
-      expect(fuzzyRank).toBeGreaterThan(0);
-      expect(fuzzyRank).toBeLessThanOrEqual(600);
+      expect(nameContainsRank).toBeGreaterThan(0);
+      expect(nameContainsRank).toBeLessThanOrEqual(600);
 
       const formerFuzzy = await searchEnterpriseArchives(
         "华东星河网络有限公司",
@@ -870,6 +908,116 @@ describe.skipIf(postgresConfig.mode !== "run")(
         id: nullLegalRepresentative.id,
         rank: 700,
       });
+    });
+
+    it("C locale 下法人精确、前缀、包含 fallback 命中且保留真实 trigram 模糊匹配", async () => {
+      const query = "测试法人甲";
+      const exact = await createEnterpriseFixture({
+        label: "法人精确命中企业",
+        legalRepresentative: query,
+        industry: "C locale 法律检索业",
+      });
+      const prefix = await createEnterpriseFixture({
+        label: "法人前缀命中企业",
+        legalRepresentative: `${query}乙`,
+      });
+      const contains = await createEnterpriseFixture({
+        label: "法人包含命中企业",
+        legalRepresentative: `华东${query}工作室`,
+      });
+      const deleted = await createEnterpriseFixture({
+        label: "法人删除企业",
+        legalRepresentative: query,
+        deletedAt: new Date("2026-12-05T00:00:00.000Z"),
+      });
+      const filteredOut = await createEnterpriseFixture({
+        label: "法人筛选外企业",
+        legalRepresentative: query,
+        industry: "其他行业",
+      });
+      const latinTypo = await createEnterpriseFixture({
+        label: "Latin typo enterprise",
+        legalRepresentative: "Acme Legal Representative",
+      });
+
+      const [cLocaleSimilarity] = await prisma.$queryRaw<
+        Array<{ similarity: number }>
+      >(Prisma.sql`
+        SELECT similarity(
+          ${query} COLLATE "C",
+          ${query} COLLATE "C"
+        )::double precision AS "similarity"
+      `);
+      expect(cLocaleSimilarity?.similarity).toBe(0);
+
+      const directRows = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT set_config(
+            'pg_trgm.similarity_threshold',
+            ${String(ENTERPRISE_NAME_SIMILARITY_THRESHOLD)},
+            true
+          )
+        `;
+        return tx.$queryRaw<
+          Array<{ id: string; similarity: number }>
+        >(buildEnterpriseLegalRepresentativeCandidateQuery(query));
+      });
+      expect(directRows).toContainEqual(
+        expect.objectContaining({ id: exact.id, similarity: 1 }),
+      );
+      expect(
+        directRows.filter((item) => item.id === exact.id),
+      ).toHaveLength(1);
+      expect(directRows.some((item) => item.id === deleted.id)).toBe(false);
+
+      const results = await searchEnterpriseArchives(query, {}, prisma);
+      expect(results).toContainEqual(
+        expect.objectContaining({ id: exact.id, rank: 400 }),
+      );
+      expect(results).toContainEqual(
+        expect.objectContaining({ id: prefix.id, rank: 320 }),
+      );
+      expect(results).toContainEqual(
+        expect.objectContaining({ id: contains.id, rank: 240 }),
+      );
+      expect(results.filter((item) => item.id === exact.id)).toHaveLength(1);
+      expect(results.some((item) => item.id === deleted.id)).toBe(false);
+
+      const filtered = await searchEnterpriseArchives(
+        query,
+        {
+          filters: {
+            industry: "C locale 法律检索业",
+          },
+        },
+        prisma,
+      );
+      expect(filtered).toMatchObject([
+        { id: exact.id, rank: 400 },
+      ]);
+      expect(
+        filtered.some((item) => item.id === filteredOut.id),
+      ).toBe(false);
+
+      const latinQuery = "Acme Legal Representativ";
+      const [latinSimilarity] = await prisma.$queryRaw<
+        Array<{ similarity: number }>
+      >(Prisma.sql`
+        SELECT similarity(
+          "normalizedLegalRepresentative",
+          ${latinQuery}
+        )::double precision AS "similarity"
+        FROM "EnterpriseArchive"
+        WHERE "id" = ${latinTypo.id}
+      `);
+      expect(latinSimilarity?.similarity).toBeGreaterThanOrEqual(
+        LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
+      );
+      await expect(
+        searchEnterpriseArchives(latinQuery, {}, prisma),
+      ).resolves.toContainEqual(
+        expect.objectContaining({ id: latinTypo.id }),
+      );
     });
 
     it("法人候选与评分共同使用 0.35 阈值并排除阈值下方命中", async () => {
@@ -1160,55 +1308,65 @@ describe.skipIf(postgresConfig.mode !== "run")(
       });
     });
 
-    it("数千行自然计划分别命中当前名、曾用名和法人 trigram GIN 索引", async () => {
+    it("数千行 ASCII 语料自然计划分别命中当前名、曾用名和法人 trigram GIN 索引", async () => {
       const corpus = await createLargeSearchCorpus();
 
       const current = await searchEnterpriseArchives(
-        corpus.current.query,
+        corpus.trigramPlan.current.query,
         {},
         prisma,
       );
       expect(
-        current.some((item) => corpus.current.expectedIds.includes(item.id)),
+        current.some((item) =>
+          corpus.trigramPlan.current.expectedIds.includes(item.id),
+        ),
       ).toBe(true);
       expectNaturalTrigramPlan(
         await explainNaturalPlan(
-          buildEnterpriseNameCandidateQuery(corpus.current.query),
+          buildEnterpriseNameCandidateQuery(
+            corpus.trigramPlan.current.query,
+          ),
           ENTERPRISE_NAME_SIMILARITY_THRESHOLD,
         ),
         "EnterpriseArchive_normalizedName_trgm",
       );
 
       const former = await searchEnterpriseArchives(
-        corpus.former.query,
+        corpus.trigramPlan.former.query,
         {},
         prisma,
       );
       expect(
-        former.some((item) => corpus.former.expectedIds.includes(item.id)),
+        former.some((item) =>
+          corpus.trigramPlan.former.expectedIds.includes(item.id),
+        ),
       ).toBe(true);
       expectNaturalTrigramPlan(
         await explainNaturalPlan(
-          buildEnterpriseNameCandidateQuery(corpus.former.query),
+          buildEnterpriseNameCandidateQuery(
+            corpus.trigramPlan.former.query,
+          ),
           ENTERPRISE_NAME_SIMILARITY_THRESHOLD,
         ),
         "EnterpriseFormerName_normalizedName_trgm",
       );
 
       const legalRepresentative = await searchEnterpriseArchives(
-        corpus.legalRepresentative.query,
+        corpus.trigramPlan.legalRepresentative.query,
         {},
         prisma,
       );
       expect(
         legalRepresentative.some((item) =>
-          corpus.legalRepresentative.expectedIds.includes(item.id),
+          corpus.trigramPlan.legalRepresentative.expectedIds.includes(
+            item.id,
+          ),
         ),
       ).toBe(true);
       expectNaturalTrigramPlan(
         await explainNaturalPlan(
           buildEnterpriseLegalRepresentativeCandidateQuery(
-            corpus.legalRepresentative.query,
+            corpus.trigramPlan.legalRepresentative.query,
           ),
           LEGAL_REPRESENTATIVE_SIMILARITY_THRESHOLD,
         ),
