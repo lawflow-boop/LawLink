@@ -2,9 +2,11 @@
 
 - 验收时间：2026-12-05（Asia/Shanghai）
 - 分支：`feature/client-crm-mobile-pool`
-- 验收基线：`ffb39b36247229283f9da2e368a5dbf2670a2246`
+- 验收基线：`7c137cfe47afe337a4cafaa853bf3d60fe1d3c0f`
 - 浏览器：GEO browser / ego lite 2.2.1
 - 视口：桌面 `1440 × 900`；手机 `390 × 844`（设备像素比 2）
+- 每个桌面/手机截图均在该 GEO 进程内重新设置视口；桌面截图 PNG 内容宽
+  `1432px`（扣除滚动条），手机截图内容宽 `391px`。
 - 应用：本地生产构建 `http://127.0.0.1:3102`
 - 数据库：隔离 PostgreSQL schema `crm_ui_test_944f8aef424796cfa8a5`
 - 数据：仅使用带「Task16 合成」标识的企业、客户、销售机会和测试账号
@@ -27,19 +29,20 @@ write-only 的父级 403 页面只提供“返回工作台”。实际点击后�
 ## 桌面端
 
 1. 销售机会页显示“新增客户”入口；已领取机会的联系人显示销售机会联系人快照 `13600000033`，而不是客户主电话 `13900000003`。
-2. 企业搜索已验证企业名称、完整电话、统一社会信用代码和法定代表人四种检索方式。
+2. 企业搜索已验证企业名称、完整电话、统一社会信用代码和法定代表人四种检索方式。法人搜索在 PostgreSQL `C` locale 下不再依赖中文 trigram 相似度，而由精确/前缀/包含回退分支命中。
 3. 服务端可信预览显示企业名称、USCC、法人、登记状态、完整长注册地址、行业和掩码企业电话；联系人姓名、电话保持可编辑。
 4. 新建企业客户成功，跳转到新销售机会详情；联系人快照保存为 `+8613800000000;ext=123`，拨号链接包含相同分机号。
 5. 已有客户企业显示“已有客户档案，可复用”。
 6. 本人跟进企业显示“继续跟进”；提交后返回原销售机会，联系人快照被更新，没有新建第二条机会。
 7. 他人跟进企业不可选择，不显示其他销售负责人。
-8. 停用客户和多客户档案均明确阻断，不显示可提交操作。
+8. 停用客户和多客户档案的候选不可选择；页面提交按钮保留用于触发校验，点击后会显示错误摘要并聚焦，不会调用 Server Action 或写入数据。
 9. 公海机会领取前不显示联系人姓名、联系人电话或客户电话，也不生成 `tel:` 链接；页面显示“领取后查看”。
 
 截图：
 
 - [销售机会页](./assets/task16-desktop-leads.png)
 - [企业名称搜索](./assets/task16-enterprise-search-name.png)
+- [法定代表人搜索](./assets/task16-enterprise-search-legal-rep.png)
 - [企业可信预览](./assets/task16-enterprise-preview-desktop.png)
 - [新客户与销售机会创建成功](./assets/task16-created-lead-desktop.png)
 - [本人已有机会跳转](./assets/task16-own-open-redirect.png)
@@ -59,6 +62,7 @@ write-only 的父级 403 页面只提供“返回工作台”。实际点击后�
 
 - [手机个人客户表单](./assets/task16-mobile-personal.png)
 - [手机强/弱重复确认](./assets/task16-mobile-strong-duplicate.png)
+- [手机企业长地址预览](./assets/task16-mobile-enterprise-preview.png)
 
 ## 离线
 
@@ -82,6 +86,7 @@ write-only 的父级 403 页面只提供“返回工作台”。实际点击后�
 - [自定义读写无企业个人可用](./assets/task16-custom-rw-no-enterprise-200.png)
 - [write-only route-group 403](./assets/task16-write-only-403-route-group.png)
 - [read-only crm-segment 403](./assets/task16-read-only-403-crm-segment.png)
+- [未登录目标路由跳转登录](./assets/task16-unauthenticated-login.png)
 
 ## 环境隔离与残留
 
