@@ -2541,6 +2541,12 @@ Do not deploy without a new explicit user instruction containing “部署”.
   `.next-dev/`, `.next-build/`, `.next-*/`, `tsconfig.tsbuildinfo`, and nested
   logs while retaining source paths. The existing
   `enterprise-import.test.ts` build-context gate passed.
+- Release runbook: all seven deploy shell blocks start with
+  `set -euo pipefail`; migration and verification share one fail-fast block;
+  image pull/load authorization, exact tag/digest/container image ID recording,
+  exact pre-deploy rollback reference verification, post-start image ID
+  assertions, and `curl --fail` health checks are locked by the Task17 static
+  test. No `docker compose ... ps` follows the health checks to mask a failure.
 - Production build: `npx.cmd next build --webpack` passed with a random,
   never-printed 32-byte temporary `STORAGE_ENCRYPTION_KEY` and isolated
   `.next-build`. The route table included `├ ƒ /crm/customers/new`; app path

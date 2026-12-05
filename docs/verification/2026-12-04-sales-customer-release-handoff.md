@@ -43,7 +43,7 @@
 | `tsc --noEmit` | 通过 |
 | ESLint | 通过 |
 | CI 契约测试 | 1/1 文件，4/4 测试通过 |
-| Docker build context / CI / plan gate | 3/3 文件，25/25 测试通过 |
+| Docker build context / CI / plan / runbook gate | 3/3 文件，25/25 测试通过 |
 | Webpack 生产构建 | 通过 |
 
 通用套件和 Task10 门禁均未出现测试或子进程 timeout。Windows 专项覆盖环境变量
@@ -177,62 +177,164 @@ PostgreSQL 服务配置。
 
 ### a. 记录当前基线并完成数据库备份
 
-以 NAS 部署管理员身份进入 `/volume1/docker/lawlink`。新镜像 tag/digest 必须由
-发布负责人提供，以下尖括号内容不得原样用于部署：
+发布负责人必须提供精确的新镜像 tag、manifest digest、容器 image ID，以及授权
+交付方式（私有 registry pull 或离线 archive）；NAS 操作人不得自行构建、猜测或
+在未获授权时 pull。以下所有 shell 块必须在同一个受控 shell 会话中按顺序执行，
+每个块都以 `set -euo pipefail` 启动；任一块首次失败后立即停止，不得继续下一块。
+
+以 NAS 部署管理员身份进入 `/volume1/docker/lawlink`。以下尖括号内容不得原样用于
+部署，所有三项镜像标识和交付授权都必须先写入发布记录：
 
 ```sh
+set -euo pipefail
 cd /volume1/docker/lawlink
 umask 077
 RELEASE_ID="$(date -u +%Y%m%dT%H%M%SZ)"
+BACKUP_DIR="/volume1/docker/lawlink/backups/pre-sales-customer-${RELEASE_ID}"
+RELEASE_RECORD_PATH="${BACKUP_DIR}/release-control.env"
 NEW_IMAGE_TAG='lawlink-app:<USER-PROVIDED-NEW-TAG>'
 NEW_IMAGE_DIGEST='sha256:<USER-PROVIDED-NEW-DIGEST>'
+NEW_IMAGE_ID='sha256:<USER-PROVIDED-CONTAINER-IMAGE-ID>'
 NEW_IMAGE_REFERENCE="${NEW_IMAGE_TAG}@${NEW_IMAGE_DIGEST}"
-ROLLBACK_IMAGE_TAG='lawlink-app:20261204-stagestatus'
+IMAGE_DELIVERY_MODE='<USER-PROVIDED:registry-pull-or-offline-archive>'
+IMAGE_PULL_AUTHORIZED_BY_RELEASE_OWNER='<yes-or-no>'
+NEW_IMAGE_ARCHIVE_PATH='<USER-PROVIDED-OFFLINE-ARCHIVE-OR-NOT-APPLICABLE>'
+NEW_IMAGE_ARCHIVE_SHA256='<USER-PROVIDED-ARCHIVE-SHA256-OR-NOT-APPLICABLE>'
 
 printf '%s\n' "$NEW_IMAGE_REFERENCE" |
   grep -Eq '@sha256:[0-9a-f]{64}$' ||
   { echo "invalid NEW_IMAGE_DIGEST" >&2; exit 1; }
-docker image inspect "$NEW_IMAGE_TAG" >/dev/null
+printf '%s\n' "$NEW_IMAGE_ID" |
+  grep -Eq '^sha256:[0-9a-f]{64}$' ||
+  { echo "invalid NEW_IMAGE_ID" >&2; exit 1; }
+if printf '%s\n' "$NEW_IMAGE_TAG" |
+  grep -Eq ':(latest|main|stable|production)$'; then
+  echo "floating NEW_IMAGE_TAG is forbidden" >&2
+  exit 1
+fi
+
+install -d -m 0700 "$BACKUP_DIR"
+{
+  printf 'release_id=%s\n' "$RELEASE_ID"
+  printf 'new_image_tag=%s\n' "$NEW_IMAGE_TAG"
+  printf 'new_image_digest=%s\n' "$NEW_IMAGE_DIGEST"
+  printf 'new_image_id=%s\n' "$NEW_IMAGE_ID"
+  printf 'new_image_reference=%s\n' "$NEW_IMAGE_REFERENCE"
+  printf 'image_delivery_mode=%s\n' "$IMAGE_DELIVERY_MODE"
+  printf 'image_pull_authorized_by_release_owner=%s\n' \
+    "$IMAGE_PULL_AUTHORIZED_BY_RELEASE_OWNER"
+} > "$RELEASE_RECORD_PATH"
+chmod 600 "$RELEASE_RECORD_PATH"
+
+case "$IMAGE_DELIVERY_MODE" in
+  registry-pull)
+    if [ "$IMAGE_PULL_AUTHORIZED_BY_RELEASE_OWNER" != 'yes' ]; then
+      echo "registry pull was not authorized by the release owner" >&2
+      exit 1
+    fi
+    docker pull "$NEW_IMAGE_REFERENCE"
+    ;;
+  offline-archive)
+    if [ ! -s "$NEW_IMAGE_ARCHIVE_PATH" ]; then
+      echo "offline image archive is missing" >&2
+      exit 1
+    fi
+    printf '%s  %s\n' "$NEW_IMAGE_ARCHIVE_SHA256" "$NEW_IMAGE_ARCHIVE_PATH" |
+      sha256sum -c -
+    docker load -i "$NEW_IMAGE_ARCHIVE_PATH"
+    ;;
+  *)
+    echo "IMAGE_DELIVERY_MODE must be registry-pull or offline-archive" >&2
+    exit 1
+    ;;
+esac
+
 docker image inspect "$NEW_IMAGE_REFERENCE" >/dev/null
-test "$(
+ACTUAL_NEW_IMAGE_ID="$(
+  docker image inspect "$NEW_IMAGE_REFERENCE" --format '{{.Id}}'
+)"
+if [ "$ACTUAL_NEW_IMAGE_ID" != "$NEW_IMAGE_ID" ]; then
+  echo "delivered image ID does not match the release-provided image ID" >&2
+  exit 1
+fi
+if [ "$(
   docker image inspect "$NEW_IMAGE_REFERENCE" --format '{{.Architecture}}'
-)" = 'arm64'
+)" != 'arm64' ]; then
+  echo "new image is not linux/arm64" >&2
+  exit 1
+fi
 ```
 
-先验证回滚标签实际存在，记录当前应用镜像 tag、内容 digest 和 `.env` 中现有的
-完整 `LAWLINK_IMAGE` 引用。不得打印 `.env` 全文：
+先读取当前实际运行容器 image ID，再验证 `.env` 中现有完整
+`LAWLINK_IMAGE` 引用确实指向该 ID。随后验证发布负责人指定的已知良好 tag 也存在
+且对应同一个容器 image ID。不得打印 `.env` 全文：
 
 ```sh
-docker image inspect "$ROLLBACK_IMAGE_TAG" >/dev/null
-CURRENT_IMAGE_ID="$(
-  docker image inspect "$ROLLBACK_IMAGE_TAG" --format '{{.Id}}'
-)"
-CURRENT_REPO_DIGESTS="$(
-  docker image inspect "$ROLLBACK_IMAGE_TAG" --format '{{join .RepoDigests ","}}'
+set -euo pipefail
+: "${RELEASE_RECORD_PATH:?run block a first in the same shell}"
+
+CURRENT_APPLICATION_IMAGE_ID="$(
+  docker inspect lawlink-app --format '{{.Image}}'
 )"
 CURRENT_APPLICATION_IMAGE_REFERENCE="$(
   awk -F= '$1 == "LAWLINK_IMAGE" { sub(/^[^=]*=/, ""); print; exit }' .env
 )"
-
 printf '%s\n' "$CURRENT_APPLICATION_IMAGE_REFERENCE" |
   grep -Eq '@sha256:[0-9a-f]{64}$' ||
   { echo "current LAWLINK_IMAGE lacks an immutable digest" >&2; exit 1; }
-printf '%s\n' "$CURRENT_APPLICATION_IMAGE_REFERENCE" |
-  grep -Fqx "$ROLLBACK_IMAGE_TAG@$CURRENT_IMAGE_ID" ||
-  echo "record tag/content digest separately for rollback audit" >&2
+
+REFERENCE_IMAGE_ID="$(
+  docker image inspect "$CURRENT_APPLICATION_IMAGE_REFERENCE" --format '{{.Id}}'
+)"
+if [ "$REFERENCE_IMAGE_ID" != "$CURRENT_APPLICATION_IMAGE_ID" ]; then
+  echo "current LAWLINK_IMAGE does not match the running app image" >&2
+  exit 1
+fi
+
+CURRENT_KNOWN_GOOD_TAG='lawlink-app:20261204-stagestatus'
+CURRENT_KNOWN_GOOD_TAG_STATUS='unverified'
+if ! docker image inspect "$CURRENT_KNOWN_GOOD_TAG" >/dev/null 2>&1; then
+  echo "current known-good rollback tag is missing on NAS" >&2
+  exit 1
+fi
+KNOWN_GOOD_TAG_IMAGE_ID="$(
+  docker image inspect "$CURRENT_KNOWN_GOOD_TAG" --format '{{.Id}}'
+)"
+if [ "$KNOWN_GOOD_TAG_IMAGE_ID" != "$CURRENT_APPLICATION_IMAGE_ID" ]; then
+  echo "current known-good tag does not match the running app image" >&2
+  exit 1
+fi
+CURRENT_KNOWN_GOOD_TAG_STATUS='verified-equals-running-image'
+
+CURRENT_REPO_DIGESTS="$(
+  docker image inspect "$CURRENT_APPLICATION_IMAGE_ID" \
+    --format '{{join .RepoDigests ","}}'
+)"
+
+{
+  printf 'current_known_good_tag=%s\n' "$CURRENT_KNOWN_GOOD_TAG"
+  printf 'current_known_good_tag_status=%s\n' \
+    "$CURRENT_KNOWN_GOOD_TAG_STATUS"
+  printf 'current_application_image_reference=%s\n' \
+    "$CURRENT_APPLICATION_IMAGE_REFERENCE"
+  printf 'current_application_image_id=%s\n' "$CURRENT_APPLICATION_IMAGE_ID"
+  printf 'current_repo_digests=%s\n' "$CURRENT_REPO_DIGESTS"
+} | tee -a "$RELEASE_RECORD_PATH"
 ```
 
 `lawlink-app:20261204-stagestatus` 是发布负责人指定的当前已知良好 tag，但 Task17
-没有登录 NAS 验证其实际存在，也未取得其 digest。实际部署开始前若
-`docker image inspect` 失败、当前镜像引用没有 digest，或日志无法记录，直接停止。
+没有登录 NAS 验证其实际存在，也未取得其 digest；上述预检会在发布时把状态从
+`unverified` 更新为 `verified-equals-running-image`。任一 inspect、digest 或
+image ID 比对失败都必须停止。
 
 随后创建独立备份目录、数据库自定义格式 dump、校验和及可读列表。当前阶段没有
 自动备份，因此备份命令必须由发布操作人现场执行：
 
 ```sh
-BACKUP_DIR="/volume1/docker/lawlink/backups/pre-sales-customer-${RELEASE_ID}"
+set -euo pipefail
+: "${RELEASE_RECORD_PATH:?run block a first in the same shell}"
+: "${BACKUP_DIR:?run block a first in the same shell}"
 BACKUP_PATH="${BACKUP_DIR}/postgres.dump"
-install -d -m 0700 "$BACKUP_DIR"
 
 docker compose --env-file .env -f compose.yaml exec -T db sh -lc \
   'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' \
@@ -243,12 +345,17 @@ sha256sum "$BACKUP_PATH" | tee "${BACKUP_DIR}/SHA256SUMS"
 docker compose --env-file .env -f compose.yaml exec -T db \
   pg_restore --list < "$BACKUP_PATH" > "${BACKUP_DIR}/postgres.list"
 test -s "${BACKUP_DIR}/postgres.list"
+{
+  printf 'backup_dir=%s\n' "$BACKUP_DIR"
+  printf 'backup_path=%s\n' "$BACKUP_PATH"
+  printf 'backup_list_path=%s\n' "${BACKUP_DIR}/postgres.list"
+} | tee -a "$RELEASE_RECORD_PATH"
 ```
 
-在发布记录中写入 `CURRENT_IMAGE_ID`、`CURRENT_REPO_DIGESTS`、
-`CURRENT_APPLICATION_IMAGE_REFERENCE`、`BACKUP_DIR` 和 `BACKUP_PATH`。数据库备份
-失败、校验和失败或 `pg_restore --list` 失败均不得继续。若安全策略要求可恢复性，
-还必须把加密备份复制到批准的异机介质；同一 NAS 上的副本不构成灾难恢复。
+发布记录已写入 `CURRENT_APPLICATION_IMAGE_ID`、`CURRENT_REPO_DIGESTS`、
+精确 `CURRENT_APPLICATION_IMAGE_REFERENCE`、`BACKUP_DIR` 和 `BACKUP_PATH`。
+数据库备份失败、校验和失败或 `pg_restore --list` 失败均不得继续。若安全策略要求
+可恢复性，还必须把加密备份复制到批准的异机介质；同一 NAS 上的副本不构成灾难恢复。
 
 ### b. 在部署新应用前执行前向迁移
 
@@ -256,33 +363,41 @@ test -s "${BACKUP_DIR}/postgres.list"
 运行会展开并打印数据库 URL 的 Compose 配置输出：
 
 ```sh
-docker compose --env-file .env -f compose.yaml ps
+set -euo pipefail
+: "${NEW_IMAGE_REFERENCE:?run block a first in the same shell}"
+: "${NEW_IMAGE_ID:?run block a first in the same shell}"
+: "${BACKUP_DIR:?run block a first in the same shell}"
+: "${RELEASE_RECORD_PATH:?run block a first in the same shell}"
+MIGRATION_DEPLOY_LOG="${BACKUP_DIR}/migration-deploy.log"
+
+docker image inspect "$NEW_IMAGE_REFERENCE" >/dev/null
+MIGRATION_IMAGE_ID="$(
+  docker image inspect "$NEW_IMAGE_REFERENCE" --format '{{.Id}}'
+)"
+if [ "$MIGRATION_IMAGE_ID" != "$NEW_IMAGE_ID" ]; then
+  echo "migration image ID does not match release-provided image ID" >&2
+  exit 1
+fi
+
 LAWLINK_IMAGE="$NEW_IMAGE_REFERENCE" \
   docker compose --env-file .env -f compose.yaml -f compose.init.yaml \
   --profile init run --rm --no-deps -T init \
-  sh -lc 'npx prisma migrate deploy'
-```
+  sh -lc 'npx prisma migrate deploy' \
+  > "$MIGRATION_DEPLOY_LOG" 2>&1
+chmod 600 "$MIGRATION_DEPLOY_LOG"
+test -s "$MIGRATION_DEPLOY_LOG"
 
-该命令在 `init` 服务内使用生产 `DATABASE_URL`，但不会让新应用接流量，也不会执行
-`seed`。迁移失败时停止发布，继续运行当前 app；不要通过删除迁移记录、改成
-`db push` 或跳过失败迁移继续。
-
-### c. 验证迁移状态和新增列
-
-先用同一个新镜像验证 Prisma migration status：
-
-```sh
 LAWLINK_IMAGE="$NEW_IMAGE_REFERENCE" \
   docker compose --env-file .env -f compose.yaml -f compose.init.yaml \
   --profile init run --rm --no-deps -T init \
-  sh -lc 'npx prisma migrate status'
-```
+  sh -lc 'npx prisma migrate status' \
+  > "${BACKUP_DIR}/migration-status.log" 2>&1
+chmod 600 "${BACKUP_DIR}/migration-status.log"
+test -s "${BACKUP_DIR}/migration-status.log"
 
-预期没有 pending migration。随后直接查询生产库，输出必须包含
-`contactName|text`、`contactPhone|text`，且目标迁移 `finished_at` 非空：
-
-```sh
+VERIFICATION_ROWS="$(
 docker compose --env-file .env -f compose.yaml exec -T db sh -s <<'SH'
+set -eu
 psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" <<'SQL'
 SELECT column_name || '|' || data_type
 FROM information_schema.columns
@@ -291,14 +406,39 @@ WHERE table_schema = 'public'
   AND column_name IN ('contactName', 'contactPhone')
 ORDER BY column_name;
 
-SELECT migration_name || '|' || (finished_at IS NOT NULL)::text
+SELECT migration_name || '|' ||
+  CASE WHEN finished_at IS NOT NULL THEN 'true' ELSE 'false' END
 FROM "_prisma_migrations"
 WHERE migration_name = '20261204190000_sales_lead_contact_snapshot';
 SQL
 SH
+)"
+printf '%s\n' "$VERIFICATION_ROWS"
+printf '%s\n' "$VERIFICATION_ROWS" | grep -Fxq 'contactName|text'
+printf '%s\n' "$VERIFICATION_ROWS" | grep -Fxq 'contactPhone|text'
+printf '%s\n' "$VERIFICATION_ROWS" |
+  grep -Fxq '20261204190000_sales_lead_contact_snapshot|true'
+
+{
+  printf 'migration_deploy=passed\n'
+  printf 'migration_status=passed\n'
+  printf 'contact_snapshot_columns=verified\n'
+} | tee -a "$RELEASE_RECORD_PATH"
 ```
 
-列缺失、迁移未完成、存在额外 pending migration 或查询报错时停止，不切换 app。
+该命令在 `init` 服务内使用生产 `DATABASE_URL`，但不会让新应用接流量，也不会执行
+`seed`。迁移和其后所有验证位于同一 fail-fast 块：`migrate deploy` 失败会立即退出，
+不会执行 status、列查询或切换 app。列缺失、迁移未完成、status 非零、查询报错或
+任一枚举断言失败时停止，不进入部署块。不要通过删除迁移记录、改成 `db push` 或
+跳过失败迁移继续。
+
+### c. 核验迁移状态与新增列的结果
+
+上一块已在实际生产库执行并断言 `contactName|text`、`contactPhone|text`，以及
+`20261204190000_sales_lead_contact_snapshot|true`。迁移 deploy/status 的受保护日志
+分别位于 `${BACKUP_DIR}/migration-deploy.log` 和
+`${BACKUP_DIR}/migration-status.log`。操作人必须确认上一块正常结束；若 shell 已退出
+或任一行断言未显示，视为失败并停止。
 
 ### d. 部署用户提供的精确新镜像
 
@@ -307,30 +447,73 @@ SH
 镜像引用验证通过后，只重建 app，不重启 db：
 
 ```sh
+set -euo pipefail
+: "${NEW_IMAGE_REFERENCE:?run block a first in the same shell}"
+: "${NEW_IMAGE_ID:?run block a first in the same shell}"
+: "${RELEASE_RECORD_PATH:?run block a first in the same shell}"
+
+docker image inspect "$NEW_IMAGE_REFERENCE" >/dev/null
+ACTUAL_NEW_IMAGE_ID="$(
+  docker image inspect "$NEW_IMAGE_REFERENCE" --format '{{.Id}}'
+)"
+if [ "$ACTUAL_NEW_IMAGE_ID" != "$NEW_IMAGE_ID" ]; then
+  echo "new image inspection does not match release-provided image ID" >&2
+  exit 1
+fi
+LAWLINK_IMAGE="$NEW_IMAGE_REFERENCE" \
+  docker compose --env-file .env -f compose.yaml config --quiet
+
+test "$(grep -c '^LAWLINK_IMAGE=' .env)" -eq 1
+ENV_TMP="$(mktemp .env.release.XXXXXX)"
+trap 'rm -f "$ENV_TMP"' EXIT
+awk -v image="$NEW_IMAGE_REFERENCE" '
+  /^LAWLINK_IMAGE=/ { print "LAWLINK_IMAGE=" image; replaced = 1; next }
+  { print }
+  END { if (!replaced) exit 42 }
+' .env > "$ENV_TMP"
+chmod 600 "$ENV_TMP"
+mv "$ENV_TMP" .env
+trap - EXIT
+
 ACTUAL_IMAGE_REFERENCE="$(
   awk -F= '$1 == "LAWLINK_IMAGE" { sub(/^[^=]*=/, ""); print; exit }' .env
 )"
-test "$ACTUAL_IMAGE_REFERENCE" = "$NEW_IMAGE_REFERENCE"
+if [ "$ACTUAL_IMAGE_REFERENCE" != "$NEW_IMAGE_REFERENCE" ]; then
+  echo ".env LAWLINK_IMAGE does not equal the exact new reference" >&2
+  exit 1
+fi
 docker compose --env-file .env -f compose.yaml config --quiet
+
+{
+  printf 'deployment_target_image_id=%s\n' "$ACTUAL_NEW_IMAGE_ID"
+  printf 'deployment_target_reference=%s\n' "$NEW_IMAGE_REFERENCE"
+} | tee -a "$RELEASE_RECORD_PATH"
+
+# Every image and Compose check above must pass before app is stopped.
+docker compose --env-file .env -f compose.yaml stop app
 docker compose --env-file .env -f compose.yaml up -d --no-deps --wait app
 
-EXPECTED_IMAGE_ID="$(
-  docker image inspect "$NEW_IMAGE_REFERENCE" --format '{{.Id}}'
-)"
 RUNNING_IMAGE_ID="$(
   docker inspect lawlink-app --format '{{.Image}}'
 )"
-test "$RUNNING_IMAGE_ID" = "$EXPECTED_IMAGE_ID"
+if [ "$RUNNING_IMAGE_ID" != "$NEW_IMAGE_ID" ]; then
+  echo "running app image ID does not match the release-provided image ID" >&2
+  exit 1
+fi
 ```
 
 `config --quiet` 必须成功，app 必须由 Compose 健康检查转为 healthy，运行容器镜像 ID
 必须与用户提供的 digest 对应。应用镜像应在 CI 或其他构建主机构建，不在 NAS 构建。
+若该块在 `stop app` 之后任一步失败，不得盲目重跑；立即执行下方经过精确 image ID
+验证的回滚块。
 
 ### e. 健康、ready、权限 smoke 与回滚触发
 
 上线后至少执行：
 
 ```sh
+set -euo pipefail
+: "${NEW_IMAGE_ID:?run block a first in the same shell}"
 LAWLINK_DOMAIN="$(
   awk -F= '$1 == "LAWLINK_DOMAIN" { sub(/^[^=]*=/, ""); print; exit }' .env
 )"
@@ -339,14 +522,19 @@ curl --fail --silent --show-error \
 curl --fail --silent --show-error \
   "https://${LAWLINK_DOMAIN}/api/ready" >/dev/null
 test "$(
-  curl --silent --show-error -o /dev/null \
+  curl --fail --silent --show-error -o /dev/null \
     -w '%{http_code}' "https://${LAWLINK_DOMAIN}/login"
 )" = "200"
 test "$(
-  curl --silent --show-error -o /dev/null \
+  curl --fail --silent --show-error -o /dev/null \
     -w '%{http_code}' "https://${LAWLINK_DOMAIN}/crm/customers/new"
 )" = "307"
-docker compose --env-file .env -f compose.yaml ps
+if [ "$(
+  docker inspect lawlink-app --format '{{.Image}}'
+)" != "$NEW_IMAGE_ID" ]; then
+  echo "post-deploy health block detected a running image ID mismatch" >&2
+  exit 1
+fi
 ```
 
 还要在 GEO 浏览器使用合成账号复验 Task16 权限矩阵：具备 `crm.read + crm.write`
@@ -364,13 +552,74 @@ read-only 为 `crm-segment` 403；未登录为 `/login` 307。任何创建页 5x
 回滚时先停新 app，恢复部署前记录的精确当前镜像引用，再启动旧 app：
 
 ```sh
-docker image inspect "$ROLLBACK_IMAGE_TAG" >/dev/null
-test -n "$CURRENT_APPLICATION_IMAGE_REFERENCE"
-docker compose --env-file .env -f compose.yaml stop app
-# 在 .env 中把 LAWLINK_IMAGE 恢复为 CURRENT_APPLICATION_IMAGE_REFERENCE，禁止打印全文
+set -euo pipefail
+: "${CURRENT_APPLICATION_IMAGE_REFERENCE:?run block a first in the same shell}"
+: "${CURRENT_APPLICATION_IMAGE_ID:?run block a first in the same shell}"
+: "${CURRENT_KNOWN_GOOD_TAG:?run block a first in the same shell}"
+: "${RELEASE_RECORD_PATH:?run block a first in the same shell}"
+
+docker image inspect "$CURRENT_APPLICATION_IMAGE_REFERENCE" >/dev/null
+EXPECTED_ROLLBACK_IMAGE_ID="$(
+  docker image inspect "$CURRENT_APPLICATION_IMAGE_REFERENCE" \
+    --format '{{.Id}}'
+)"
+if [ "$EXPECTED_ROLLBACK_IMAGE_ID" != "$CURRENT_APPLICATION_IMAGE_ID" ]; then
+  echo "recorded rollback reference does not match pre-deploy app image ID" >&2
+  exit 1
+fi
+docker image inspect "$CURRENT_KNOWN_GOOD_TAG" >/dev/null
+KNOWN_GOOD_TAG_IMAGE_ID="$(
+  docker image inspect "$CURRENT_KNOWN_GOOD_TAG" --format '{{.Id}}'
+)"
+if [ "$KNOWN_GOOD_TAG_IMAGE_ID" != "$CURRENT_APPLICATION_IMAGE_ID" ]; then
+  echo "known-good tag no longer matches pre-deploy app image ID" >&2
+  exit 1
+fi
+LAWLINK_IMAGE="$CURRENT_APPLICATION_IMAGE_REFERENCE" \
+  docker compose --env-file .env -f compose.yaml config --quiet
+
+test "$(grep -c '^LAWLINK_IMAGE=' .env)" -eq 1
+ENV_TMP="$(mktemp .env.rollback.XXXXXX)"
+trap 'rm -f "$ENV_TMP"' EXIT
+awk -v image="$CURRENT_APPLICATION_IMAGE_REFERENCE" '
+  /^LAWLINK_IMAGE=/ { print "LAWLINK_IMAGE=" image; replaced = 1; next }
+  { print }
+  END { if (!replaced) exit 42 }
+' .env > "$ENV_TMP"
+chmod 600 "$ENV_TMP"
+mv "$ENV_TMP" .env
+trap - EXIT
+ACTUAL_ROLLBACK_REFERENCE="$(
+  awk -F= '$1 == "LAWLINK_IMAGE" { sub(/^[^=]*=/, ""); print; exit }' .env
+)"
+if [ "$ACTUAL_ROLLBACK_REFERENCE" != "$CURRENT_APPLICATION_IMAGE_REFERENCE" ]; then
+  echo ".env was not restored to the exact pre-deploy image reference" >&2
+  exit 1
+fi
 docker compose --env-file .env -f compose.yaml config --quiet
+
+printf 'rollback_image_reference=%s\n' \
+  "$CURRENT_APPLICATION_IMAGE_REFERENCE" | tee -a "$RELEASE_RECORD_PATH"
+printf 'rollback_image_id=%s\n' "$EXPECTED_ROLLBACK_IMAGE_ID" \
+  | tee -a "$RELEASE_RECORD_PATH"
+
+# Every rollback identity and Compose check above must pass before app is stopped.
+docker compose --env-file .env -f compose.yaml stop app
 docker compose --env-file .env -f compose.yaml up -d --no-deps --wait app
-docker inspect lawlink-app --format '{{.Image}}'
+
+RUNNING_ROLLBACK_IMAGE_ID="$(
+  docker inspect lawlink-app --format '{{.Image}}'
+)"
+if [ "$RUNNING_ROLLBACK_IMAGE_ID" != "$EXPECTED_ROLLBACK_IMAGE_ID" ]; then
+  echo "running app image ID does not match verified rollback image ID" >&2
+  exit 1
+fi
+
+LAWLINK_DOMAIN="$(
+  awk -F= '$1 == "LAWLINK_DOMAIN" { sub(/^[^=]*=/, ""); print; exit }' .env
+)"
+curl --fail --silent --show-error \
+  "https://${LAWLINK_DOMAIN}/api/health" >/dev/null
 curl --fail --silent --show-error \
   "https://${LAWLINK_DOMAIN}/api/ready" >/dev/null
 ```
