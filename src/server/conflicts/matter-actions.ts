@@ -1,5 +1,5 @@
 'use server';
-import {z} from 'zod';
+import {z} from 'zod/v3';
 import {requireSession} from '@/lib/auth/session';
 import {approvalTransaction} from '@/lib/approvals/service';
 import {revalidateMatter} from '@/server/matters/route';

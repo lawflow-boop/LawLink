@@ -179,6 +179,22 @@ async function seedSystemSettings() {
   console.log("✓ 系统设置：默认外观已就绪");
 }
 
+async function seedLeadPoolRule() {
+  await prisma.leadPoolRule.upsert({
+    where: { id: "default" },
+    create: {
+      id: "default",
+      enabled: true,
+      warningDays: 7,
+      graceDays: 3,
+      firstFollowUpHours: 24,
+      timezone: "Asia/Shanghai"
+    },
+    update: {}
+  });
+  console.log("✓ 客户公海：默认规则已就绪");
+}
+
 async function main() {
   console.log("开始 seed...\n");
 
@@ -188,6 +204,7 @@ async function main() {
   await seedCauses(MatterCategory.ADMINISTRATIVE, administrativeCauses);
   await seedStageTemplates();
   await seedSystemSettings();
+  await seedLeadPoolRule();
 
   // v0.8: 文档模板 + 用章配置
   const { seedV08Templates, seedV08SealConfigs } = await import("./seeds/v08-templates-and-seals");

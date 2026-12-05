@@ -3,7 +3,7 @@ import { roleMutation } from "@/lib/roles/service";
 
 import { scopeFor, type RoleUser } from "@/lib/roles/catalog";
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireSession, requireSystemAdmin } from "@/lib/auth/session";

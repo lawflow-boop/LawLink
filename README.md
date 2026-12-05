@@ -76,6 +76,19 @@ npm run dev
 
 > **备份（容器部署必读）**：`docker compose --profile full up` 的 app 容器每天 02:30 自动备份数据库与文件存储到 `/app/backups`（部署方可通过容器环境设置 `BACKUP_DIR` 或 `BACKUP_CRON_ENABLED=false`；仅在宿主机 `.env` 填写但未传入容器不会生效）。compose 已挂载 `backups` 命名卷，但命名卷仍在 Docker 管理区——**生产部署应把该卷改为绑定宿主机目录或异地路径**，否则备份与数据同生共死。备份含凭据哈希与加密材料，建议设置 `BACKUP_PASSPHRASE` 自动加密后再外传（见 `scripts/backup.sh` 头部说明）。
 
+企业档案导入源文件写入 `APP_IMPORT_DIR`（容器默认 `/app/imports`）。标准
+`docker-compose.yml` 已挂载独立的 `app_imports` 命名卷；该目录含未脱敏的
+爱企查原件，必须与案件附件同等限制访问，并纳入受控备份。仓库和 Docker build
+context 均排除 `imports/`，不得把真实导出文件复制到项目目录后提交或构建镜像。
+备份会生成 `imports.tar.gz`（仅正式 xlsx，排除 `.work` 私有快照），并在
+`manifest.json` 记录 `imports_path`。恢复时按数据库 → 附件 → imports 的顺序执行，
+否则已恢复批次的源文件校验与重试会失败。加密恢复必须提供
+`BACKUP_PASSPHRASE`；`restore.sh` 会先在临时 staging 中验证 manifest、
+`SHA256SUMS`、解密结果和 tar 可读性，全部成功后才执行 `pg_restore --clean`。
+未设置 `BACKUP_PASSPHRASE` 时备份默认拒绝执行；只有显式设置
+`BACKUP_ALLOW_PLAINTEXT=true` 才允许明文备份。加密任一产物失败会清理该次
+不完整备份并以非零状态退出。
+
 ## 验证
 
 ```bash

@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 import type { MoneyKind } from "./ledger-labels";
 import { ActionError } from "@/lib/action-error";

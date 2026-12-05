@@ -3,7 +3,7 @@ import {closureReady,closureFacts} from "@/server/archive/closure";
 import { checkRoleMutation } from "@/lib/roles/service";
 
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { audit } from "@/server/audit";

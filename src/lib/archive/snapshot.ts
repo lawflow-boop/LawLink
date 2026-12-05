@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
 
 export const ARCHIVE_SNAPSHOT_VERSION = 2 as const;

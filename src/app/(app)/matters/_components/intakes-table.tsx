@@ -17,6 +17,8 @@ export type IntakeRow = {
   matter: { id: string; internalCode: string } | null;
   claimAmount?: number | null;
   ownerName?: string | null;
+  intakeAdvisorName?: string | null;
+  caseConsultantName?: string | null;
 };
 
 /**
@@ -77,6 +79,11 @@ export function IntakesTable({
                     {it.parties.length > 0 ? (
                       <span className="mt-0.5 block truncate text-[11px] leading-4 text-muted-foreground">
                         当事人：{it.parties.map((p) => p.name).join("、")}
+                      </span>
+                    ) : null}
+                    {it.intakeAdvisorName || it.caseConsultantName ? (
+                      <span className="mt-0.5 block truncate text-[11px] leading-4 text-muted-foreground">
+                        接案顾问：{it.intakeAdvisorName ?? "未指定"} · 谈案助理：{it.caseConsultantName ?? "未指定"}
                       </span>
                     ) : null}
                     {it.matter ? (

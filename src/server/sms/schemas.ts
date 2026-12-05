@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const smsParseAndSaveSchema = z.object({
   rawText: z.string().min(1, "短信内容必填").max(8000),

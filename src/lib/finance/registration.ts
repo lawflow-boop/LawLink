@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { moneyInput } from "./ledger";
 import { moneyKinds } from "./ledger-labels";
 const id = z.string().min(1).max(80);

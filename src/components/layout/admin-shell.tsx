@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Clock3,
   FileUp,
+  FileSpreadsheet,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -20,13 +21,14 @@ import {
   ShieldCheck,
   Users,
   UsersRound,
-  FileText
+  FileText,
+  Waves
 } from "lucide-react";
 
 import { BrandMark } from "@/components/layout/sidebar";
 import { cn } from "@/lib/utils";
 
-type AdminNavItem = {
+export type AdminNavItem = {
   href: string;
   label: string;
   icon: typeof LayoutDashboard;
@@ -52,6 +54,7 @@ export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = 
     label: "业务规则",
     items: [
       { href: "/admin/reminders", label: "期限规则库", icon: Clock3 },
+      { href: "/admin/crm-rules", label: "客户公海规则", icon: Waves },
       { href: "/admin/archive-policy", label: "归档制度", icon: Archive, adminOnly: true },
       { href: "/admin/document-templates", label: "文书模板", icon: FileText, adminOnly: true },
       { href: "/admin/templates", label: "阶段模板", icon: Layers, adminOnly: true },
@@ -63,7 +66,13 @@ export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = 
     items: [
       { href: "/admin/ai", label: "AI 与元典", icon: Bot, adminOnly: true },
       { href: "/admin/express", label: "快递接入", icon: Package, adminOnly: true },
-      { href: "/admin/import", label: "批量导入", icon: FileUp }
+      { href: "/admin/import", label: "批量导入", icon: FileUp },
+      {
+        href: "/admin/enterprise-import",
+        label: "企业档案导入",
+        icon: FileSpreadsheet,
+        adminOnly: true
+      }
     ]
   },
   {
@@ -76,20 +85,41 @@ function isActive(pathname: string, href: string) {
   return href === "/admin" ? pathname === href : pathname.startsWith(`${href}/`) || pathname === href;
 }
 
+export function canSeeAdminNavItem(
+  item: AdminNavItem,
+  access: {
+    isSystemAdmin: boolean;
+    canUseAdminWorkspace: boolean;
+  },
+) {
+  if (!access.canUseAdminWorkspace) return false;
+  return access.isSystemAdmin || !item.adminOnly;
+}
+
 export function AdminShell({
   children,
   firmName,
   user,
-  isSystemAdmin
+  isSystemAdmin,
+  canUseAdminWorkspace
 }: {
   children: React.ReactNode;
   firmName: string;
   user: { name: string; roleName: string; avatar?: string | null };
   isSystemAdmin: boolean;
+  canUseAdminWorkspace: boolean;
 }) {
   const pathname = usePathname();
   const visibleNavigation = adminNavigation
-    .map((group) => ({ ...group, items: group.items.filter((item) => isSystemAdmin || !item.adminOnly) }))
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) =>
+        canSeeAdminNavItem(item, {
+          isSystemAdmin,
+          canUseAdminWorkspace,
+        }),
+      ),
+    }))
     .filter((group) => group.items.length > 0);
   const initial = user.name.charAt(0) || "?";
 
@@ -145,7 +175,9 @@ export function AdminShell({
         <div className="admin-strip sticky top-0 z-20">
           <ShieldCheck className="h-4 w-4 shrink-0" strokeWidth={1.8} />
           <span className="badge">系统管理模式</span>
-          <span className="hidden truncate sm:inline" style={{ color: "rgba(255,255,255,0.55)" }}>当前修改影响全所规则，保存将记录审计</span>
+          <span className="hidden truncate sm:inline" style={{ color: "rgba(255,255,255,0.55)" }}>
+            当前修改影响全所规则，保存将记录审计
+          </span>
           <Link href="/" className="back no-underline">
             返回业务系统
             <ChevronRight className="h-3.5 w-3.5" />
@@ -156,7 +188,7 @@ export function AdminShell({
           {visibleNavigation.flatMap((group) => group.items).map((item) => {
             const active = isActive(pathname, item.href);
             return (
-              <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={cn("nav-item h-8 shrink-0 no-underline", active && "active")}>
+              <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={cn("nav-item min-h-[44px] shrink-0 no-underline", active && "active")}>
                 <item.icon className="ic" />
                 {item.label}
               </Link>

@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { isManager } from "@/lib/permissions";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { requireSession } from "@/lib/auth/session";
 import { isSystemAdmin } from "@/lib/auth/system-role";
 import { audit } from "@/server/audit";

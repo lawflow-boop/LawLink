@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 import { BUILTIN_ROLES, PERMISSIONS } from "@/lib/roles/catalog";
 import { normalizeRoleName } from "@/lib/roles/catalog";
 export { normalizeRoleName };

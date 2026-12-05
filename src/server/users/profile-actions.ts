@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { requireSession } from "@/lib/auth/session";
 import { approvalAudit } from "@/lib/approvals/service";
 import { myProfileSchema, bindIdentitySchema, correctIdentitySchema } from "./profile-schema";

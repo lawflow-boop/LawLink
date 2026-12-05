@@ -1,7 +1,7 @@
 /** 服务结束核对与归档收尾；只接受当前事实，不推断历史完成。 */
 import {randomUUID} from 'node:crypto';
 import {Prisma} from '@prisma/client';
-import {z} from 'zod';
+import {z} from 'zod/v3';
 import {resolveRoleUser} from '@/lib/roles/service';
 import {scopeFor} from '@/lib/roles/catalog';
 import {matterAssociationFilter} from '@/lib/permissions';

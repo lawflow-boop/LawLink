@@ -1,5 +1,5 @@
 'use server';
-import {z} from 'zod';import {prisma} from '@/lib/prisma';import {requireSession} from '@/lib/auth/session';import {scopeFor,hasCustomPermission} from '@/lib/roles/catalog';import {matterAssociationFilter} from '@/lib/permissions';import {approvalTransaction} from '@/lib/approvals/service';import {revalidatePath} from 'next/cache';import {closureReady,closureFacts,closureInput,saveClosureTx} from './closure';
+import {z} from 'zod/v3';import {prisma} from '@/lib/prisma';import {requireSession} from '@/lib/auth/session';import {scopeFor,hasCustomPermission} from '@/lib/roles/catalog';import {matterAssociationFilter} from '@/lib/permissions';import {approvalTransaction} from '@/lib/approvals/service';import {revalidatePath} from 'next/cache';import {closureReady,closureFacts,closureInput,saveClosureTx} from './closure';
 export async function getClosureBoard(matterId:string){
  const session=await requireSession('archive.read');
  if(!await closureReady(prisma))return null;

@@ -212,7 +212,9 @@ export const userRoleLabel: Record<UserRole, string> = {
   INDEPENDENT_LAWYER: "独立律师",
   LAWYER: "授薪律师",
   ASSISTANT: "律师助理",
-  FINANCE: "财务"
+  FINANCE: "财务",
+  CLIENT_ADVISOR: "客户顾问",
+  CASE_CONSULTANT: "谈案助理"
 };
 
 export const litigationStandingLabel: Record<LitigationStanding, string> = {

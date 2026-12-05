@@ -4,7 +4,7 @@ import {responsibilityCounts,recordOffboardingRisk} from "@/server/reminders/off
 import { readBuiltinPresentations } from "@/lib/roles/presentation";
 import { roleTablesReady } from "@/lib/roles/service";
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z } from "zod/v3";
 import bcrypt from "bcryptjs";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -16,15 +16,20 @@ import { storeIdentityDocumentFiles } from "@/server/identity-documents/storage"
 import { adminProfileSchema } from "./profile-schema";
 import { saveBasicProfile } from "./profile-service";
 import { ActionError } from "@/lib/action-error";
+import { roleChangeClearsManagerAuthorization, supportsManagerAuthorization } from "@/lib/roles/catalog";
 
-const userRoleSchema = z.enum([
+const USER_ROLES = [
   "CUSTOM",
   "PRINCIPAL_LAWYER",
   "INDEPENDENT_LAWYER",
   "LAWYER",
   "ASSISTANT",
-  "FINANCE"
-]);
+  "FINANCE",
+  "CLIENT_ADVISOR",
+  "CASE_CONSULTANT"
+] as const;
+const userRoleSchema = z.enum(USER_ROLES);
+const existingUserRoleSchema = userRoleSchema;
 
 const userCreateSchema = z.object({
   name: z.string().min(1, "姓名必填").max(40),
@@ -39,7 +44,7 @@ const userUpdateRoleSchema = z.object({
   id: z.string().cuid(),
   role: userRoleSchema,
   roleDefinitionId: z.string().cuid().nullable().optional(),
-  expectedRole: userRoleSchema.optional(),
+  expectedRole: existingUserRoleSchema.optional(),
   expectedRoleDefinitionId: z.string().nullable().optional()
 });
 
@@ -210,12 +215,30 @@ export async function updateUserRole(input: UserUpdateRoleInput) {
 
   await approvalTransaction(async db => {
     await assertCurrentAdmin(db, session.user.id);
-    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, active: true, roleDefinitionId: true } });
+    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, active: true, roleDefinitionId: true, managerAuthorized: true } });
     if ((data.expectedRole && current.role !== data.expectedRole) || (data.expectedRoleDefinitionId !== undefined && current.roleDefinitionId !== data.expectedRoleDefinitionId)) throw new ActionError("账号角色已变化，请刷新后再修改");
     const assignment = await validateRoleAssignment(db, data);
-    await db.user.update({ where: { id: data.id }, data: { ...assignment, sessionVersion: { increment: 1 } } });
+    const clearManagerAuthorization = roleChangeClearsManagerAuthorization(
+      current.role,
+      assignment.role,
+      current.managerAuthorized,
+    );
+    await db.user.update({ where: { id: data.id }, data: {
+      ...assignment,
+      ...(clearManagerAuthorization ? { managerAuthorized: false } : {}),
+      sessionVersion: { increment: 1 }
+    } });
     if(assignment.role==='CUSTOM'&&!await db.rolePermission.count({where:{roleId:assignment.roleDefinitionId!,permissionKey:'matters.write'}}))await recordOffboardingRisk(db,session.user.id,[data.id]);
-    await approvalAudit(db, session.user.id, "USER_ROLE_UPDATE", data.id, { before: current.role, beforeRoleDefinitionId: current.roleDefinitionId, after: data.role, afterRoleDefinitionId: data.roleDefinitionId ?? null });
+    await approvalAudit(db, session.user.id, "USER_ROLE_UPDATE", data.id, {
+      before: current.role,
+      beforeRoleDefinitionId: current.roleDefinitionId,
+      after: data.role,
+      afterRoleDefinitionId: data.roleDefinitionId ?? null,
+      ...(clearManagerAuthorization ? {
+        beforeManagerAuthorized: current.managerAuthorized,
+        afterManagerAuthorized: false
+      } : {})
+    });
   });
 
   revalidatePath("/admin/users");
@@ -268,7 +291,7 @@ const userUpdateManagerSchema = z.object({
 });
 
 /**
- * 业务管理权（2026-09-19 与岗位解耦）：按人授予，等同合伙人的业务可见性与管理资格；
+ * 业务管理权（2026-09-19 与岗位解耦）：按人授予，提供合伙人业务可见范围及约定 CRM 管理能力；
  * 会话每次请求实时解析，调整即时生效，不撤销在线会话。写入与审计同事务。
  */
 export async function setUserManagerAuthorized(input: z.infer<typeof userUpdateManagerSchema>) {
@@ -276,7 +299,8 @@ export async function setUserManagerAuthorized(input: z.infer<typeof userUpdateM
   const data = userUpdateManagerSchema.parse(input);
   await approvalTransaction(async db => {
     await assertCurrentAdmin(db, session.user.id);
-    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { managerAuthorized: true } });
+    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { role: true, managerAuthorized: true } });
+    if (data.managerAuthorized && !supportsManagerAuthorization(current.role)) throw new ActionError("该岗位不支持业务管理权");
     if (current.managerAuthorized !== data.expectedManagerAuthorized) throw new ActionError("业务管理权已变化，请刷新后再修改");
     if (current.managerAuthorized === data.managerAuthorized) return;
     await db.user.update({ where: { id: data.id }, data: { managerAuthorized: data.managerAuthorized } });

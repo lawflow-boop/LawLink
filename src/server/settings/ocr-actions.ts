@@ -1,6 +1,6 @@
 "use server";
 /** B2：OCR 设置管理 action（仅 SUPER_ADMIN；密钥不回显明文）。 */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { requireSystemAdmin } from "@/lib/auth/session";
 import { audit } from "@/server/audit";
 import { readOcrSettings, saveOcrSettings } from "@/server/ocr/provider";

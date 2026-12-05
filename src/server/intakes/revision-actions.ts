@@ -1,5 +1,5 @@
 'use server';
-import {z} from 'zod';
+import {z} from 'zod/v3';
 import {hasCustomPermission} from '@/lib/roles/catalog';
 import {decryptIdNumber} from '@/lib/clients/id-number-crypto';
 import {readWorkRows} from '@/server/reminders/responsibility';
@@ -15,12 +15,13 @@ import {assertCauseAllowedForSelection} from '@/server/causes/validation';
 import {auditTx} from '@/server/audit';
 import {intakeCreateSchema,type IntakeCreateInput} from './schemas';
 import {intakeWorkflowReady,assertIntakeEditor,assertLiveAssignees,intakeFields,withdrawIntakeTx,intakeState} from './workflow';
+import {assertIntakeAttributionAssignees} from './attribution';
 import { ActionError } from "@/lib/action-error";
 export async function getIntakeEditForm(id:string){
- const session=await requireSession('matters.write');
+ const session=await requireSession('intakes.create');
  return approvalTransaction(async db=>{
   if(!await intakeWorkflowReady(db))throw new ActionError('补正表单尚未启用');
-  await assertIntakeEditor(db,session.user.id,id);
+  await assertIntakeEditor(db,session.user.id,id,undefined,'intakes.create');
   const {intake:i}=await intakeState(db,id);
   const [revision]=await db.$queryRaw<{revision:number}[]>`SELECT "workflowRevision" AS revision FROM "Intake" WHERE id=${id}`;
   const plain=JSON.parse(JSON.stringify(i)) as Record<string,unknown>;
@@ -33,15 +34,16 @@ export async function getIntakeEditForm(id:string){
  });
 }
 export async function saveIntakeRevision(id:string,revision:number,input:IntakeCreateInput){
- const session=await requireSession('matters.write'),data=intakeCreateSchema.parse(input);z.number().int().nonnegative().parse(revision);
+ const session=await requireSession('intakes.create'),data=intakeCreateSchema.parse(input);z.number().int().nonnegative().parse(revision);
  assertAgencyAllowedForProcedure(data.firstAgency,data.firstProcedureType);
  await assertCauseAllowedForSelection({causeId:data.causeId,category:data.category,procedureType:data.firstProcedureType});
  await approvalTransaction(async db=>{
   if(!await intakeWorkflowReady(db))throw new ActionError('补正表单尚未启用');
-  await assertIntakeEditor(db,session.user.id,id);
+  await assertIntakeEditor(db,session.user.id,id,undefined,'intakes.create');
   const [version]=await db.$queryRaw<{revision:number}[]>`SELECT "workflowRevision" AS revision FROM "Intake" WHERE id=${id}`;
   if(version.revision!==revision)throw new ActionError('收案已被修改，请刷新后重试');
   await assertLiveAssignees(db,[data.ownerUserId||session.user.id,...data.coUserIds]);
+  await assertIntakeAttributionAssignees(db,data.intakeAdvisorId,data.caseConsultantId);
   const current=await db.intake.findUniqueOrThrow({where:{id}});
   // 补正表单不得更换主办：换主办走「收案交接」（含接收人确认与留痕），
   // 且未显式传 ownerUserId 时保持现主办——此前默认回填提交人会让协办静默接管（2026-09-19 审计）。
@@ -58,7 +60,7 @@ export async function saveIntakeRevision(id:string,revision:number,input:IntakeC
    if(number&&idType&&await db.client.count({where:duplicateWhereInput({idType,idNumber:number})}))throw new ActionError('客户身份已存在，请选择已有客户');
    const c=await db.client.create({data:{name:data.clientName,type:data.clientType??'INDIVIDUAL',idType, ...(number?sealIdNumber(number):{}),address:data.clientAddress||null,legalRep:data.clientLegalRep||null,phone:data.contactPhone||null}});clientId=c.id;
   }
-  const update=Object.fromEntries(intakeFields.map(k=>[k,k==='title'?(data.title?.trim()||data.clientName||'待完善收案'):k==='clientId'?clientId:k==='ownerUserId'?nextOwnerUserId:k==='jurisdiction'?normalizeJurisdictionForAgency(data.firstAgency,data.jurisdiction):data[k]??null]));
+  const update=Object.fromEntries(intakeFields.map(k=>[k,k==='title'?(data.title?.trim()||data.clientName||'待完善收案'):k==='clientId'?clientId:k==='ownerUserId'?nextOwnerUserId:k==='jurisdiction'?normalizeJurisdictionForAgency(data.firstAgency,data.jurisdiction):k==='intakeAdvisorId'||k==='caseConsultantId'?(data[k]?.trim()||null):data[k]??null]));
   update.causeId=data.causeId||null;
   update.coUserIds=[...new Set(data.coUserIds)];update.counterclaim=data.counterclaim;
   await db.intake.update({where:{id},data:update as Prisma.IntakeUncheckedUpdateInput});
@@ -73,4 +75,4 @@ export async function saveIntakeRevision(id:string,revision:number,input:IntakeC
  });
  revalidatePath(`/intakes/${id}`);revalidatePath('/approvals');revalidatePath('/matters');return {ok:true,id,workflowEnabled:true};
 }
-export async function withdrawIntake(id:string,reason:string){const session=await requireSession('matters.write');await approvalTransaction(async db=>{if(!await intakeWorkflowReady(db))throw new ActionError('撤回补正功能尚未启用');return withdrawIntakeTx(db,session.user.id,id,z.string().trim().min(1).max(1000).parse(reason));});revalidatePath(`/intakes/${id}`);revalidatePath('/approvals');return {ok:true};}
+export async function withdrawIntake(id:string,reason:string){const session=await requireSession('intakes.create');await approvalTransaction(async db=>{if(!await intakeWorkflowReady(db))throw new ActionError('撤回补正功能尚未启用');return withdrawIntakeTx(db,session.user.id,id,z.string().trim().min(1).max(1000).parse(reason));});revalidatePath(`/intakes/${id}`);revalidatePath('/approvals');return {ok:true};}

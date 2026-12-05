@@ -1,6 +1,6 @@
 "use server";
 
-import { z } from "zod";
+import { z } from "zod/v3";
 import { requireSystemAdmin } from "@/lib/auth/session";
 import { audit } from "@/server/audit";
 import {

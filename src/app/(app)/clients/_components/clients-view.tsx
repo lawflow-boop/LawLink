@@ -2,9 +2,11 @@
 
 import { useState, useTransition, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Search, X } from "lucide-react";
+import Link from "next/link";
+import { BarChart3, Building2, Search, X } from "lucide-react";
 import type { Client, ClientType, Contact } from "@prisma/client";
 import { PageHeader, Pager, Segmented } from "@/components/patterns/moan";
+import { Button } from "@/components/ui/button";
 import { ClientSheet } from "./client-sheet";
 import { ClientsTable } from "./clients-table";
 import { useTopbarAction } from "@/components/layout/topbar-action";
@@ -28,13 +30,20 @@ type Props = {
     page: number;
     pageSize: number;
   };
+  canViewEnterprise: boolean;
+  canViewCrmAnalytics: boolean;
   initialFilters: {
     search: string;
     type: ClientType | "ALL";
   };
 };
 
-export function ClientsView({ initialData, initialFilters }: Props) {
+export function ClientsView({
+  initialData,
+  canViewEnterprise,
+  canViewCrmAnalytics,
+  initialFilters,
+}: Props) {
   const router = useRouter();
   const [, startTransition] = useTransition();
   const [search, setSearch] = useState(initialFilters.search);
@@ -95,6 +104,28 @@ export function ClientsView({ initialData, initialFilters }: Props) {
       <PageHeader
         title="客户"
         sub={<>共 <span className="font-mono">{initialData.total}</span> 位客户</>}
+        actions={
+          canViewEnterprise || canViewCrmAnalytics ? (
+            <>
+              {canViewCrmAnalytics ? (
+                <Button asChild variant="outline" className="min-h-11">
+                  <Link href="/crm/analytics">
+                    <BarChart3 aria-hidden />
+                    客户经营分析
+                  </Link>
+                </Button>
+              ) : null}
+              {canViewEnterprise ? (
+                <Button asChild variant="outline" className="min-h-11">
+                  <Link href="/enterprise">
+                    <Building2 aria-hidden />
+                    企业档案
+                  </Link>
+                </Button>
+              ) : null}
+            </>
+          ) : null
+        }
       />
 
       <Segmented

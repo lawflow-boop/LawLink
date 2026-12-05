@@ -1,7 +1,7 @@
 /** 待确认更正、逐项执行及实际分成结算；调用方必须使用 Serializable 事务。 */
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { correctionInput, correctionDecision, settlementInput, commissionPosition, commissionReversal, type CorrectionInput, type SettlementInput } from "@/lib/finance/corrections";
 import { type LedgerPayment, type LedgerReceivable } from "@/lib/finance/ledger";
 import { assertLedgerWrite } from "./ledger-access";

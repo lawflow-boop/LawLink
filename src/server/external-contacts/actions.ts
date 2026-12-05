@@ -10,7 +10,7 @@ import { roleMutation } from "@/lib/roles/service";
  * 权限：所有登录用户可看已通过联系人，可新建；普通成员新建后需管理层审核。
  */
 import { customOrLegacy, scopeFor, type RoleGrant } from "@/lib/roles/catalog";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { requireSession } from "@/lib/auth/session";

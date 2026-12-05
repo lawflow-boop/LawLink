@@ -3,7 +3,7 @@ import {approvalTransaction} from "@/lib/approvals/service";
 import {changeWorkTx,readWorkRows,responsibilityReady} from "@/server/reminders/responsibility";
 import { roleMutation } from "@/lib/roles/service";
 
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { requireSession } from "@/lib/auth/session";

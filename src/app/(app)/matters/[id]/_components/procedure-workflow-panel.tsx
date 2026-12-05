@@ -64,9 +64,14 @@ import { createProcedureStage, deleteProcedureMemo, ensureProcedureStage, remove
 import { deleteExpress } from "@/server/express/actions";
 import type { ExpressItem } from "./info-extras";
 import { AddDeadlineDialog } from "./procedure-forms";
+import { ProcedureStageProgressDialog } from "./procedure-stage-progress-dialog";
 import { liftProperty } from "@/server/preservations/actions-v2";
 import { cn, daysUntil, formatCurrency } from "@/lib/utils";
 import { litigationStandingLabel, procedureTypeLabel } from "@/lib/enums";
+import {
+  manualProcedureStageStatus,
+  resolveCurrentStageIndex
+} from "@/lib/procedure-stage-status";
 import {
   defaultStageNamesForProcedure,
   normalizeProcedureStageName,
@@ -762,6 +767,7 @@ export function ProcedureWorkflowPanel({
   const [taskStage, setTaskStage] = useState<WorkflowStage | null>(null);
   const [stageCreateOpen, setStageCreateOpen] = useState(false);
   const [deadlineOpen, setDeadlineOpen] = useState(false);
+  const [progressStage, setProgressStage] = useState<WorkflowStage | null>(null);
   const [uploadSignal, setUploadSignal] = useState(0);
   const [, startStageRemovalTransition] = useTransition();
 
@@ -771,10 +777,11 @@ export function ProcedureWorkflowPanel({
   );
   // 保全是贯穿程序的并行事项（在保期间一直「进行中 / 临期」），不作为当前环节
   const mainStages = stages.filter((s) => s.kind !== "preservation");
+  const currentIndex = resolveCurrentStageIndex(
+    mainStages.map((stage) => stage.status)
+  );
   const currentStage =
-    mainStages.find((s) => s.status === "active" || s.status === "risk") ??
-    mainStages.find((s) => s.status === "todo") ??
-    mainStages[mainStages.length - 1] ??
+    (currentIndex >= 0 ? mainStages[currentIndex] : null) ??
     stages[0] ??
     null;
   const selectedStage = stages.find((s) => s.key === selectedKey) ?? currentStage;
@@ -882,6 +889,9 @@ export function ProcedureWorkflowPanel({
               notes={notes}
               isCurrent={selectedStage.key === currentStage?.key}
               canManage={canManage}
+              onOpenProgress={
+                canManage ? () => setProgressStage(selectedStage) : undefined
+              }
               onRemoveStage={canManage && selectedStage.removable ? () => handleRemoveStage(selectedStage) : undefined}
             />
           ) : null}
@@ -1011,6 +1021,26 @@ export function ProcedureWorkflowPanel({
           defaultProcedureId={procedure.id}
         />
       ) : null}
+      {procedure && progressStage ? (
+        <ProcedureStageProgressDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setProgressStage(null);
+          }}
+          procedureId={procedure.id}
+          stage={{
+            id: progressStage.id,
+            name: progressStage.name,
+            status: progressStage.status,
+            startedAt:
+              procedure.stages.find((stage) => stage.id === progressStage.id)
+                ?.startedAt ?? null,
+            completedAt:
+              procedure.stages.find((stage) => stage.id === progressStage.id)
+                ?.completedAt ?? null
+          }}
+        />
+      ) : null}
     </>
   );
 }
@@ -1054,6 +1084,7 @@ function StageBar({
   notes,
   isCurrent,
   canManage,
+  onOpenProgress,
   onRemoveStage
 }: {
   stage: WorkflowStage;
@@ -1062,6 +1093,7 @@ function StageBar({
   notes: WorkflowNote[];
   isCurrent: boolean;
   canManage: boolean;
+  onOpenProgress?: () => void;
   onRemoveStage?: () => void;
 }) {
   const [guideOpen, setGuideOpen] = useState(false);
@@ -1091,7 +1123,7 @@ function StageBar({
             {[
               src?.startedAt ? `开始 ${shortDay(src.startedAt)}` : null,
               src?.completedAt ? `完成 ${shortDay(src.completedAt)}` : null,
-              `未完成事项 ${openTasks}`,
+              `${stage.status === "done" ? "保留待办" : "未完成事项"} ${openTasks}`,
               `研判 ${noteCount}`
             ]
               .filter(Boolean)
@@ -1099,9 +1131,16 @@ function StageBar({
             {` · 材料 ${docCount} 份`}
           </div>
         </div>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGuideOpen((v) => !v)} aria-expanded={guideOpen}>
-          {guideOpen ? "收起说明" : "环节说明"}
-        </button>
+        <div className="flex items-center gap-1">
+          {canManage && onOpenProgress ? (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenProgress}>
+              环节设置
+            </button>
+          ) : null}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGuideOpen((v) => !v)} aria-expanded={guideOpen}>
+            {guideOpen ? "收起说明" : "环节说明"}
+          </button>
+        </div>
       </div>
       {guideOpen ? <StageGuideBody guide={guide} /> : <p className="dos-stage-summary">{guide.summary}</p>}
       {canManage && onRemoveStage ? (
@@ -1199,6 +1238,10 @@ function StageLine({
   const nextHearing = [...procedure.hearings].filter((h) => daysUntil(h.startsAt) >= 0).sort((a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime())[0] ?? null;
 
   function flagFor(stage: WorkflowStage): { text: string; tone: "red" | "amber" | "blue" } | null {
+    const openTasks = stage.tasks.filter((task) => !task.completed).length;
+    if (stage.status === "done" && openTasks > 0) {
+      return { text: `保留待办 ${openTasks}`, tone: "blue" };
+    }
     const guide = stageGuideFor(stage.name);
     const overdue =
       stage.tasks.filter((t) => !t.completed && t.dueAt && daysUntil(t.dueAt) < 0).length +
@@ -3378,6 +3421,8 @@ function statusForStage(
   procedure: WorkflowProcedure,
   preservationCases: WorkflowPreservationCase[]
 ): WorkflowStageStatus {
+  const manualStatus = manualProcedureStageStatus(stage);
+  if (manualStatus) return manualStatus;
   if (name.includes("保全")) {
     const properties = preservationCases.flatMap((item) => item.targets.flatMap((target) => target.properties));
     const active = properties.filter((property) => property.status === "ACTIVE" || property.status === "RENEWED");

@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { useForm, useWatch, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { toast } from "sonner";
 import { Plus, KeyRound, CircleOff, CircleDot, Loader2, LockOpen, ShieldCheck, ShieldOff, Smartphone } from "lucide-react";
 import type { SystemRole, UserRole } from "@prisma/client";
@@ -49,14 +49,19 @@ import { IdentityForm } from "@/components/users/identity-form";
 import { IdentityDocumentFields, type IdentityDocumentDraft } from "@/components/users/identity-document-fields";
 import { identityDocumentInputSchema } from "@/lib/identity-documents";
 import { userRoleLabel } from "@/lib/enums";
+import {
+  roleChangeClearsManagerAuthorization,
+  supportsManagerAuthorization,
+} from "@/lib/roles/catalog";
 import { AdminPageHeader } from "@/components/layout/admin-page-header";
 import { confirmDialog } from "@/components/patterns/confirm-dialog";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { actionErrorMessage } from "@/lib/action-error";
 
 type CustomRoleOption = { id: string; name: string; active: boolean };
-const assignment = (value: string) => ROLES.includes(value as UserRole) ? { role: value as UserRole, roleDefinitionId: null } : { role: "CUSTOM" as const, roleDefinitionId: value };
-const ROLES: UserRole[] = ["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER", "ASSISTANT", "FINANCE"];
+type AssignableUserRole = Exclude<UserRole, "CUSTOM">;
+const assignment = (value: string) => ROLES.includes(value as AssignableUserRole) ? { role: value as AssignableUserRole, roleDefinitionId: null } : { role: "CUSTOM" as const, roleDefinitionId: value };
+const ROLES: AssignableUserRole[] = ["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER", "ASSISTANT", "FINANCE", "CLIENT_ADVISOR", "CASE_CONSULTANT"];
 
 const createSchema = z.object({
   name: z.string().min(1).max(40),
@@ -182,14 +187,26 @@ function UserRow({
   onEdit: () => void;
 }) {
   const [isPending, startTransition] = useTransition();
+  const staleManagerAuthorization =
+    user.managerAuthorized === true &&
+    !supportsManagerAuthorization(user.role);
+  const canToggleManagerAuthorization =
+    user.role !== "PRINCIPAL_LAWYER" &&
+    supportsManagerAuthorization(user.role);
 
   async function handleRoleChange(value: string) {
     if (value === (user.roleDefinitionId ?? user.role)) return;
+    const roleAssignment = assignment(value);
+    const clearsManagerAuthorization = roleChangeClearsManagerAuthorization(
+      user.role,
+      roleAssignment.role,
+      user.managerAuthorized === true,
+    );
     const target = customRoles.find(r => r.id === value)?.name ?? builtinNames[value] ?? userRoleLabel[value as UserRole];
-    if (!(await confirmDialog({ title: `调整 ${user.name} 的岗位？`, description: `将从「${user.roleName ?? userRoleLabel[user.role]}」改为「${target}」，该账号需重新登录。`, confirmText: "调整" }))) return;
+    if (!(await confirmDialog({ title: `调整 ${user.name} 的岗位？`, description: `将从「${user.roleName ?? userRoleLabel[user.role]}」改为「${target}」。${clearsManagerAuthorization ? "本次调整将同时清除业务管理权。" : ""}该账号需重新登录。`, confirmText: "调整" }))) return;
     startTransition(async () => {
       try {
-        await updateUserRole({ id: user.id, ...assignment(value), expectedRole: user.role, expectedRoleDefinitionId: user.roleDefinitionId ?? null });
+        await updateUserRole({ id: user.id, ...roleAssignment, expectedRole: user.role, expectedRoleDefinitionId: user.roleDefinitionId ?? null });
         toast.success("角色已更新");
       } catch (err) {
         toast.error("更新失败", { description: actionErrorMessage(err) });
@@ -241,20 +258,32 @@ function UserRow({
 
   // 业务管理权与岗位解耦（2026-09-19）：按人授予，即时生效，不撤销在线会话
   async function handleManagerAuthorizationChange() {
-    const next = !user.managerAuthorized;
-    const action = next ? "授予业务管理权" : "撤销业务管理权";
+    const next = staleManagerAuthorization ? false : !user.managerAuthorized;
+    const action = staleManagerAuthorization
+      ? "清除无效业务管理权"
+      : next
+        ? "授予业务管理权"
+        : "撤销业务管理权";
     if (!(await confirmDialog({
       title: `${action}：${user.name}？`,
-      description: next
-        ? "等同合伙人的业务权限：全所案件、收案、客户与财务可见，可进入报表、导入、公告与联系人审核等管理功能。写入与撤销均实时生效并记录审计。"
-        : "撤销后该账号即时失去业务管理权限；其岗位本身的权限不受影响。",
+      description: staleManagerAuthorization
+        ? "该岗位不支持业务管理权；此操作仅清理历史遗留标记，不会改变岗位本身的权限。"
+        : next
+          ? "获得全所案件、收案、客户、财务与归档只读可见范围，并可分配 CRM 公海客户、查看 CRM 分析。不会获得案件或财务写入、审批和导出权限。"
+          : "撤销后该账号即时失去业务管理权限；其岗位本身的权限不受影响。",
       confirmText: "确认",
       danger: !next
     }))) return;
     startTransition(async () => {
       try {
         await setUserManagerAuthorized({ id: user.id, managerAuthorized: next, expectedManagerAuthorized: user.managerAuthorized === true });
-        toast.success(next ? "已授予业务管理权" : "已撤销业务管理权");
+        toast.success(
+          staleManagerAuthorization
+            ? "已清除无效业务管理权"
+            : next
+              ? "已授予业务管理权"
+              : "已撤销业务管理权",
+        );
       } catch (err) {
         toast.error("操作失败", { description: actionErrorMessage(err) });
       }
@@ -326,9 +355,9 @@ function UserRow({
           </Badge>
           <Badge
             variant={user.managerAuthorized || user.role === "PRINCIPAL_LAWYER" ? "secondary" : "outline"}
-            className={`text-[10px] ${user.managerAuthorized && user.role !== "PRINCIPAL_LAWYER" ? "text-[#1A7F45]" : "text-muted-foreground"}`}
+            className={`text-[10px] ${staleManagerAuthorization ? "text-[var(--amber)]" : user.managerAuthorized && user.role !== "PRINCIPAL_LAWYER" ? "text-[#1A7F45]" : "text-muted-foreground"}`}
           >
-            {user.role === "PRINCIPAL_LAWYER" ? "岗位自带" : user.managerAuthorized ? "业务管理权" : "无业务管理权"}
+            {user.role === "PRINCIPAL_LAWYER" ? "岗位自带" : staleManagerAuthorization ? "待清理无效管理权" : user.managerAuthorized ? "业务管理权" : "无业务管理权"}
           </Badge>
         </div>
       </td>
@@ -388,9 +417,9 @@ function UserRow({
             <Smartphone className="h-3.5 w-3.5" />
             {user.totpEnforced ? "解除强制" : "强制双步"}
           </Button>
-          {user.role !== "PRINCIPAL_LAWYER" && (
+          {(canToggleManagerAuthorization || staleManagerAuthorization) && (
             <Button variant="ghost" size="sm" onClick={handleManagerAuthorizationChange} disabled={isPending} className="h-7 gap-1 text-xs">
-              {user.managerAuthorized ? "撤管理权" : "授管理权"}
+              {staleManagerAuthorization ? "清除管理权" : user.managerAuthorized ? "撤管理权" : "授管理权"}
             </Button>
           )}
           {!isSelf && (
@@ -449,7 +478,7 @@ function CreateUserSheet({
     reset,
     formState: { errors }
   } = useForm<CreateValues>({
-    resolver: zodResolver(createSchema),
+    resolver: zodResolver(createSchema) as Resolver<CreateValues>,
     defaultValues: {
       name: "",
       email: "",

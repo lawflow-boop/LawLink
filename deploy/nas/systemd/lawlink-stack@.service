@@ -1,0 +1,29 @@
+[Unit]
+Description=Start LawLink after WireGuard interface %i is available
+Requires=docker.service
+Wants=network-online.target wg-quick@%i.service
+After=docker.service network-online.target wg-quick@%i.service
+PartOf=docker.service wg-quick@%i.service
+OnFailure=lawlink-stack-alert@%i.service
+# Five starts can each consume TimeoutStartSec plus RestartSec within this window.
+StartLimitIntervalSec=2h
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/volume1/docker/lawlink
+Environment=LAWLINK_DEPLOY_DIR=/volume1/docker/lawlink
+Environment=LAWLINK_ENV_FILE=/volume1/docker/lawlink/.env
+Environment=LAWLINK_EXPECTED_WG_INTERFACE=%i
+Environment=LAWLINK_WG_WAIT_TIMEOUT_SECONDS=180
+Environment=LAWLINK_WG_POLL_INTERVAL_SECONDS=2
+ExecStart=/volume1/docker/lawlink/scripts/start-after-wg.sh
+TimeoutStartSec=10min
+Restart=on-failure
+RestartSec=10s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -15,7 +15,12 @@ export async function approvalSettings(db: ApprovalDb = prisma) {
 }
 export async function canApproveContext(userId: string, context: ApprovalContext, db: ApprovalDb = prisma) {
   const user = await db.user.findUnique({ where: { id: userId }, select: { active: true, role: true } });
-  if (!user?.active || !(await resolveRoleUser(userId, user.role, db)).enabled) return false;
+  if (
+    !user?.active ||
+    user.role === "CLIENT_ADVISOR" ||
+    user.role === "CASE_CONSULTANT"
+  ) return false;
+  if (!(await resolveRoleUser(userId, user.role, db)).enabled) return false;
   const settings = await approvalSettings(db);
   if (context.sealType) {
     const config = await db.sealTypeConfig.findUnique({ where: { type: context.sealType } });

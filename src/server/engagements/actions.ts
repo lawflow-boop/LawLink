@@ -8,7 +8,7 @@
  * 样例验收对应 TARGET-MODEL-PLAN §三：一委托多事项、委托终止但款项未结
  * （终止不校验财务状态——状态轴分离原则）。
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { auditTx } from "@/server/audit";

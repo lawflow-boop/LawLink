@@ -1,7 +1,7 @@
 "use server";
 import {closureReady} from "@/server/archive/closure";
 import { ApprovalAction } from "@prisma/client";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { canReadDocument } from "@/lib/approvals/documents";

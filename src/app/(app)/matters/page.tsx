@@ -85,6 +85,7 @@ type Props = {
     page?: string;
     new?: string;
     clientId?: string;
+    salesLeadId?: string;
     scope?: "all" | "mine" | "team";
     teamId?: string;
     ownerId?: string;
@@ -145,7 +146,9 @@ export default async function MattersPage({ searchParams }: Props) {
             conflictChecks: i.conflictChecks,
             matter: i.matter,
             claimAmount: i.claimAmount ? Number(i.claimAmount) : null,
-            ownerName: i.ownerUser?.name ?? null
+            ownerName: i.ownerUser?.name ?? null,
+            intakeAdvisorName: i.intakeAdvisor?.name ?? null,
+            caseConsultantName: i.caseConsultant?.name ?? null
           })),
           total: intakes.total,
           page: intakes.page,
@@ -169,6 +172,7 @@ export default async function MattersPage({ searchParams }: Props) {
         }}
         autoOpenIntake={params.new === "1"}
         initialClientId={params.clientId}
+        initialSalesLeadId={params.salesLeadId}
         tabCounts={tabCounts}
       />
     );
@@ -239,6 +243,7 @@ export default async function MattersPage({ searchParams }: Props) {
       }}
       autoOpenIntake={params.new === "1"}
       initialClientId={params.clientId}
+      initialSalesLeadId={params.salesLeadId}
     />
   );
 }

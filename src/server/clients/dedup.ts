@@ -20,7 +20,7 @@ import {
   type ClientDuplicateCheck
 } from "@/lib/clients/identity";
 import type { ClientIdType } from "@prisma/client";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
 
 const candidateSelect = {

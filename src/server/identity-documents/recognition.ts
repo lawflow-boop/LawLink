@@ -1,7 +1,7 @@
 "use server";
 
 import { createCanvas, loadImage } from "@napi-rs/canvas";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { requireSystemAdmin } from "@/lib/auth/session";
 import { aiVision, AiNotConfiguredError, extractJson } from "@/lib/ai/client";
 import { readPublicAiSettings } from "@/lib/ai/settings";

@@ -46,3 +46,38 @@ export async function nextSystemCounter(key: string): Promise<number> {
     }
   }
 }
+
+/**
+ * 在调用方现有事务上原子递增 SystemSetting 计数器。
+ *
+ * 不得在此函数内开启事务：CRM 客户创建已经持有外层交互事务，受限连接池
+ * 下嵌套获取第二个连接会自锁。INSERT ... ON CONFLICT 的单条语句由
+ * PostgreSQL 行锁串行化，计数器回滚与调用方事务保持一致。
+ */
+export async function nextSystemCounterWithClient(
+  tx: Prisma.TransactionClient,
+  key: string
+): Promise<number> {
+  const rows = await tx.$queryRaw<Array<{ nextValue: number }>>(Prisma.sql`
+    INSERT INTO "SystemSetting" ("key", "value", "updatedAt")
+    VALUES (
+      ${key},
+      jsonb_build_object('value', 1),
+      clock_timestamp()
+    )
+    ON CONFLICT ("key") DO UPDATE SET
+      "value" = jsonb_build_object(
+        'value',
+        COALESCE(("SystemSetting"."value"->>'value')::integer, 0) + 1
+      ),
+      "updatedAt" = clock_timestamp()
+    RETURNING
+      COALESCE(("SystemSetting"."value"->>'value')::integer, 0)
+        AS "nextValue"
+  `);
+  const nextValue = rows[0]?.nextValue;
+  if (!Number.isSafeInteger(nextValue) || nextValue < 1) {
+    throw new Error("系统计数器返回无效值");
+  }
+  return nextValue;
+}

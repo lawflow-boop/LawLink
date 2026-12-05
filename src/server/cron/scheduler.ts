@@ -13,6 +13,7 @@
  * - 每周一 09:00 推送本周报告
  * - 每天 09:00 扫描归档逾期 30 天的案件
  * - 每天 03:00 清理超过 N 天的 AuditLog
+ * - 每天 03:20 清理企业导入过期私有快照与无批次引用源文件
  *
  * 时区：所有 cron 用 Asia/Shanghai（避免容器 UTC 跑出来 8 小时偏差）。
  *
@@ -25,8 +26,10 @@ import { runWeeklyReportPush } from "@/server/reports/weekly-push-core";
 import { scanArchiveOverdue } from "./jobs/archive-overdue";
 import { runAuditCleanup } from "./jobs/audit-cleanup";
 import { runReminderLedgerCleanup } from "./jobs/reminder-ledger-cleanup";
+import { runEnterpriseImportJanitor } from "./jobs/enterprise-import-janitor";
 import { scanDueReminders, scanPreservationReminders } from "./jobs/scan-due-reminders";
 import { scanSealBackfillReminders } from "./jobs/scan-seal-backfill-reminders";
+import { scanCrmLeadPool } from "./jobs/scan-crm-lead-pool";
 import { runDatabaseBackup, backupCronEnabled } from "./jobs/backup-database";
 import { audit } from "@/server/audit";
 import { processDueJobs } from "./worker";
@@ -123,6 +126,18 @@ export function registerCronJobs() {
     { timezone: TIMEZONE }
   );
 
+  // Task 8：清理崩溃遗留的私有快照和未被批次引用的最终导入源文件。
+  cron.schedule(
+    "20 3 * * *",
+    () =>
+      runWithFailureAudit(
+        "企业导入暂存清理",
+        "ENTERPRISE_IMPORT_JANITOR_FAILED_CRON",
+        () => runEnterpriseImportJanitor()
+      ),
+    { timezone: TIMEZONE }
+  );
+
   // v0.27: 每天 09:00 扫到期期限与开庭，发 DEADLINE_REMINDER /
   // HEARING_REMINDER（期限档位 = 固定档 ∪ 各期限 remindDays，开庭固定 T-3/T-1/T）
   cron.schedule(
@@ -146,6 +161,18 @@ export function registerCronJobs() {
         () => scanSealBackfillReminders()
       ),
     { timezone: TIMEZONE }
+  );
+
+  // 每小时扫描客户经营公海：预警临近回收，超期机会自动回到公海。
+  cron.schedule(
+    "0 * * * *",
+    () =>
+      runWithFailureAudit(
+        "客户公海扫描",
+        "CRM_POOL_SCAN_FAILED_CRON",
+        () => scanCrmLeadPool(),
+      ),
+    { timezone: TIMEZONE },
   );
 
   // v0.50: 每天 02:30 数据库+文件存储备份（BACKUP_CRON_ENABLED=false 可关）
@@ -193,6 +220,6 @@ export function registerCronJobs() {
   );
 
   console.log(
-    `[cron] 已注册 ${backupCronEnabled() ? 8 : 7} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 到期提醒扫描 / 用章回填提醒扫描${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
+    `[cron] 已注册 ${backupCronEnabled() ? 10 : 9} 个定时作业（周报推送 / 归档逾期扫描 / AuditLog 清理 / 台账保留清理 / 企业导入暂存清理 / 到期提醒扫描 / 用章回填提醒扫描 / 客户公海扫描${backupCronEnabled() ? " / 数据库备份" : ""} / 队列 worker），时区 Asia/Shanghai`
   );
 }

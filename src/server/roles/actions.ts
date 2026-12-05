@@ -7,14 +7,15 @@ import { requireSystemAdmin } from "@/lib/auth/session";
 import { approvalTransaction } from "@/lib/approvals/service";
 import { roleTablesReady } from "@/lib/roles/service";
 import { roleDefinitionSchema, builtinRolePresentationSchema, normalizeRoleName, type RoleDefinitionInput, type BuiltinRolePresentationInput } from "./schema";
-import { ADMINISTRATIVE_ROLE_ID, BUILTIN_ROLES, isBuiltinRole } from "@/lib/roles/catalog";
+import { ADMINISTRATIVE_ROLE_ID, BUILTIN_ROLES, isBuiltinRole, validGrants } from "@/lib/roles/catalog";
 import { BUILTIN_PRESENTATION_KEY, readBuiltinPresentations } from "@/lib/roles/presentation";
 import type { Prisma } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
 export async function listRoleDefinitions() {
   await requireSystemAdmin();
   if (!await roleTablesReady()) return { ready: false, roles: [], builtins: [] };
-  const roles = await prisma.roleDefinition.findMany({ orderBy: [{ active: "desc" }, { createdAt: "asc" }], include: { permissions: true, _count: { select: { users: true } } } });
+  const roles = (await prisma.roleDefinition.findMany({ orderBy: [{ active: "desc" }, { createdAt: "asc" }], include: { permissions: true, _count: { select: { users: true } } } }))
+    .map(role => ({ ...role, permissions: validGrants(role.permissions) }));
   const builtins = await readBuiltinPresentations();
   const administrative = roles.find(role => role.id === ADMINISTRATIVE_ROLE_ID);
   return { ready: true, roles, builtins: builtins.map(role => role.id === ADMINISTRATIVE_ROLE_ID && administrative ? { ...role, name: administrative.name, description: administrative.description, version: administrative.version } : role) };

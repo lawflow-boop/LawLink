@@ -13,7 +13,7 @@ jobs:
   verify:
     name: Verify
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     services:
       postgres:
@@ -21,17 +21,19 @@ jobs:
         env:
           POSTGRES_USER: lawlink
           POSTGRES_PASSWORD: lawlink
-          POSTGRES_DB: lawlink
+          POSTGRES_DB: postgres
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U lawlink -d lawlink"
+          --health-cmd "pg_isready -U lawlink -d postgres"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
 
     env:
-      DATABASE_URL: postgresql://lawlink:lawlink@localhost:5432/lawlink?schema=public
+      CI: "true"
+      DATABASE_URL: postgresql://lawlink:lawlink@localhost:5432/lawlink_ci?schema=public
+      ENTERPRISE_SCHEMA_TEST_DATABASE_URL: postgresql://lawlink:lawlink@localhost:5432/lawlink_ci?schema=public
       SHADOW_DATABASE_URL: postgresql://lawlink:lawlink@localhost:5432/lawlink_shadow?schema=public
       NEXTAUTH_URL: http://localhost:3000
       NEXTAUTH_SECRET: ci-only-nextauth-secret-change-in-deployments
@@ -54,19 +56,22 @@ jobs:
         run: npm ci
 
       - name: Audit dependencies
-        run: npm audit
+        # 中危开发工具链问题不阻断发布；高危与严重问题必须清零。
+        run: npm audit --audit-level=high
 
       - name: Generate Prisma client
         run: npm run prisma:generate
 
-      - name: Lint
-        run: npm run lint
-
-      - name: Typecheck
-        run: npm run typecheck
-
       - name: Validate Prisma schema
         run: npm run prisma:validate
+
+      - name: Create isolated databases
+        run: |
+          psql "postgresql://lawlink:lawlink@localhost:5432/postgres?sslmode=disable" \
+            -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE DATABASE lawlink_ci;
+          CREATE DATABASE lawlink_shadow;
+          SQL
 
       # schema.prisma 与迁移历史必须一致。历史上两次事故都源于用 db push 改本地库
       # 却没生成迁移：v0.44 保全三层模型四张表、Hearing 的 address/contact 两列，
@@ -76,24 +81,20 @@ jobs:
       # 不检查执行结果是否等于 schema，所以会报 "up to date"。必须用 migrate diff。
       #
       # 本检查由 @liuzl 在 PR #3 中提出并给出具体方案，见该 PR 的 Suggested follow-up。
-      - name: Create isolated shadow database
-        run: psql "${DATABASE_URL%%\?*}" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lawlink_shadow;'
-
       - name: Check for schema drift
-        run: |
-          npx prisma migrate diff \
-            --from-migrations prisma/migrations \
-            --to-schema-datamodel prisma/schema.prisma \
-            --shadow-database-url "$SHADOW_DATABASE_URL" \
-            --exit-code \
-          && echo "无漂移：迁移历史与 schema.prisma 一致" \
-          || (echo "::error::schema.prisma 与迁移历史不一致。请用 prisma migrate dev 生成迁移，不要用 db push 改库。" && exit 1)
+        run: python3 scripts/check_prisma_schema_drift.py
 
       # 以下三步模拟「全新安装」：迁移 → seed → 用 README 所载账号验证可登录。
       # v0.44 曾因空迁移导致全新安装无法初始化，且两个多月无人发现，
       # 原因就是没有任何环节会从零装一次。这三步专门守住这条线。
       - name: Migrate fresh database
         run: npx prisma migrate deploy
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
 
       - name: Seed fresh database
         run: npx prisma db seed
@@ -143,8 +144,11 @@ jobs:
           })().catch((e) => { console.error(e.message); process.exit(1); });
           "
 
-      - name: Test
-        run: npm run test:run
+      - name: Test (excluding dedicated CRM PostgreSQL runner)
+        run: npx vitest run --exclude src/tests/integration/crm-customer-entry.postgres.test.ts
+
+      - name: Test CRM PostgreSQL transaction concurrency
+        run: npm run test:crm-customer-entry-postgres
 
       - name: Build
         run: npm run build

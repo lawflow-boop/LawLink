@@ -9,7 +9,7 @@
  * AI 案由推荐、委托合同加密上传。提交后自动携带全部主体发起冲突检索（与收案详情同一入口）。
  */
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { useForm, useFieldArray, FormProvider, useWatch, type FieldErrors, type FieldPath } from "react-hook-form";
+import { useForm, useFieldArray, FormProvider, useWatch, type FieldErrors, type FieldPath, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -53,6 +53,7 @@ import { cn } from "@/lib/utils";
 import { ClientCombobox } from "./client-combobox";
 import { CauseRecommendationDialog } from "./cause-recommendation-dialog";
 import { JurisdictionSelect } from "./jurisdiction-select";
+import { IntakeAttributionFields } from "./intake-attribution-fields";
 import type { TeamColleague } from "@/lib/teams/colleagues";
 import { ChoiceField } from "@/components/patterns/choice-field";
 import { shDayKey } from "@/lib/ui/sh-time";
@@ -114,6 +115,8 @@ function freshDefaults(): IntakeCreateInput {
   feeNote: "",
   ownerUserId: "",
   coUserIds: [],
+  intakeAdvisorId: "",
+  caseConsultantId: "",
   parties: [emptyParty("CLIENT_PARTY", 1), emptyParty("OPPOSING_PARTY", 1)]
   };
 }
@@ -146,6 +149,7 @@ export function IntakeWizard({
   colleagues,
   onSubmitted,
   initialClientId,
+  initialSalesLeadId,
   editing
 }: {
   open: boolean;
@@ -156,6 +160,8 @@ export function IntakeWizard({
   onSubmitted?: (intakeId: string) => void;
   /** 从客户档案「为此客户新建收案」进入时预关联的客户 */
   initialClientId?: string;
+  /** 从已移交销售机会进入时预关联来源机会 */
+  initialSalesLeadId?: string;
   editing?: {id:string;revision:number;values:Partial<IntakeCreateInput>};
 }) {
   const router = useRouter();
@@ -177,8 +183,17 @@ export function IntakeWizard({
   const [aiManualOpen, setAiManualOpen] = useState(false);
 
   const methods = useForm<IntakeCreateInput>({
-    resolver: zodResolver(intakeCreateSchema),
-    defaultValues: { ...freshDefaults(), ownerUserId: session?.user?.id ?? "", ...editing?.values }
+    resolver: zodResolver(intakeCreateSchema) as Resolver<IntakeCreateInput>,
+    defaultValues: {
+      ...freshDefaults(),
+      ownerUserId: session?.user?.id ?? "",
+      caseConsultantId:
+        session?.user?.role === "CASE_CONSULTANT"
+          ? session.user.id
+          : "",
+      salesLeadId: initialSalesLeadId,
+      ...editing?.values
+    }
   });
   const { register, control, handleSubmit, getValues, setValue, reset, trigger, formState: { errors } } = methods;
   const { fields: parties, append: appendParty, remove: removeParty } = useFieldArray({ control, name: "parties" });
@@ -204,7 +219,15 @@ export function IntakeWizard({
   // 打开（非编辑）即重置：向导常驻挂载，defaultValues 只在首次渲染求值，跨天打开须取「现在」
   useEffect(() => {
     if (!open || editing) return;
-    reset({ ...freshDefaults(), ownerUserId: session?.user?.id ?? "" });
+    reset({
+      ...freshDefaults(),
+      ownerUserId: session?.user?.id ?? "",
+      caseConsultantId:
+        session?.user?.role === "CASE_CONSULTANT"
+          ? session.user.id
+          : "",
+      salesLeadId: initialSalesLeadId
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -552,6 +575,11 @@ export function IntakeWizard({
 
   const clientIndex = 0;
   const otherParties = parties.map((p, idx) => ({ p, idx })).filter(({ idx }) => idx !== clientIndex);
+  // useFieldArray 的内部 id 会在任意 setValue 后重新生成；用它作 React key 会让整张
+  // 当事人卡在每次按键后卸载重挂，进而导致身份证输入框失焦。角色和业务序号不随
+  // 字段编辑变化，索引则保证删除中间行后不会复用错误行的本地 UI 状态。
+  const partyRowKey = (party: (typeof parties)[number], index: number) =>
+    `${index}-${party.role ?? "PARTY"}-${party.ordinal ?? "NO_ORDINAL"}`;
   const errCount = Object.keys(errors).length;
   const pendingNotes = [
     !party0Name.trim() ? "委托方" : null,
@@ -862,7 +890,7 @@ export function IntakeWizard({
                     </div>
                     {parties[clientIndex] ? (
                       <PartyCard
-                        key={parties[clientIndex].id}
+                        key={partyRowKey(parties[clientIndex], clientIndex)}
                         index={clientIndex}
                         fieldPrefix="parties"
                         showStanding={kind === "litigation"}
@@ -910,7 +938,7 @@ export function IntakeWizard({
                         const standing = watch<LitigationStanding | undefined>(`parties.${idx}.standing`);
                         return (
                           <PartyCard
-                            key={p.id}
+                            key={partyRowKey(p, idx)}
                             index={idx}
                             fieldPrefix="parties"
                             showStanding={kind === "litigation"}
@@ -918,6 +946,7 @@ export function IntakeWizard({
                             onRemove={() => removeParty(idx)}
                             errors={errors as never}
                             logoTone={role === "OPPOSING_PARTY" ? "navy" : "slate"}
+                            identityRequired={false}
                             roleSlot={
                               <Select value={role} onValueChange={(v) => setValue(`parties.${idx}.role`, v as PartyRole, { shouldDirty: true })}>
                                 <SelectTrigger className="h-[22px] w-auto gap-1 rounded-full px-2 text-[10.5px] font-[550]">
@@ -1024,6 +1053,23 @@ export function IntakeWizard({
                         </Popover>
                       </div>
                     </div>
+                    <div className="frow" style={{ marginBottom: 0 }}>
+                      <IntakeAttributionFields
+                        people={colleagues}
+                        intakeAdvisorId={watch("intakeAdvisorId") ?? ""}
+                        caseConsultantId={watch("caseConsultantId") ?? ""}
+                        onIntakeAdvisorChange={(value) =>
+                          setValue("intakeAdvisorId", value, {
+                            shouldDirty: true,
+                          })
+                        }
+                        onCaseConsultantChange={(value) =>
+                          setValue("caseConsultantId", value, {
+                            shouldDirty: true,
+                          })
+                        }
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1079,6 +1125,8 @@ export function IntakeWizard({
                         ["其他当事人", `${otherParties.length} 个`],
                         ["收费", feeType ? `${feeTypeLabel[feeType]}${watch("feeAmount") ? ` · ¥${Number(watch("feeAmount")).toLocaleString("zh-CN")}` : ""}` : "未选择"],
                         ["主办律师", colleagues.find((u) => u.id === ownerUserId)?.name ?? "未选择"],
+                        ["接案顾问", colleagues.find((u) => u.id === watch("intakeAdvisorId"))?.name ?? "未指定"],
+                        ["谈案助理", colleagues.find((u) => u.id === watch("caseConsultantId"))?.name ?? "未指定"],
                         ["附件", `${contracts.length} 份`]
                       ].map(([k, v]) => (
                         <div key={k} className="flex items-baseline gap-3 border-b border-[var(--bd-hair)] py-2">

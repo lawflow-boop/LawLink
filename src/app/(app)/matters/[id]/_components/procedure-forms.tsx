@@ -1,7 +1,7 @@
 "use client";
 
 import { useTransition, useRef, useState, useEffect, useMemo, useCallback } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { useForm, useWatch, type Resolver } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 import { ExternalLink, Loader2, Scale, ScanText } from "lucide-react";
@@ -47,7 +47,7 @@ import {
   HOLIDAY_NOTE
 } from "@/lib/deadline-rules";
 import { procedureTypeLabel } from "@/lib/enums";
-import type { z } from "zod";
+import type { z } from "zod/v3";
 import { actionErrorMessage } from "@/lib/action-error";
 
 // 开庭表单的客户端形态：startsAt 走 datetime-local 字符串 state（上海时区解析），不进 zod
@@ -110,7 +110,7 @@ export function AddProcedureSheet({
     reset,
     formState: { errors }
   } = useForm<ProcedureCreateInput>({
-    resolver: zodResolver(procedureCreateSchema),
+    resolver: zodResolver(procedureCreateSchema) as Resolver<ProcedureCreateInput>,
     defaultValues: {
       matterId,
       type: procedureOptions[0],
@@ -375,7 +375,7 @@ export function AddDeadlineDialog({
     reset,
     formState: { errors }
   } = useForm<DeadlineCreateInput>({
-    resolver: zodResolver(deadlineCreateSchema),
+    resolver: zodResolver(deadlineCreateSchema) as Resolver<DeadlineCreateInput>,
     defaultValues: deadlineDefaults(defaultProcedureId)
   });
   const procedureId = useWatch({ control, name: "procedureId" });
@@ -696,7 +696,7 @@ export function AddHearingDialog({
     formState: { errors }
   } = useForm<HearingFormValues>({
     // startsAt 由 datetime-local 字符串 state 承载（+08:00 解析），不经 zod 的本地时区 coerce
-    resolver: zodResolver(hearingFormSchema),
+    resolver: zodResolver(hearingFormSchema) as Resolver<HearingFormValues>,
     defaultValues: {
       procedureId: defaultProcedureId,
       title: "",

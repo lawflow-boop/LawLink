@@ -1,7 +1,7 @@
 "use server";
 import { roleMutation, checkRoleMutation } from "@/lib/roles/service";
 
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";

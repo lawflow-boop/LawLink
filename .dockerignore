@@ -4,13 +4,16 @@
 
 node_modules
 .npm-cache
+.tmp/
 
-.next
-.next-dev
-.next-build
+.next/
+.next-dev/
+.next-build/
+.next-*/
 dist
 coverage
 *.log
+**/*.log
 tsconfig.tsbuildinfo
 
 .env
@@ -18,6 +21,7 @@ tsconfig.tsbuildinfo
 !.env.example
 
 storage
+/imports/
 backups
 backup*
 outputs

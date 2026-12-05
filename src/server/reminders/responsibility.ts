@@ -1,6 +1,6 @@
 /** 事项责任与生命周期；创建触发器覆盖人工、导入与规则生成入口。 */
 import {Prisma} from '@prisma/client';
-import {z} from 'zod';
+import {z} from 'zod/v3';
 import {matterAssociationFilter} from '@/lib/permissions';
 import {currentActor,assertLiveAssignees} from '@/server/intakes/workflow';
 import {retireScheduleReminders} from './schedule';

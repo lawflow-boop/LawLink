@@ -1,5 +1,5 @@
 import { PERSON_ID_TYPES, personIdError } from "@/lib/clients/person-id";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const matterCategorySchema = z.enum([
   "CIVIL_COMMERCIAL",
@@ -83,6 +83,7 @@ export const partyRoleSchema = z.enum([
 ]);
 
 // v0.27 / v0.30: 当事人主体类型（自然人填身份证号，其余主体填统一社会信用代码）
+// 诉讼对方、第三人和关联方的身份信息允许暂缺，后续补录；委托方等本方主体仍必须填写。
 export const partyTypeSchema = z.enum([
   "NATURAL_PERSON",
   "ORGANIZATION", // 旧数据兼容
@@ -117,19 +118,24 @@ export const partyInputSchema = z
     notes: z.string().max(500).optional().or(z.literal(""))
   })
   .superRefine((p, ctx) => {
+    const identifierOptional =
+      p.role === "OPPOSING_PARTY" ||
+      p.role === "THIRD_PARTY" ||
+      p.role === "OTHER";
     if (p.partyType === "NATURAL_PERSON") {
-      if (!p.idNumber || !p.idNumber.trim()) {
+      const idNumber = p.idNumber?.trim() ?? "";
+      if (!identifierOptional && !idNumber) {
         ctx.addIssue({
           path: ["idNumber"],
           code: z.ZodIssueCode.custom,
           message: "自然人需填写证件号码（用于利益冲突检索）"
         });
-      } else {
-        const idError = personIdError(p.idType || "ID_CARD", p.idNumber);
+      } else if (idNumber) {
+        const idError = personIdError(p.idType || "ID_CARD", idNumber);
         if (idError) ctx.addIssue({ path: ["idNumber"], code: z.ZodIssueCode.custom, message: idError });
       }
     } else {
-      if (!p.enterpriseSocialCode || !p.enterpriseSocialCode.trim()) {
+      if (!identifierOptional && !p.enterpriseSocialCode?.trim()) {
         ctx.addIssue({
           path: ["enterpriseSocialCode"],
           code: z.ZodIssueCode.custom,

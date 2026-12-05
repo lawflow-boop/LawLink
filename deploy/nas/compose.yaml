@@ -1,0 +1,118 @@
+name: lawlink
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  db:
+    image: postgres:16.9-alpine
+    container_name: lawlink-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:?POSTGRES_DB is required}"
+      POSTGRES_USER: "${POSTGRES_USER:?POSTGRES_USER is required}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+    volumes:
+      - /volume1/docker/lawlink/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER is required} -d ${POSTGRES_DB:?POSTGRES_DB is required}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *default-logging
+    networks:
+      - backend
+
+  app:
+    image: "${LAWLINK_IMAGE:?LAWLINK_IMAGE is required}"
+    container_name: lawlink-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}?schema=public"
+      NEXTAUTH_SECRET: "${NEXTAUTH_SECRET:?NEXTAUTH_SECRET is required}"
+      NEXTAUTH_URL: "https://${LAWLINK_DOMAIN:?LAWLINK_DOMAIN is required}"
+      STORAGE_ENCRYPTION_KEY: "${STORAGE_ENCRYPTION_KEY:?STORAGE_ENCRYPTION_KEY is required}"
+      APP_STORAGE_DIR: /app/storage
+      APP_IMPORT_DIR: /app/imports
+      DISABLE_CRON: "${DISABLE_CRON:?DISABLE_CRON is required}"
+      BACKUP_CRON_ENABLED: "false"
+    volumes:
+      - /volume1/docker/lawlink/storage:/app/storage
+      - /volume1/docker/lawlink/imports:/app/imports
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/ready', { redirect: 'manual' }).then((response) => process.exit(response.status === 200 ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging: *default-logging
+    networks:
+      - backend
+      - edge
+
+  caddy:
+    image: caddy:2.10.0-alpine
+    container_name: lawlink-caddy
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      LAWLINK_DOMAIN: "${LAWLINK_DOMAIN:?LAWLINK_DOMAIN is required}"
+    ports:
+      - target: 80
+        published: "9080"
+        host_ip: "${NAS_WG_IP:?NAS_WG_IP is required}"
+        protocol: tcp
+      - target: 443
+        published: "9443"
+        host_ip: "${NAS_WG_IP:?NAS_WG_IP is required}"
+        protocol: tcp
+      - target: 443
+        published: "${NAS_LAN_HTTPS_PORT:?NAS_LAN_HTTPS_PORT is required}"
+        host_ip: "${NAS_LAN_BIND_IP:?NAS_LAN_BIND_IP is required}"
+        protocol: tcp
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /volume1/docker/lawlink/caddy-data:/data
+      - /volume1/docker/lawlink/caddy-config:/config
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:2019/config/",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+    networks:
+      - edge
+
+networks:
+  backend:
+    driver: bridge
+    internal: true
+  edge:
+    driver: bridge

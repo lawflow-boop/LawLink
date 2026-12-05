@@ -1,3 +1,12 @@
+import withSerwistInit from "@serwist/next";
+
+const withSerwist = withSerwistInit({
+  cacheOnNavigation: false,
+  disable: process.env.NODE_ENV !== "production",
+  swSrc: "src/app/sw.ts",
+  swDest: "public/sw.js"
+});
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // dev 与 build 分开输出，避免生产构建覆盖正在运行的开发缓存导致页面不渲染
@@ -9,6 +18,8 @@ const nextConfig = {
   // 否则构建器会试图 parse 二进制文件，让整个依赖链上的路由 (/matters) 500
   serverExternalPackages: ["@napi-rs/canvas", "unpdf"],
   experimental: {
+    // 企业档案直达页用 App Router forbidden() 返回真正的 403 状态与专用页面。
+    authInterrupts: true,
     serverActions: {
       // 材料上传需要更大的 body 限制（默认 1MB）
       bodySizeLimit: "25mb"
@@ -30,4 +41,4 @@ const nextConfig = {
   }
 };
 
-export default nextConfig;
+export default withSerwist(nextConfig);

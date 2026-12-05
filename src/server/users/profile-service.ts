@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { approvalAudit } from "@/lib/approvals/service";
 import { basicProfileSchema } from "./profile-schema";
 import { identityDocumentTypeLabel } from "@/lib/identity-documents";
-import type { z } from "zod";
+import type { z } from "zod/v3";
 import { ActionError } from "@/lib/action-error";
 
 type Db = Prisma.TransactionClient;

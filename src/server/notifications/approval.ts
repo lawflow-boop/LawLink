@@ -7,6 +7,7 @@ import type { NotificationPriority, UserRole } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createNotification } from "@/server/notifications/create";
 import { ActionError } from "@/lib/action-error";
+import { MANAGER_AUTHORIZABLE_EXCLUDED_ROLES } from "@/lib/roles/catalog";
 
 type ApprovalNotificationInput = {
   roles: UserRole[];
@@ -55,6 +56,7 @@ export async function notifyRoleApprovers(input: ApprovalNotificationInput) {
   const users = await prisma.user.findMany({
     where: {
       active: true,
+      role: { notIn: [...MANAGER_AUTHORIZABLE_EXCLUDED_ROLES] },
       OR: [
         { managerAuthorized: true },
         { role: { in: Array.from(new Set(input.roles)) } }

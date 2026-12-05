@@ -8,7 +8,7 @@
  * 规则的 legalBasis/verifiedAt 变更即为"规则版本"变化：已按旧规则生成的
  * 期限不回溯，重算守卫见 @/server/deadlines/confirm。
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { prisma } from "@/lib/prisma";
 import { requireSystemAdmin } from "@/lib/auth/session";
 import { auditTx } from "@/server/audit";

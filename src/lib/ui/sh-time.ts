@@ -22,6 +22,8 @@ const partsFmt = new Intl.DateTimeFormat("en-CA", {
 });
 
 const WEEK_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+const SHANGHAI_DATETIME_LOCAL =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
 
 /** 星期中文（0=周日）：与 shParts().w 配套 */
 export const WEEKDAY_CN = ["日", "一", "二", "三", "四", "五", "六"] as const;
@@ -79,4 +81,52 @@ export function civilKey(d: Date): string {
 /** 某时刻相对上海今天相差的日历天数（今天 0，明天 1，昨天 -1） */
 export function shDaysFromToday(value: Date | string | number): number {
   return Math.round((civilFromKey(shDayKey(value)).getTime() - shTodayCivil().getTime()) / 86_400_000);
+}
+
+/**
+ * 将 HTML datetime-local 的上海墙上时间严格解析为真实时刻。
+ * 不依赖运行时区，无效日历日或时间返回 null。
+ */
+export function parseShanghaiDateTimeLocal(
+  value: string,
+): Date | null {
+  const match = value.trim().match(SHANGHAI_DATETIME_LOCAL);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] ?? "0");
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
+  ) {
+    return null;
+  }
+
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(year, month - 1, day);
+  calendar.setUTCHours(hour, minute, second, 0);
+  if (
+    calendar.getUTCFullYear() !== year ||
+    calendar.getUTCMonth() !== month - 1 ||
+    calendar.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return new Date(
+    `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${pad(second)}+08:00`,
+  );
 }

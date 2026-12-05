@@ -45,6 +45,8 @@ export default async function IntakeDetailPage({ params }: PageProps) {
       <Panel title="收案信息">
         <FieldGrid cols={3}>
           <FieldItem label="主办律师">{intake.ownerUser?.name ?? "尚未指定"}</FieldItem>
+          <FieldItem label="接案顾问">{intake.intakeAdvisor?.name ?? "未指定"}</FieldItem>
+          <FieldItem label="谈案助理">{intake.caseConsultant?.name ?? "未指定"}</FieldItem>
           <FieldItem label="客户">{intake.client?.name ?? "未填写"}</FieldItem>
           <FieldItem label="收案时间" mono>{formatDate(new Date(intake.receivedAt))}</FieldItem>
           <FieldItem label="案由">{intake.cause?.name ?? intake.causeFreeText ?? "未填写"}</FieldItem>
@@ -59,7 +61,7 @@ export default async function IntakeDetailPage({ params }: PageProps) {
 
   const workflowEnabled=await intakeWorkflowReady(prisma);
   const rounds=await readIntakeRounds(prisma,id,!!session&&hasCustomPermission(session.user,"finance.read"));
-  const isEditor=session?.user.id===intake.createdById||session?.user.id===intake.ownerUserId;
+  const isEditor=session?.user.id===intake.createdById||session?.user.id===intake.ownerUserId||intake.caseConsultantId===session?.user.id;
   const opposing = intake.parties.filter((p) => p.role === "OPPOSING_PARTY");
   const thirdParty = intake.parties.filter((p) => p.role === "THIRD_PARTY");
   const latestCheckRaw = intake.conflictChecks[0] ?? null;
@@ -178,7 +180,7 @@ export default async function IntakeDetailPage({ params }: PageProps) {
         }
         actions={
           canApprove ? (
-            <IntakeActions intakeId={intake.id} status={intake.status} canApprove={!!session?.user && await canApproveItem(session.user.id, "INTAKE_APPROVE", intake.id)} canResubmit={session?.user.id === intake.createdById || session?.user.id === intake.ownerUserId} />
+            <IntakeActions intakeId={intake.id} status={intake.status} canApprove={!!session?.user && await canApproveItem(session.user.id, "INTAKE_APPROVE", intake.id)} canResubmit={session?.user.id === intake.createdById || session?.user.id === intake.ownerUserId || intake.caseConsultantId === session?.user.id} />
           ) : null
         }
       />
@@ -200,6 +202,8 @@ export default async function IntakeDetailPage({ params }: PageProps) {
               <FieldItem label="案由">{intake.cause?.name ?? intake.causeFreeText ?? "—"}</FieldItem>
               <FieldItem label="发起人">{createdBy?.name ?? "—"}</FieldItem>
               <FieldItem label="主办律师">{intake.ownerUser?.name ?? "—"}</FieldItem>
+              <FieldItem label="接案顾问">{intake.intakeAdvisor?.name ?? "—"}</FieldItem>
+              <FieldItem label="谈案助理">{intake.caseConsultant?.name ?? "—"}</FieldItem>
               <FieldItem label="客户">
                 {intake.client ? <Link href={`/clients/${intake.client.id}`} className="text-[var(--teal-deep)] hover:underline">{intake.client.name}</Link> : "—"}
               </FieldItem>

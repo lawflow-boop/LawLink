@@ -16,7 +16,10 @@ function personIdLabel(idType: string | null | undefined) {
 export async function loadIntakeApprovalDetail(id: string) {
   const r = await prisma.intake.findUniqueOrThrow({ where: { id }, include: {
     client: { select: { name: true, type: true, idType: true, idNumber: true, address: true, legalRep: true } },
-    ownerUser: { select: { name: true } }, cause: { select: { name: true } },
+    ownerUser: { select: { name: true } },
+    intakeAdvisor: { select: { name: true } },
+    caseConsultant: { select: { name: true } },
+    cause: { select: { name: true } },
     parties: { orderBy: [{ role: "asc" }, { ordinal: "asc" }] },
     documents: { where: { deletedAt: null }, select: { id: true, name: true } },
     conflictChecks: { orderBy: [{ checkedAt: "desc" }, { id: "desc" }], include: { hits: true, decidedBy: { select: { name: true } } } }
@@ -39,6 +42,7 @@ export async function loadIntakeApprovalDetail(id: string) {
       ...when(Boolean(r.cause && r.causeFreeText && r.causeFreeText !== r.cause.name), field("补充案由", r.causeFreeText)),
       field("事实摘要", r.description),
       field("主办律师", r.ownerUser?.name), field("共同承办律师", r.coUserIds.map(userId => names.get(userId) ?? "历史账号（姓名无法核实）").join("、")),
+      field("接案顾问", r.intakeAdvisor?.name), field("谈案助理", r.caseConsultant?.name),
       ...when(r.status === "NEEDS_REVISION" || r.status === "DECLINED" || Boolean(r.declinedReason), field(r.status === "DECLINED" ? "不接案说明" : "补正说明", r.declinedReason))
     ] },
     ...(litigation ? [{ title: "程序与标的", fields: [

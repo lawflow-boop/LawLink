@@ -22,7 +22,14 @@ import {
   DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { primaryNav, APP_ITEMS, type NavItem } from "./nav-config";
+import {
+  APP_ITEMS,
+  canSeeEnterpriseNavigation,
+  canSeeCustomerWorkspace,
+  isCustomerWorkspacePath,
+  resolvePrimaryNav,
+  type NavItem,
+} from "./nav-config";
 
 /** v0.42 项1: 侧栏品牌（可在管理后台 → 律所信息配置） */
 export type FirmBrand = {
@@ -35,6 +42,7 @@ const PERMISSION_BY_HREF: Record<string, PermissionKey> = {
   "/matters": "matters.read",
   "/intakes": "matters.read",
   "/clients": "clients.read",
+  "/crm": "crm.read",
   "/finance": "finance.read",
   "/archive": "archive.read",
   "/reports": "reports.read",
@@ -85,6 +93,12 @@ export function NavContent({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools
   }, [user, pathname]);
 
   const visible = (item: NavItem) => {
+    if (item.workspace === "customer") {
+      return canSeeCustomerWorkspace(user);
+    }
+    if (item.href === "/enterprise") {
+      return Boolean(user && canSeeEnterpriseNavigation(user));
+    }
     if (!PERMISSION_BY_HREF[item.href]) return true;
     if (!user) return false;
     // 报表页按页面同口径判定（内置岗位仅主任律师可进入），避免入口可见但点进去被重定向回工作台
@@ -102,7 +116,7 @@ export function NavContent({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools
   const roleLabel = user?.role ? roleDisplayName(user) : "";
   const systemLabel = user?.systemRole === "SUPER_ADMIN" ? "超级管理员" : "";
 
-  const navList = primaryNav.filter(visible);
+  const navList = resolvePrimaryNav(user).filter(visible);
 
   return (
     <div className="flex h-full w-full flex-col">
@@ -116,7 +130,16 @@ export function NavContent({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools
 
       <nav className="nav overflow-y-auto">
         {navList.map((item) => (
-          <NavLink key={item.href} item={item} active={isActive(pathname, item.href)} count={countOf(item)} />
+          <NavLink
+            key={item.workspace ?? item.href}
+            item={item}
+            active={
+              item.workspace === "customer"
+                ? isCustomerWorkspacePath(pathname)
+                : isActive(pathname, item.href)
+            }
+            count={countOf(item)}
+          />
         ))}
       </nav>
 

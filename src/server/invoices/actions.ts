@@ -7,7 +7,7 @@ import { approvalTransaction, approvalAudit, assertApprovalItem, canExecuteInvoi
 import { scopeFor, type RoleGrant } from "@/lib/roles/catalog";
 import { matterFinanceVisibilityFilter, hasAllScope } from "@/lib/permissions";
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { shMonthStart } from "@/server/finance/facts";

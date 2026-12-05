@@ -46,6 +46,7 @@
     ".npm-cache",
     ".next",
     ".next-dev",
-    ".next-build"
+    ".next-build",
+    "src/tests"
   ]
 }

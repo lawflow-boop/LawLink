@@ -1,0 +1,75 @@
+# Sanitized raw PostgreSQL evidence for Task17
+# Evidence type: full CRM customer-entry PostgreSQL transaction/concurrency runner
+# Host class: local .pg0 PostgreSQL instance
+# Credentials: omitted; password and database URL redacted before persistence
+# Public fingerprint assertion: CRM_PUBLIC_BUSINESS_TABLES_UNCHANGED=true
+
+UTC_TIMESTAMP=2026-12-05T03:26:52.718Z
+GIT_SHA=495e478bb9b76f73573a410fa809fbadbd02c114
+POSTGRESQL_SERVER_VERSION=18.1
+
+> lawlink@2.0.1 test:crm-customer-entry-postgres
+> node scripts/test-crm-counter-postgres.mjs
+
+CRM_COUNTER_SCHEMA=crm_counter_test_64519dc0e5ff9d55
+Prisma schema loaded from <TEMPORARY_MIGRATION_DIR>/schema.prisma
+Datasource "db": PostgreSQL database "[REDACTED]", schema "crm_counter_test_64519dc0e5ff9d55" at "<LOCAL_HOST>:<LOCAL_PORT>"
+
+11 migrations found in prisma/migrations
+
+Applying migration `0_init`
+Applying migration `20260921000004_archive_borrow`
+Applying migration `20260921000005_restore_db_guards`
+Applying migration `20261202150000_enterprise_archive`
+Applying migration `20261202151000_client_enterprise_archive_link`
+Applying migration `20261203120000_enterprise_import_recovery`
+Applying migration `20261203130000_enterprise_import_rowresult_enterprise_fk`
+Applying migration `20261203140000_client_crm_mobile_pool`
+Applying migration `20261203150000_client_crm_invariants`
+Applying migration `20261204170000_case_consultant`
+Applying migration `20261204190000_sales_lead_contact_snapshot`
+
+The following migration(s) have been applied:
+
+migrations/
+  └─ 0_init/
+    └─ migration.sql
+  └─ 20260921000004_archive_borrow/
+    └─ migration.sql
+  └─ 20260921000005_restore_db_guards/
+    └─ migration.sql
+  └─ 20261202150000_enterprise_archive/
+    └─ migration.sql
+  └─ 20261202151000_client_enterprise_archive_link/
+    └─ migration.sql
+  └─ 20261203120000_enterprise_import_recovery/
+    └─ migration.sql
+  └─ 20261203130000_enterprise_import_rowresult_enterprise_fk/
+    └─ migration.sql
+  └─ 20261203140000_client_crm_mobile_pool/
+    └─ migration.sql
+  └─ 20261203150000_client_crm_invariants/
+    └─ migration.sql
+  └─ 20261204170000_case_consultant/
+    └─ migration.sql
+  └─ 20261204190000_sales_lead_contact_snapshot/
+    └─ migration.sql
+
+All migrations have been successfully applied.
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.11 D:/CODEX数据库/AI法律/.tmp/lawlink-upstream
+
+ Test Files  1 passed (1)
+      Tests  20 passed (20)
+   Start at  11:26:57
+   Duration  3.79s (transform 409ms, setup 168ms, import 631ms, tests 2.75s, environment 0ms)
+
+CRM_COUNTER_SCHEMA_REMOVED=crm_counter_test_64519dc0e5ff9d55
+CRM_COUNTER_SCHEMA_PATTERN_REMAINING=0
+CRM_PUBLIC_BUSINESS_TABLES_UNCHANGED=true
+CRM_TEST_ENV_RESTORED=true
+RUNNER_EXIT_CODE=0

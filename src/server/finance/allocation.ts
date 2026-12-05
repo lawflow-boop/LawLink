@@ -10,7 +10,7 @@ import {insertFinanceRowTx} from "@/server/finance/allocation-internals";
  * FeeEntry 保留为流水台账，核销余额以本组表为准（报表口径切换随 UI 批次）。
  * 事务内 helper（generateReceivableForBilling 等）在 allocation-internals.ts，不进 RPC 面。
  */
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";

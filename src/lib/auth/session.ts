@@ -2,7 +2,7 @@ import { getServerSession } from "next-auth";
 import { redirect } from "next/navigation";
 import { authOptions } from "./options";
 import { resolveRoleUser } from "@/lib/roles/service";
-import { hasCustomPermission, type PermissionKey } from "@/lib/roles/catalog";
+import { caseConsultantScopeFor, hasCustomPermission, type PermissionKey } from "@/lib/roles/catalog";
 import { prisma } from "@/lib/prisma";
 import { isSystemAdmin } from "./system-role";
 import { ActionError } from "@/lib/action-error";
@@ -37,6 +37,18 @@ export async function requireSession(permission?: PermissionKey | "personal" | "
   const session = await getSession();
   if (!session?.user) {
     redirect("/login");
+  }
+  // Task3 前 CLIENT_ADVISOR 只建立登录态；除 personal 外不得借用任何 legacy 权限。
+  if (session.user.role === "CLIENT_ADVISOR" && permission !== "personal") {
+    throw new ActionError("当前角色无权访问此功能，请联系管理员调整角色权限");
+  }
+  if (
+    session.user.role === "CASE_CONSULTANT" &&
+    (permission === undefined ||
+      (permission !== "personal" &&
+        (permission === "approval" || !caseConsultantScopeFor(permission))))
+  ) {
+    throw new ActionError("当前角色无权访问此功能，请联系管理员调整角色权限");
   }
   if (session.user.role === "CUSTOM" && (permission === undefined || (permission !== "personal" && permission !== "approval" && !hasCustomPermission(session.user, permission)))) {
     throw new ActionError("当前角色无权访问此功能，请联系管理员调整角色权限");

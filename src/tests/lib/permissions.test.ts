@@ -6,6 +6,8 @@ describe("isManager", () => {
   it("LAWYER 不是 manager", () => expect(isManager("LAWYER")).toBe(false));
   it("ASSISTANT 不是 manager", () => expect(isManager("ASSISTANT")).toBe(false));
   it("FINANCE 不是 manager", () => expect(isManager("FINANCE")).toBe(false));
+  it("CUSTOM 的历史管理权标记不视为 manager", () =>
+    expect(isManager({ role: "CUSTOM", managerAuthorized: true })).toBe(false));
 });
 
 describe("matterVisibilityFilter", () => {

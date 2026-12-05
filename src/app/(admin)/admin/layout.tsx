@@ -11,7 +11,10 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   if (!session?.user) redirect("/login");
 
   const systemAdmin = isSystemAdmin(session.user);
-  if (!canEnterAdminWorkspace(session.user)) redirect("/settings/profile");
+  const canUseAdminWorkspace = canEnterAdminWorkspace(session.user);
+  if (!canUseAdminWorkspace) {
+    redirect("/settings/profile");
+  }
 
   const [profile, currentUser] = await Promise.all([
     getFirmProfile(),
@@ -27,6 +30,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         avatar: currentUser?.avatar ?? null
       }}
       isSystemAdmin={systemAdmin}
+      canUseAdminWorkspace={canUseAdminWorkspace}
     >
       {children}
     </AdminShell>

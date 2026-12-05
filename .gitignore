@@ -1,6 +1,7 @@
 .next
 .next-dev
 .next-build
+.next-verify
 node_modules
 .npm-cache
 .env
@@ -8,9 +9,11 @@ node_modules
 !.env.example
 storage/*
 !storage/.gitkeep
+/imports/
 coverage
 dist
 *.log
+!docs/verification/assets/task17-postgres-evidence.log
 .playwright-cli/
 
 # macOS
@@ -53,3 +56,7 @@ outputs/
 
 # Local test and browser artifacts are not release content
 output/
+
+# Generated service worker
+/public/sw.js
+/public/sw.js.map

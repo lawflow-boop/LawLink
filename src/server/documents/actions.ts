@@ -10,7 +10,7 @@ import { selfConfirmEligible } from "@/lib/approvals/self-confirm";
 
 import { revalidatePath } from "next/cache";
 import { verifyCheckoutToken } from "@/lib/desktop/checkout-token";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
@@ -133,7 +133,7 @@ export async function uploadDocument(formData: FormData) {
   if (intakeId) {
     const intake = await prisma.intake.findUnique({
       where: { id: intakeId },
-      select: { id: true, status: true, createdById: true, ownerUserId: true, coUserIds: true }
+      select: { id: true, status: true, createdById: true, ownerUserId: true, coUserIds: true, caseConsultantId: true }
     });
     if (!intake) throw new ActionError("收案记录不存在");
     if(!matterId&&await intakeWorkflowReady(prisma)) await approvalTransaction(db=>assertIntakeDocumentChange(db,session.user.id,intakeId));
@@ -143,7 +143,8 @@ export async function uploadDocument(formData: FormData) {
       session.user.role !== "PRINCIPAL_LAWYER" &&
       intake.createdById !== uid &&
       intake.ownerUserId !== uid &&
-      !intake.coUserIds.includes(uid)
+      !intake.coUserIds.includes(uid) &&
+      intake.caseConsultantId !== uid
     ) {
       throw new ActionError("无权向该收案上传材料");
     }
@@ -263,6 +264,7 @@ export async function deleteDocument(id: string) {
   await assertDocumentNotInPendingArchive(id);
 
   if (doc.matterId) {
+    await assertCanHandleMatter(session.user, doc.matterId);
     await assertDocumentWritable(doc.matterId, { kind: "modify" });
     if (doc.uploadedById !== session.user.id) {
       await assertCanLeadMatter(session.user.id, doc.matterId, "只能删除自己上传的材料，或由本案主办/协办删除");

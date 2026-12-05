@@ -1,0 +1,297 @@
+{
+  "evidenceType": "Task16 persistent HTTP access matrix",
+  "capturedAt": "2026-12-05T03:00:00.616Z",
+  "serverUrl": "http://127.0.0.1:3102",
+  "targetRoute": "/crm/customers/new",
+  "appBuild": {
+    "head": "7c137cfe47afe337a4cafaa853bf3d60fe1d3c0f",
+    "headShort": "7c137cf",
+    "distDir": ".next-browser-83b66e584155",
+    "pid": 35568,
+    "healthEndpoint": "http://127.0.0.1:3102/api/health",
+    "readyEndpoint": "http://127.0.0.1:3102/api/ready"
+  },
+  "workspace": {
+    "headAtCapture": "b0980828a9693861362cd7636ec19626a8c6fea5",
+    "changesAfterBuild": [
+      {
+        "status": "M",
+        "file": "docs/verification/2026-12-04-sales-customer-quick-create.md"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-case-consultant-200.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-created-lead-desktop.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-custom-rw-enterprise-200.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-custom-rw-no-enterprise-200.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-enterprise-preview-desktop.png"
+      },
+      {
+        "status": "A",
+        "file": "docs/verification/assets/task16-enterprise-search-legal-rep.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-enterprise-search-name.png"
+      },
+      {
+        "status": "A",
+        "file": "docs/verification/assets/task16-mobile-enterprise-preview.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-multiple-clients-blocked.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-own-open-redirect.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-pool-privacy.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-read-only-403-crm-segment.png"
+      },
+      {
+        "status": "A",
+        "file": "docs/verification/assets/task16-unauthenticated-login.png"
+      },
+      {
+        "status": "M",
+        "file": "docs/verification/assets/task16-write-only-403-route-group.png"
+      }
+    ],
+    "sourceCompatibilityNote": "Changes after the app build are documentation and verification assets only."
+  },
+  "method": {
+    "anonymous": "Direct GET with redirects disabled and no cookies.",
+    "authenticated": "Fetch /api/auth/csrf, POST /api/auth/callback/credentials with a synthetic Task16 account, then GET the target route with that session.",
+    "boundaryDetection": "Boundary markers are read from the Next.js RSC flight payload in the 403 response; cookies and credentials are intentionally excluded."
+  },
+  "records": [
+    {
+      "identity": "anonymous",
+      "role": null,
+      "observedAt": "2026-12-05T03:00:00.650Z",
+      "request": {
+        "method": "GET",
+        "route": "/crm/customers/new",
+        "url": "http://127.0.0.1:3102/crm/customers/new",
+        "authenticated": false
+      },
+      "status": 307,
+      "location": "/login?callbackUrl=%2Fcrm%2Fcustomers%2Fnew",
+      "contentType": null,
+      "responseBodyBytes": 43,
+      "responseBodySha256": "257bdd23de35e30c0c8ec2f58a562cbe5f862564d74e50530f4f96cef43b929a",
+      "boundaryMarker": null,
+      "boundaryEvidence": null,
+      "hasCreateShell": false,
+      "hasCrmLeadsCta": false,
+      "bodyTextPhrases": [],
+      "nextErrorShell": false
+    },
+    {
+      "identity": "CLIENT_ADVISOR",
+      "role": "CLIENT_ADVISOR",
+      "observedAt": "2026-12-05T03:00:00.989Z",
+      "request": {
+        "method": "GET",
+        "route": "/crm/customers/new",
+        "url": "http://127.0.0.1:3102/crm/customers/new",
+        "authenticated": true
+      },
+      "status": 200,
+      "location": null,
+      "contentType": "text/html; charset=utf-8",
+      "responseBodyBytes": 43291,
+      "responseBodySha256": "e8a4bfd9fd015a1362c214b264ef929f253bbd79c21ff47ad1aebc0246bacd95",
+      "boundaryMarker": null,
+      "boundaryEvidence": null,
+      "hasCreateShell": true,
+      "hasCrmLeadsCta": true,
+      "bodyTextPhrases": [
+        "新增客户",
+        "选择企业或录入个人客户",
+        "客户类型",
+        "客户确认与销售机会",
+        "返回销售机会",
+        "无权访问此页面",
+        "无权访问客户经营",
+        "返回首页",
+        "返回工作台"
+      ],
+      "nextErrorShell": false
+    },
+    {
+      "identity": "CASE_CONSULTANT",
+      "role": "CASE_CONSULTANT",
+      "observedAt": "2026-12-05T03:00:01.348Z",
+      "request": {
+        "method": "GET",
+        "route": "/crm/customers/new",
+        "url": "http://127.0.0.1:3102/crm/customers/new",
+        "authenticated": true
+      },
+      "status": 200,
+      "location": null,
+      "contentType": "text/html; charset=utf-8",
+      "responseBodyBytes": 43291,
+      "responseBodySha256": "727cac5ad5c7365609e47e77f9d30c01e488d696ac015d9beb8a63d8c7ad41d0",
+      "boundaryMarker": null,
+      "boundaryEvidence": null,
+      "hasCreateShell": true,
+      "hasCrmLeadsCta": true,
+      "bodyTextPhrases": [
+        "新增客户",
+        "选择企业或录入个人客户",
+        "客户类型",
+        "客户确认与销售机会",
+        "返回销售机会",
+        "无权访问此页面",
+        "无权访问客户经营",
+        "返回首页",
+        "返回工作台"
+      ],
+      "nextErrorShell": false
+    },
+    {
+      "identity": "CUSTOM_READ_WRITE_ENTERPRISE",
+      "role": "CUSTOM",
+      "observedAt": "2026-12-05T03:00:01.687Z",
+      "request": {
+        "method": "GET",
+        "route": "/crm/customers/new",
+        "url": "http://127.0.0.1:3102/crm/customers/new",
+        "authenticated": true
+      },
+      "status": 200,
+      "location": null,
+      "contentType": "text/html; charset=utf-8",
+      "responseBodyBytes": 43291,
+      "responseBodySha256": "e8a4bfd9fd015a1362c214b264ef929f253bbd79c21ff47ad1aebc0246bacd95",
+      "boundaryMarker": null,
+      "boundaryEvidence": null,
+      "hasCreateShell": true,
+      "hasCrmLeadsCta": true,
+      "bodyTextPhrases": [
+        "新增客户",
+        "选择企业或录入个人客户",
+        "客户类型",
+        "客户确认与销售机会",
+        "返回销售机会",
+        "无权访问此页面",
+        "无权访问客户经营",
+        "返回首页",
+        "返回工作台"
+      ],
+      "nextErrorShell": false
+    },
+    {
+      "identity": "CUSTOM_READ_WRITE",
+      "role": "CUSTOM",
+      "observedAt": "2026-12-05T03:00:02.011Z",
+      "request": {
+        "method": "GET",
+        "route": "/crm/customers/new",
+        "url": "http://127.0.0.1:3102/crm/customers/new",
+        "authenticated": true
+      },
+      "status": 200,
+      "location": null,
+      "contentType": "text/html; charset=utf-8",
+      "responseBodyBytes": 45511,
+      "responseBodySha256": "9c761f2f58656accf76cefc43657e70b8bd958ae85be9fc5e38c43f8fe0a827d",
+      "boundaryMarker": null,
+      "boundaryEvidence": null,
+      "hasCreateShell": true,
+      "hasCrmLeadsCta": true,
+      "bodyTextPhrases": [
+        "新增客户",
+        "选择企业或录入个人客户",
+        "客户类型",
+        "客户确认与销售机会",
+        "返回销售机会",
+        "无权访问此页面",
+        "无权访问客户经营",
+        "返回首页",
+        "返回工作台"
+      ],
+      "nextErrorShell": false
+    },
+    {
+      "identity": "CUSTOM_WRITE_ONLY",
+      "role": "CUSTOM",
+      "observedAt": "2026-12-05T03:00:02.354Z",
+      "request": {
+        "method": "GET",
+        "route": "/crm/customers/new",
+        "url": "http://127.0.0.1:3102/crm/customers/new",
+        "authenticated": true
+      },
+      "status": 403,
+      "location": null,
+      "contentType": "text/html; charset=utf-8",
+      "responseBodyBytes": 16654,
+      "responseBodySha256": "f7a5a81773d5219ad365dbef48ddd94234219c4481a3c810f10e92badefd4aa9",
+      "boundaryMarker": "route-group",
+      "boundaryEvidence": "RSC flight payload",
+      "hasCreateShell": false,
+      "hasCrmLeadsCta": false,
+      "bodyTextPhrases": [
+        "无权访问此页面",
+        "返回工作台"
+      ],
+      "nextErrorShell": true
+    },
+    {
+      "identity": "CUSTOM_READ_ONLY",
+      "role": "CUSTOM",
+      "observedAt": "2026-12-05T03:00:02.695Z",
+      "request": {
+        "method": "GET",
+        "route": "/crm/customers/new",
+        "url": "http://127.0.0.1:3102/crm/customers/new",
+        "authenticated": true
+      },
+      "status": 403,
+      "location": null,
+      "contentType": "text/html; charset=utf-8",
+      "responseBodyBytes": 21870,
+      "responseBodySha256": "fe8bf86e8be86582cd450fcb6780be524ef821eae9c0b02809d55a6faa6b6447",
+      "boundaryMarker": "crm-segment",
+      "boundaryEvidence": "RSC flight payload",
+      "hasCreateShell": false,
+      "hasCrmLeadsCta": true,
+      "bodyTextPhrases": [
+        "返回销售机会",
+        "无权访问此页面",
+        "无权访问客户经营",
+        "返回首页",
+        "返回工作台"
+      ],
+      "nextErrorShell": true
+    }
+  ],
+  "assertions": {
+    "passed": true,
+    "anonymousRedirectsToLogin": true,
+    "allowedIdentitiesReceive200WithCreateShell": true,
+    "writeOnlyReceivesRouteGroup403WithoutCrmLeadsCta": true,
+    "readOnlyReceivesCrmSegment403": true
+  }
+}

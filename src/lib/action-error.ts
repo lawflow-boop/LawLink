@@ -22,7 +22,7 @@ export class ActionError extends Error {
   }
 }
 
-import { ZodError } from "zod";
+import { ZodError } from "zod/v3";
 
 // ZodError 同样经 React Flight 脱敏（2026-09-21 生产实测：schema.parse 的校验失败
 // 在客户端表现为 Minified React error #441）。zod 的 issue message 本仓库全部面向
@@ -49,4 +49,46 @@ export function actionErrorMessage(err: unknown): string {
     return err.message;
   }
   return err ? String(err) : "";
+}
+
+function safeChineseActionMessage(value: string | null | undefined) {
+  const message = value?.trim();
+  if (
+    !message ||
+    !/\p{Script=Han}/u.test(message) ||
+    /[A-Za-z]{3,}|Minified React error|(?:^|\n)\s*at\s/iu.test(
+      message,
+    )
+  ) {
+    return null;
+  }
+  return message;
+}
+
+/**
+ * Client-facing action errors may use a valid ACTION_ERROR digest or a
+ * directly available Chinese ActionError message. Anything else is internal
+ * detail and must be replaced with a fixed Chinese fallback.
+ */
+export function userFacingActionErrorMessage(
+  err: unknown,
+  fallback: string,
+) {
+  if (err instanceof Error) {
+    const digest = (err as Error & { digest?: string }).digest;
+    const digestMessage =
+      typeof digest === "string" &&
+      digest.startsWith(ACTION_ERROR_PREFIX)
+        ? safeChineseActionMessage(
+            digest.slice(ACTION_ERROR_PREFIX.length),
+          )
+        : null;
+    if (digestMessage) return digestMessage;
+
+    if (err instanceof ActionError) {
+      const message = safeChineseActionMessage(err.message);
+      if (message) return message;
+    }
+  }
+  return fallback;
 }

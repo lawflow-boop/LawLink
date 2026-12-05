@@ -1,5 +1,5 @@
 import { ALL_CLIENT_ID_TYPES, personIdError } from "@/lib/clients/person-id";
-import { z } from "zod";
+import { z } from "zod/v3";
 
 export const clientTypeSchema = z.enum(["INDIVIDUAL", "COMPANY", "ORGANIZATION"]);
 export const cooperationStatusSchema = z.enum([
