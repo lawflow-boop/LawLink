@@ -482,22 +482,28 @@ echo "实际 TCP 监听已同时存在 IPv4 与 IPv6：80/443。"
 
 certificate_fingerprint() {
   local connect_target="$1"
+  local certificate_pem
   local fingerprint
 
-  if ! fingerprint="$(
+  if ! certificate_pem="$(
     "$OPENSSL_BIN" s_client \
       -connect "$connect_target" \
       -servername "$domain" \
-      </dev/null 2>/dev/null |
+      </dev/null 2>/dev/null
+  )"; then
+    return 1
+  fi
+  if ! fingerprint="$(
+    printf '%s\n' "$certificate_pem" |
       "$OPENSSL_BIN" x509 -noout -fingerprint -sha256 2>/dev/null |
       awk -F'Fingerprint=' '
-        NF > 1 {
-          value = tolower($2)
-          gsub(/[[:space:]]/, "", value)
-          print value
-          exit
-        }
-      '
+          NF > 1 {
+            value = tolower($2)
+            gsub(/[[:space:]]/, "", value)
+            print value
+            exit
+          }
+        '
   )"; then
     return 1
   fi
