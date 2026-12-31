@@ -1,3 +1,4 @@
+import { needsOpponent } from "@/lib/matters/summary-fields";
 import { ALL_CLIENT_ID_TYPES } from "@/lib/clients/person-id";
 import { z } from "zod";
 import { matterCategorySchema, partyInputSchema, procedureTypeSchema } from "@/server/matters/schemas";
@@ -64,10 +65,11 @@ const intakeCreateBaseSchema = z.object({
     z.string().max(200).optional().or(z.literal(""))
   ),
   category: matterCategorySchema,
+  firmCaseNo: z.string().trim().max(100, "所案号不能超过100字").optional(),
   causeId: z.string().cuid().optional().or(z.literal("")),
   causeFreeText: z.string().max(200).optional().or(z.literal("")),
   description: z.string().max(2000).optional().or(z.literal("")),
-  receivedAt: z.coerce.date().optional(),
+  receivedAt: z.preprocess(v => v === null || v === "" ? undefined : v, z.coerce.date({ message: "请填写有效收案日" }).optional()),
 
   // 程序 + 诉讼地位 + 机构 + 标的
   firstProcedureType: procedureTypeSchema.optional(),
@@ -101,6 +103,7 @@ const intakeCreateBaseSchema = z.object({
   clientIdNumber: z.string().max(50).optional().or(z.literal("")),
   clientAddress: z.string().max(200).optional().or(z.literal("")),
   clientLegalRep: z.string().max(40).optional().or(z.literal("")),
+  clientFormerNames: z.array(z.string().max(120)).max(30).optional(),
 
   // 律师费
   feeType: feeTypeSchema.optional(),
@@ -145,7 +148,53 @@ function requireLitigationStandings(
   });
 }
 
+// HTML 空输入与数据库空值表示相同。补正无实质变化时保留原始值，避免旧检索无故失效。
+export function intakeScopeFields(
+  input: { businessType?: string; serviceScope?: string },
+  previous?: { businessType: string | null; serviceScope: string | null }
+) {
+  function normalize(value?: string, prior?: string | null) {
+    const next = value?.trim() || null;
+    return prior !== undefined && (prior?.trim() || null) === next ? prior : next;
+  }
+  return {
+    businessType: normalize(input.businessType, previous?.businessType),
+    serviceScope: normalize(input.serviceScope, previous?.serviceScope)
+  };
+}
+
 export const intakeCreateSchema = intakeCreateBaseSchema.superRefine(requireLitigationStandings);
+
+// 保存补正沿用基础校验，送审另验概要。表单内客户在 parties，提交时已拆到顶层。
+export function intakeGaps(data: {
+  category: IntakeCreateInput["category"];
+  firstProcedureType?: IntakeCreateInput["firstProcedureType"] | null;
+  firmCaseNo?: string;
+  causeId?: string | null;
+  causeFreeText?: string | null;
+  receivedAt?: Date;
+  clientName?: string | null;
+  clientId?: string | null;
+  parties: { role: string; name: string }[];
+}) {
+  const gaps: Record<string, string> = {};
+  if (!data.firmCaseNo?.trim()) gaps.firmCaseNo = "请填写所案号";
+  if (!data.causeId && !data.causeFreeText?.trim()) gaps.causeFreeText = "请选择或填写案由";
+  if (!data.receivedAt || !Number.isFinite(data.receivedAt.getTime())) gaps.receivedAt = "请填写收案日";
+  if (!data.clientId && !data.clientName?.trim()) gaps.clientName = "请选择或填写客户";
+  if (needsOpponent(data.category, data.firstProcedureType) && !data.parties.some(p => p.role === "OPPOSING_PARTY" && p.name.trim())) {
+    gaps.parties = "请至少填写一名对方当事人";
+  }
+  return gaps;
+}
+
+export const intakeSubmitSchema = intakeCreateSchema.superRefine((data, ctx) => {
+  const client = data.parties.find(p => p.role === "CLIENT_PARTY");
+  const gaps = intakeGaps({ ...data, clientName: client?.name ?? data.clientName });
+  for (const [key, message] of Object.entries(gaps)) {
+    ctx.addIssue({ code: "custom", path: key === "parties" ? ["parties", "root"] : [key], message });
+  }
+});
 
 export const intakeUpdateSchema = intakeCreateBaseSchema.extend({
   id: z.string().cuid()

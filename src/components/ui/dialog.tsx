@@ -37,6 +37,7 @@ const DialogContent = React.forwardRef<
     <DialogOverlay />
     <DialogPrimitive.Content
       ref={ref}
+      data-oa-dialog=""
       className={cn(
         "ll-modal-surface fixed left-[50%] top-[50%] z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] min-w-0 max-w-lg overflow-y-auto rounded-2xl translate-x-[-50%] translate-y-[-50%] gap-4 border !bg-card p-6 shadow-[var(--sh-float)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:[animation-duration:var(--motion-base)] data-[state=closed]:[animation-duration:var(--motion-fast)] data-[state=open]:[animation-timing-function:var(--ease-out)] data-[state=closed]:[animation-timing-function:var(--ease-out)] data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]",
         className

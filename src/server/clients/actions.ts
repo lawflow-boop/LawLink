@@ -1,16 +1,18 @@
 "use server";
+import { intakeClientParty } from "@/lib/clients/intake-party";
 import { getFinanceFacts } from "@/server/finance/facts";
 import { roleMutation, checkRoleMutation } from "@/lib/roles/service";
 
 import { revalidatePath } from "next/cache";
 import { Prisma, type ClientIdType } from "@prisma/client";
 import { scopeFor, type RoleUser } from "@/lib/roles/catalog";
+import { matterSummary, matterSummarySelect } from "@/server/matters/summary";
 import { matterFinanceVisibilityFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
-import { audit } from "@/server/audit";
-import { clientVisibilityFilter, intakeVisibilityFilter, isManager, matterReadVisibilityFilter } from "@/lib/permissions";
-import { normalizeIdNumber, duplicateWhereInput } from "@/lib/clients/identity";
+import { audit, auditTx } from "@/server/audit";
+import { clientVisibilityFilter, intakeVisibilityFilter, isManager, matterSummaryFilter } from "@/lib/permissions";
+import { normalizeIdNumber, duplicateWhereInput, suggestIdType } from "@/lib/clients/identity";
 import { sealIdNumber, blindIdNumber, decryptIdNumber } from "@/lib/clients/id-number-crypto";
 import { generateClientCode } from "./code-generator";
 import {
@@ -34,12 +36,47 @@ function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
   return out as T;
 }
 
+function sanitizeFormerNames(list?: readonly string[] | null, currentName?: string | null): string[] {
+  const cur = currentName?.trim() ?? "";
+  return [...new Set((list ?? []).map((x) => x.trim()).filter((x) => x.length > 0 && x !== cur))];
+}
+
+export async function getIntakeClientProfile(id: string) {
+  const session = await requireSession("clients.read");
+  const client = await prisma.client.findFirst({
+    where: {
+      id, deletedAt: null,
+      AND: [clientVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions, isManager(session.user))]
+    },
+    select: {
+      name: true, formerNames: true, type: true, idType: true, idNumber: true, legalRep: true, address: true, phone: true,
+      contacts: { where: { isPrimary: true }, take: 1, select: { name: true, phone: true } }
+    }
+  });
+  if (!client) throw new ActionError("客户不存在或无权选择");
+  return intakeClientParty(client, decryptIdNumber(client.idNumber), client.contacts[0]);
+}
+
 export async function listClients(input: Partial<ClientListQuery> = {}) {
   const session = await requireSession("clients.read");
   const query = clientListQuerySchema.parse(input);
 
+  const { id, role, rolePermissions, managerAuthorized } = session.user;
+  const filters: Prisma.ClientWhereInput[] = [clientVisibilityFilter(id, role, rolePermissions, isManager(session.user))];
+  if (query.business === "active") {
+    const active: Prisma.MatterWhereInput = { AND: [matterSummaryFilter(id), {
+      deletedAt: null, status: { in: ["IN_PROGRESS", "ON_HOLD", "PENDING_ACCEPTANCE"] }
+    }] };
+    filters.push({ OR: [{ matters: { some: active } }, { matterLinks: { some: { matter: active } } }] });
+  }
+  if (query.business === "intake") {
+    filters.push({ intakes: { some: { AND: [
+      intakeVisibilityFilter(id, role, rolePermissions, managerAuthorized),
+      { status: { in: ["INTAKE", "NEEDS_REVISION", "PENDING_CONFIRMATION"] } }
+    ] } } });
+  }
   const where: Prisma.ClientWhereInput = {
-    AND: [clientVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions)],
+    AND: filters,
     deletedAt: null,
     ...(query.type ? { type: query.type } : {}),
     ...(query.tag ? { tags: { has: query.tag } } : {}),
@@ -47,6 +84,7 @@ export async function listClients(input: Partial<ClientListQuery> = {}) {
       ? {
           OR: [
             { name: { contains: query.search, mode: "insensitive" } },
+            { formerNames: { has: query.search.trim() } },
             // P1 §三：证件号模糊检索退役，改盲索引等值（输入按完整号码理解）
             { idNumberBlind: blindIdNumber(normalizeIdNumber(query.search) ?? "") },
             { phone: { contains: query.search } },
@@ -65,16 +103,25 @@ export async function listClients(input: Partial<ClientListQuery> = {}) {
       include: {
         contacts: { where: { isPrimary: true }, take: 1 },
         _count: { select: {
-          matters: { where: { deletedAt: null, ...matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions) } },
-          intakes: { where: intakeVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions) }
+          matters: { where: { deletedAt: null, ...matterSummaryFilter(session.user.id) } },
+          intakes: { where: intakeVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions, session.user.managerAuthorized) }
         } }
       }
     }),
     prisma.client.count({ where })
   ]);
 
-  // 证件号入库为密文，列表直接展示明文
-  return { items: items.map((c) => ({ ...c, idNumber: decryptIdNumber(c.idNumber) || null })), total, page: query.page, pageSize: query.pageSize };
+  // 主客户和共同客户可能同时指向同一案件，只补计非主客户关联。
+  const extra = items.length ? await prisma.matterClient.findMany({
+    where:{clientId:{in:items.map(c=>c.id)},matter:matterSummaryFilter(session.user.id)},
+    select:{clientId:true,matter:{select:{primaryClientId:true}}}
+  }) : [];
+  const counts = new Map<string,number>();
+  for (const link of extra) if (link.matter.primaryClientId!==link.clientId)
+    counts.set(link.clientId,(counts.get(link.clientId) ?? 0)+1);
+  return { items: items.map(c => ({ ...c, idNumber:decryptIdNumber(c.idNumber) || null,
+    _count:{...c._count, matters:c._count.matters+(counts.get(c.id) ?? 0)}
+  })), total, page:query.page, pageSize:query.pageSize };
 }
 
 export async function getClientById(id: string) {
@@ -96,17 +143,10 @@ export async function getClientById(id: string) {
     include: {
       contacts: { orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }] },
       matters: {
-        where: { deletedAt: null, ...matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions) },
+        where: { deletedAt: null, ...matterSummaryFilter(session.user.id) },
         orderBy: { updatedAt: "desc" },
         take: 50,
-        select: {
-          id: true,
-          internalCode: true,
-          title: true,
-          category: true,
-          status: true,
-          updatedAt: true
-        }
+        select: matterSummarySelect
       }
     }
   });
@@ -119,7 +159,7 @@ export async function getClientById(id: string) {
       targetId: id
     });
   }
-  return client;
+  return client && { ...client, matters: client.matters.map(matterSummary) };
 }
 
 // 客户财务汇总仅聚合当前用户具有财务访问权的案件
@@ -191,18 +231,14 @@ export async function createClient(input: ClientCreateInput) {
 
   // v1.x P0-1: 证件规范化 + 建档查重（身份持续唯一：含软删档案）
   const idNumber = normalizeIdNumber(data.idNumber);
-  const idType = (data.idType || null) as ClientIdType | null;
+  const idType = (data.idType || suggestIdType(data.type)) as ClientIdType | null;
   if (idNumber && idType) {
     const dup = await prisma.client.findFirst({
       where: duplicateWhereInput({ idType, idNumber }),
       select: { id: true, name: true, deletedAt: true }
     });
     if (dup) {
-      throw new Error(
-        dup.deletedAt
-          ? `该证件号码已登记于停用客户「${dup.name}」，请恢复或合并后使用`
-          : `该证件号码已登记于客户「${dup.name}」，请直接选用该客户`
-      );
+      throw new ActionError("该证件号码已登记，请选用已有档案或联系管理员核对");
     }
   }
 
@@ -211,6 +247,7 @@ export async function createClient(input: ClientCreateInput) {
     data: {
       ...emptyToNull({
         name: data.name,
+        legalRep: data.legalRep,
         type: data.type,
         address: data.address,
         phone: data.phone,
@@ -223,6 +260,7 @@ export async function createClient(input: ClientCreateInput) {
       idType,
       ...(idNumber && idType ? sealIdNumber(idNumber) : {}),
       internalCode,
+      formerNames: data.type === "INDIVIDUAL" ? [] : sanitizeFormerNames(data.formerNames, data.name),
       cooperationStatus: data.cooperationStatus,
       gender: data.gender || null,
       tags: data.tags,
@@ -256,40 +294,61 @@ export async function createClient(input: ClientCreateInput) {
 
 export async function updateClient(input: ClientUpdateInput) {
   const session = await requireSession("clients.write");
-  if (session.user.role !== "CUSTOM" && !isManager(session.user.role)) {
-    throw new ActionError("仅管理员或主办律师可编辑客户信息");
+  if (session.user.role !== "CUSTOM" && !isManager(session.user)) {
+    throw new ActionError("仅具备行政职务或获授权岗位可编辑客户信息");
   }
   const data = clientUpdateSchema.parse(input);
-  const { id, contacts, gender, idType, idNumber, ...rest } = data;
+  const { id, contacts, removedContactIds, gender, idType, idNumber, formerNames: inputFormerNames, ...rest } = data;
   await assertCustomClientWrite(session.user, id);
 
   // v1.x P0-1: 编辑同样查重（排除自身）+ 规范化
   const normalizedIdNumber = normalizeIdNumber(idNumber);
-  const nextIdType = (idType || null) as ClientIdType | null;
+  const nextIdType = (idType || suggestIdType(rest.type)) as ClientIdType | null;
   if (normalizedIdNumber && nextIdType) {
     const dup = await prisma.client.findFirst({
       where: duplicateWhereInput({ idType: nextIdType, idNumber: normalizedIdNumber, excludeId: id }),
       select: { id: true, name: true, deletedAt: true }
     });
     if (dup) {
-      throw new ActionError(`该证件号码已登记于${dup.deletedAt ? "停用" : ""}客户「${dup.name}」，请通过恢复或合并处理`);
+      throw new ActionError("该证件号码已登记，请核对已有档案或联系管理员");
     }
   }
 
-  // 简单策略：删除所有联系人 + 重新创建。后续可优化为 diff
+  // 仅处理表单明确修改或移除的联系人，保留其他入口新增的记录与原联系人 ID。
   await prisma.$transaction(async db => {
     await checkRoleMutation(db, session.user, "clients.write");
-    await db.contact.deleteMany({ where: { clientId: id } });
+    if (removedContactIds?.length) {
+      await db.contact.deleteMany({ where: {clientId:id, id:{in:removedContactIds}} });
+    }
+    for (const {contactId, ...fields} of contacts) {
+      if (!contactId) continue;
+      const updated = await db.contact.updateMany({where:{id:contactId,clientId:id},data:emptyToNull(fields)});
+      if (!updated.count) throw new ActionError("联系人已变更，请刷新后再保存");
+    }
+    const existingClient = await db.client.findUnique({
+      where: { id },
+      select: { name: true, type: true, formerNames: true }
+    });
+    const isOrg = rest.type !== "INDIVIDUAL" || (existingClient && existingClient.type !== "INDIVIDUAL");
+    const baseFormer = inputFormerNames !== undefined ? inputFormerNames : (existingClient?.formerNames ?? []);
+    const renamedOld =
+      isOrg && existingClient?.name?.trim() && existingClient.name.trim() !== rest.name.trim()
+        ? [existingClient.name.trim()]
+        : [];
+    const nextFormerNames = rest.type === "INDIVIDUAL"
+      ? []
+      : sanitizeFormerNames([...renamedOld, ...baseFormer], rest.name);
     await db.client.update({
       where: { id },
       data: {
         ...emptyToNull(rest),
+        formerNames: nextFormerNames,
         idType: nextIdType,
         ...(normalizedIdNumber && nextIdType ? sealIdNumber(normalizedIdNumber) : { idNumber: null, idNumberBlind: null }),
         gender: gender || null,
         tags: data.tags,
         contacts: {
-          create: contacts.map((c) =>
+          create: contacts.filter(c=>!c.contactId).map((c) =>
             emptyToNull({
               name: c.name,
               title: c.title,
@@ -303,13 +362,12 @@ export async function updateClient(input: ClientUpdateInput) {
         }
       }
     });
-  });
-
-  await audit({
-    userId: session.user.id,
-    action: "CLIENT_UPDATE",
-    targetType: "Client",
-    targetId: id
+    await auditTx(db, {
+      userId: session.user.id,
+      action: "CLIENT_UPDATE",
+      targetType: "Client",
+      targetId: id
+    });
   });
 
   revalidatePath("/clients");
@@ -319,8 +377,8 @@ export async function updateClient(input: ClientUpdateInput) {
 
 export async function softDeleteClient(id: string) {
   const session = await requireSession("clients.write");
-  if (session.user.role !== "CUSTOM" && !isManager(session.user.role)) {
-    throw new ActionError("只有合伙人或获授权岗位可以删除客户");
+  if (session.user.role !== "CUSTOM" && !isManager(session.user)) {
+    throw new ActionError("仅具备行政职务或获授权岗位可以删除客户");
   }
 
   await assertCustomClientWrite(session.user, id);
@@ -343,8 +401,8 @@ export async function softDeleteClient(id: string) {
 // 单独的 contact 操作（用于详情页快速编辑联系人，不通过整 client 重写）
 export async function addContact(clientId: string, input: ContactInput) {
   const session = await requireSession("clients.write");
-  if (session.user.role !== "CUSTOM" && !isManager(session.user.role)) {
-    throw new ActionError("仅管理员或主办律师可编辑联系人");
+  if (session.user.role !== "CUSTOM" && !isManager(session.user)) {
+    throw new ActionError("仅具备行政职务或获授权岗位可编辑联系人");
   }
   await assertCustomClientWrite(session.user, clientId);
   const data = contactInputSchema.parse(input);
@@ -364,8 +422,8 @@ export async function addContact(clientId: string, input: ContactInput) {
 
 export async function deleteContact(id: string) {
   const session = await requireSession("clients.write");
-  if (session.user.role !== "CUSTOM" && !isManager(session.user.role)) {
-    throw new ActionError("仅管理员或主办律师可删除联系人");
+  if (session.user.role !== "CUSTOM" && !isManager(session.user)) {
+    throw new ActionError("仅具备行政职务或获授权岗位可删除联系人");
   }
   const contact = await prisma.contact.findUnique({ where: { id } });
   if (!contact) return { ok: false };

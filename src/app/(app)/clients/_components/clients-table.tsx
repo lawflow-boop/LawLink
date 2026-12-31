@@ -6,11 +6,11 @@ import type { Client, ClientCooperationStatus, ClientType, Contact } from "@pris
 import { clientTypeLabel, cooperationStatusLabel } from "@/lib/enums";
 
 /** 墨案：合作状态 → 徽章 + 案卷脊（teal=签约 / amber=洽谈 / slate=潜在 / bronze=终止） */
-const COOP_META: Record<ClientCooperationStatus, { badge: string; spine: string }> = {
-  POTENTIAL: { badge: "b-slate", spine: "slate" },
-  NEGOTIATING: { badge: "b-amber", spine: "amber" },
-  SIGNED: { badge: "b-teal", spine: "teal" },
-  TERMINATED: { badge: "b-bronze", spine: "bronze" }
+const COOP_META: Record<ClientCooperationStatus, { badge: string }> = {
+  POTENTIAL: { badge: "b-slate" },
+  NEGOTIATING: { badge: "b-amber" },
+  SIGNED: { badge: "b-teal" },
+  TERMINATED: { badge: "b-bronze" }
 };
 
 function CoopBadge({ status }: { status: ClientCooperationStatus }) {
@@ -73,7 +73,7 @@ export function ClientsTable({
             {items.map((c) => {
               const primary = c.contacts[0];
               return (
-                <tr key={c.id} data-spine={COOP_META[c.cooperationStatus].spine} className="group">
+                <tr key={c.id} className="group">
                   <td style={{ paddingLeft: 20 }}>
                     <Link href={`/clients/${c.id}`} className="block min-w-0">
                       <div className="truncate font-semibold group-hover:text-[var(--teal-deep)]" style={{ fontSize: 13 }}>{c.name}</div>
@@ -107,7 +107,7 @@ export function ClientsTable({
                     <span className="font-mono text-[11px] text-[var(--t-muted)]"> / {c._count.intakes}</span>
                   </td>
                   <td className="text-right">
-                    <button type="button" className="btn btn-ghost btn-sm btn-icon opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100" onClick={() => onEdit(c)} aria-label={`编辑 ${c.name}`}>
+                    <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => onEdit(c)} aria-label={`编辑 ${c.name}`}>
                       <Pencil />
                     </button>
                   </td>
@@ -122,9 +122,8 @@ export function ClientsTable({
       <div className="md:hidden">
         {items.map((c) => {
           const primary = c.contacts[0];
-          const spine = COOP_META[c.cooperationStatus].spine;
           return (
-            <div key={c.id} className="mo-spine border-b border-[var(--bd-hair)] p-3 pl-4 last:border-b-0" data-spine={spine}>
+            <div key={c.id} className="border-b border-[var(--bd-hair)] p-3 pl-4 last:border-b-0">
               <div className="flex items-start justify-between gap-2">
                 <Link href={`/clients/${c.id}`} className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">

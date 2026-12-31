@@ -89,8 +89,7 @@ export function AddTaskDialog({
           description,
           dueAt,
           priority,
-          assigneeId: "",
-          stageId: ""
+          assigneeId: ""
         });
         toast.success("任务已创建");
         onOpenChange(false);
@@ -105,7 +104,7 @@ export function AddTaskDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent data-oa-drawer="" className="max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             新建任务

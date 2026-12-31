@@ -14,7 +14,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const { db, session, auditMock, approvalAuditMock, approvalTx, requireSessionMock } = vi.hoisted(() => {
   const db: Record<string, any> = {
+    approvalStep: { count: vi.fn() },
+    notification: { createMany: vi.fn() },
     user: {
+      findMany: vi.fn(),
       findUnique: vi.fn(),
       findUniqueOrThrow: vi.fn(),
       update: vi.fn(async ({ where, data }: any) => ({ id: where.id, ...data }))
@@ -88,6 +91,18 @@ describe("forceEnforceTotp（仅 SUPER_ADMIN）", () => {
     session.user.systemRole = "SUPER_ADMIN";
   });
 
+  it("强制尚未绑定的审批人开启双步验证时，对受阻的在途步骤告警", async () => {
+    db.user.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+      where.id === ADMIN ? { active: true, systemRole: "SUPER_ADMIN" } : { active: true, totpEnforced: false, totpEnabled: false }
+    );
+    db.approvalStep.count.mockResolvedValue(2);
+    db.user.findMany.mockResolvedValue([{ id: ADMIN }]);
+    await forceEnforceTotp({ id: TARGET });
+    expect(db.notification.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ userId: ADMIN, priority: "URGENT", content: expect.stringContaining("2 个当前审批步骤") })]
+    });
+  });
+
   it("置位成功并写 USER_TOTP_ENFORCE 审计", async () => {
     db.user.findUnique.mockImplementation(async ({ where }: any) =>
       where.id === ADMIN ? { active: true, systemRole: "SUPER_ADMIN" } : { active: true, totpEnforced: false, totpEnabled: true }
@@ -96,7 +111,7 @@ describe("forceEnforceTotp（仅 SUPER_ADMIN）", () => {
     expect(res).toEqual({ ok: true, enforced: true });
     expect(db.user.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: TARGET },
-      data: { totpEnforced: true }
+      data: { totpEnforced: true, sessionVersion: { increment: 1 } }
     }));
     expect(approvalAuditMock).toHaveBeenCalledWith(expect.anything(), ADMIN, "USER_TOTP_ENFORCE", TARGET, expect.objectContaining({ enforced: true, alreadyBound: true }));
   });
@@ -117,7 +132,7 @@ describe("forceEnforceTotp（仅 SUPER_ADMIN）", () => {
     );
     const res = await forceEnforceTotp({ id: TARGET, enabled: false });
     expect(res).toEqual({ ok: true, enforced: false });
-    expect(db.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: { totpEnforced: false } }));
+    expect(db.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: { totpEnforced: false, sessionVersion: { increment: 1 } } }));
   });
 
   it("账号不存在拒绝", async () => {
@@ -178,7 +193,8 @@ describe("disableTotp / 登录页预检", () => {
 
   it("checkLoginTotpEnforcement 仅在 enforced 且未绑定时为 true", async () => {
     db.user.findUnique.mockResolvedValue({ totpEnforced: true, totpEnabled: false });
-    expect(await checkLoginTotpEnforcement("a@example.com")).toBe(true);
+    expect(await checkLoginTotpEnforcement(" Mixed@example.com ")).toBe(true);
+    expect(db.user.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { email: "Mixed@example.com" } }));
     db.user.findUnique.mockResolvedValue({ totpEnforced: true, totpEnabled: true });
     expect(await checkLoginTotpEnforcement("a@example.com")).toBe(false);
     db.user.findUnique.mockResolvedValue(null);

@@ -1,11 +1,18 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
 import { Prisma } from "@prisma/client";
-import { allocationInput, dueBucket, summarizeLedger, type LedgerReceivable, type LedgerPayment } from "@/lib/finance/ledger";
+import { allocationInput, paymentBalance, paymentInvoiceBalance, dueBucket, summarizeLedger, type LedgerReceivable, type LedgerPayment } from "@/lib/finance/ledger";
 const d = (value: number) => new Prisma.Decimal(value);
 const ar: LedgerReceivable = { id:"ar",matterId:"m",title:"应收",amount:d(100000),settledAmount:d(40000),adjustmentAmount:d(0),status:"OPEN",dueDate:null,dueState:"UNKNOWN",dueCondition:null,conditionSatisfiedAt:null,billingId:null,moneyKind:"LAWYER_FEE",revision:0 };
 const payment: LedgerPayment = {id:"p",matterId:"m",amount:d(40000),allocatedAmount:d(40000),refundedAmount:d(0),feeEntryId:"f",occurredAt:new Date(),sourceValid:true,moneyKind:"LAWYER_FEE",revision:0};
 describe("统一账务口径", () => {
+  it("已全额核销应收的实收仍可关联发票，退款和已关联净额单独扣除", () => {
+    expect(paymentBalance(payment).toFixed(2)).toBe("0.00");
+    expect(paymentInvoiceBalance(payment,d(0)).toFixed(2)).toBe("40000.00");
+    const refunded = {...payment, refundedAmount:d(100.15), allocatedAmount:d(0)};
+    expect(paymentInvoiceBalance(refunded,d(900).minus(d(0.1))).toFixed(2)).toBe("38999.95");
+    expect(paymentBalance(refunded).toFixed(2)).toBe("39899.85");
+  });
   it("分期收 4 万再收 6 万，余额 6 万再归零", () => {
     expect(summarizeLedger([ar],[payment]).outstanding).toBe("60000.00");
     expect(summarizeLedger([{...ar,settledAmount:d(100000)}],[payment,{...payment,id:"p2",amount:d(60000),allocatedAmount:d(60000)}])).toMatchObject({outstanding:"0.00",netReceived:"100000.00",unallocated:"0.00"});

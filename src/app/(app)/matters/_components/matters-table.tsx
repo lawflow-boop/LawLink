@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FolderOpen } from "lucide-react";
-import { InitialAvatar, RiskLadder } from "@/components/patterns/moan";
-import { avatarTone, deadlineRisk, matterSpineTone } from "@/lib/ui/moan-tones";
-import type { Matter, PartyRole, LitigationStanding } from "@prisma/client";
+import { InitialAvatar, SealMark } from "@/components/patterns/moan";
+import { avatarTone, deadlineRisk, matterCategoryTone } from "@/lib/ui/moan-tones";
+import type { DeadlineCategory, LitigationStanding, MatterCategory, MatterStatus } from "@prisma/client";
+import type { matterListSummary } from "@/server/matters/summary";
 import {
   matterCategoryColor,
+  matterCategoryLabel,
   matterCategoryShort,
   matterStatusLabel,
   litigationStandingLabel,
@@ -17,22 +19,48 @@ import { formatCurrency, cn, formatDate as fmtDate } from "@/lib/utils";
 import { matterHref } from "@/lib/matters/route";
 import { shDayKey, shDaysFromToday, shTime } from "@/lib/ui/sh-time";
 
-export type MatterRow = Omit<Matter, "claimAmount"> & {
+/**
+ * 详情层增强字段（仅当当前用户对该案件具备详情可见权时由服务端注入；
+ * 仅具概要可见权的行 `detail` 恒为 null，绝不越界下发标的额、阶段或期限）。
+ */
+export type MatterRowDetail = {
+  category: MatterCategory;
+  ourStanding: LitigationStanding | null;
+  claimAmount: number | null;
+  archiving: boolean;
+  procedures: {
+    id: string;
+    type: string;
+    customLabel?: string | null;
+    caseNumber: string | null;
+    status: string;
+    deadlines: { id: string; title: string; dueAt: Date | string; category?: DeadlineCategory | string }[];
+  }[];
+};
+
+export type MatterRow = ReturnType<typeof matterListSummary> & {
+  matchedCaseNumber?: string;
+  detail?: MatterRowDetail | null;
+};
+
+/** 兼容经典列表视图的完整行类型 */
+export type ClassicMatterRow = {
+  id: string;
+  internalCode: string;
+  title: string;
+  category: MatterCategory;
+  status: MatterStatus;
+  intakeDate: Date | null;
+  archivedAt: Date | null;
+  latestHearingAt: Date | null;
+  firmCaseNo: string | null;
+  claimAmount: number | null;
   primaryClient: { id: string; name: string } | null;
   owner: { id: string; name: string } | null;
   cause: { id: string; name: string } | null;
-  procedures: {
-    id: string; type: string; caseNumber: string | null; status: string;
-    stages?: { id: string; name: string; order: number; completedAt: Date | null }[];
-    deadlines?: { title: string; dueAt: Date }[];
-  }[];
-  parties: { id: string; name: string; role: PartyRole; standing: LitigationStanding | null }[];
+  procedures: { id: string; type: string; caseNumber: string | null; status: string }[];
   archiveRecords?: { id: string }[];
   _count: { procedures: number };
-  claimAmount: number | null;
-  firmCaseNo: string | null;
-  intakeDate: Date | null;
-  latestHearingAt: Date | null;
 };
 
 type MetaColumn = "hearing" | "firmCaseNo";
@@ -57,7 +85,6 @@ export function CaseListHeader({
 }) {
   const metaHeader = <div>{metaColumn === "firmCaseNo" ? "所内案号" : "开庭时间"}</div>;
 
-  // 与三种行栅格严格同列：默认 8 列（墨案 03 效果图）；收案/归档视图 6 列
   return (
     <div
       className={cn(
@@ -107,7 +134,7 @@ export function MattersTable({
   showIntakeDateColumn = false,
   showArchiveDateColumn = false
 }: {
-  items: MatterRow[];
+  items: ClassicMatterRow[];
   metaColumn?: MetaColumn;
   showIntakeDateColumn?: boolean;
   showArchiveDateColumn?: boolean;
@@ -121,12 +148,6 @@ export function MattersTable({
         </div>
       </div>
     );
-  }
-
-  // 墨案 03 效果图：默认（办理中/全部）视图用效果图原始 DOM 渲染（table + spine td）
-  const isMockupView = !showIntakeDateColumn && !showArchiveDateColumn && metaColumn === "hearing";
-  if (isMockupView) {
-    return <MockupMattersTable items={items} />;
   }
 
   return (
@@ -178,16 +199,14 @@ export function MattersTable({
   );
 }
 
-// 墨案状态点（moan.css token 值；StatusChip 需拼 alpha，故用 hex 字面值）
-const MATTER_STATUS_DOT: Record<MatterRow["status"], string> = {
+const MATTER_STATUS_DOT: Record<MatterStatus, string> = {
   PENDING_ACCEPTANCE: "#96650B",
   IN_PROGRESS: "#1E56C8",
   ON_HOLD: "#98A3AD",
   CLOSED: "#1A7F45",
-  ARCHIVED: "#8A6B3E" // 墨案：归档=青铜金
+  ARCHIVED: "#8A6B3E"
 };
 
-// 通用卡片：供 MattersTable + IntakesTable 共用
 export function CaseListCard({
   href,
   title,
@@ -261,14 +280,11 @@ export function CaseListCard({
     </DataCell>
   );
 
-  // 墨案案卷脊：状态色竖条（PENDING=amber / IN_PROGRESS=blue / ON_HOLD=slate / CLOSED=green / ARCHIVED=bronze）
-  const spineColor =
-    status.label === "已归档" ? "#8A6B3E" : accent;
+
 
   return (
     <li
-      className={cn("ll-spine-row", inTable ? "border-t border-border first:border-t-0" : "card")}
-      style={{ "--ll-spine": spineColor } as React.CSSProperties}
+      className={cn(inTable ? "border-t border-border first:border-t-0" : "card")}
     >
       <Link
         href={href}
@@ -399,7 +415,6 @@ export function CaseListCard({
   );
 }
 
-/** 墨案 03 效果图：人名列 = 圆形首字头像 + 姓名（plain 时仅姓名） */
 function OwnerCell({ name, fallback, plain = false }: { name: string | null; fallback: string; plain?: boolean }) {
   const label = name ?? fallback;
   if (plain && !name) return <span className="text-[12px] text-muted-foreground/55">{fallback}</span>;
@@ -444,7 +459,6 @@ function formatDateTime(value: Date | null) {
   return `${shDayKey(value)} ${shTime(value)}`;
 }
 
-
 function StatusChip({ label, dot }: { label: string; dot: string }) {
   return (
     <span
@@ -461,8 +475,8 @@ function StatusChip({ label, dot }: { label: string; dot: string }) {
   );
 }
 
-/* ============ 墨案 03 效果图：列表 DOM 原样移植（真 table + 案卷脊 + 阶段进度 + 期限胶囊） ============ */
-const MOCKUP_STATUS_BADGE: Record<MatterRow["status"], string> = {
+/* ============ 墨案 03 效果图：列表 DOM 原版还原 + 两层可见性适配（真 table + 案卷脊 + 阶段进度 + 期限阶梯） ============ */
+const MOCKUP_STATUS_BADGE: Record<MatterStatus, string> = {
   PENDING_ACCEPTANCE: "b-amber",
   IN_PROGRESS: "b-blue",
   ON_HOLD: "b-slate",
@@ -472,10 +486,10 @@ const MOCKUP_STATUS_BADGE: Record<MatterRow["status"], string> = {
 
 export type MatterColumn = "client" | "caseNo" | "stage" | "owner" | "amount" | "deadline" | "status";
 export const MATTER_COLUMNS: { key: MatterColumn; label: string }[] = [
-  { key: "client", label: "委托方" },
-  { key: "caseNo", label: "案号" },
-  { key: "stage", label: "程序 · 阶段" },
-  { key: "owner", label: "主办 / 协办" },
+  { key: "client", label: "客户 / 对方" },
+  { key: "caseNo", label: "所案号 / 收案日" },
+  { key: "stage", label: "法院案号 / 程序" },
+  { key: "owner", label: "经办 / 团队" },
   { key: "amount", label: "标的额" },
   { key: "deadline", label: "最近期限" },
   { key: "status", label: "状态" }
@@ -493,10 +507,11 @@ const DEADLINE_SHORT: Record<string, string> = {
   CUSTOM: "期限"
 };
 
-/** 墨案 03 档案架表格：案卷脊挂在首格，整行可点进入案件 */
+/** 案件台账：所案号与法院案号分列，按权限显示程序与最近期限 */
 export function MockupMattersTable({ items, columns }: { items: MatterRow[]; columns?: MatterColumn[] }) {
   const router = useRouter();
-  const show = (c: MatterColumn) => !columns || columns.includes(c);
+  const activeCols = columns ?? MATTER_COLUMNS.map((c) => c.key);
+  const show = (c: MatterColumn) => activeCols.includes(c);
   if (items.length === 0) {
     return (
       <div className="empty">
@@ -510,17 +525,17 @@ export function MockupMattersTable({ items, columns }: { items: MatterRow[]; col
   }
   return (
     <div className="mo-scroll-x">
-      <table className="mo-table" style={{ minWidth: 1040, tableLayout: "fixed" }}>
+      <table data-stack="" className="mo-table oa-matters">
         <thead>
           <tr>
-            <th style={{ width: "25%", paddingLeft: 20 }}>案件 / 案由</th>
-            {show("client") ? <th style={{ width: "11%" }}>委托方</th> : null}
-            {show("caseNo") ? <th style={{ width: "14%" }}>案号</th> : null}
-            {show("stage") ? <th style={{ width: "11%" }}>程序 · 阶段</th> : null}
-            {show("owner") ? <th style={{ width: "10%" }}>主办 / 协办</th> : null}
-            {show("amount") ? <th style={{ width: "9%" }} className="num">标的额</th> : null}
-            {show("deadline") ? <th style={{ width: "13%" }}>最近期限</th> : null}
-            {show("status") ? <th style={{ width: "7%" }}>状态</th> : null}
+            <th scope="col">案件 / 案由</th>
+            {show("caseNo") && <th scope="col">所案号 / 收案日</th>}
+            {show("stage") && <th scope="col">法院案号 / 程序</th>}
+            {show("client") && <th scope="col">客户 / 对方</th>}
+            {show("owner") && <th scope="col">经办 / 团队</th>}
+            {show("amount") && <th scope="col" className="num">标的额</th>}
+            {show("deadline") && <th scope="col">最近期限</th>}
+            {show("status") && <th scope="col">状态</th>}
           </tr>
         </thead>
         <tbody>
@@ -534,109 +549,121 @@ export function MockupMattersTable({ items, columns }: { items: MatterRow[]; col
 }
 
 function MockupMatterRow({ m, show, onOpen }: { m: MatterRow; show: (c: MatterColumn) => boolean; onOpen: () => void }) {
-  const proc = m.procedures[0] ?? null;
-  const stages = [...(proc?.stages ?? [])].filter((s) => (s as { status?: string }).status !== "HIDDEN").sort((a, b) => a.order - b.order);
-  const doneCount = stages.filter((s) => s.completedAt).length;
-  const currentStage = stages.find((s) => !s.completedAt) ?? null;
-  const nearest = m.procedures.flatMap((p) => p.deadlines ?? []).sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime())[0] ?? null;
-  const days = nearest ? daysBetween(nearest.dueAt) : null;
+  const detail = m.detail ?? null;
+  const hasDetail = detail !== null;
+  const proc = detail?.procedures.find(p => p.status === "IN_PROGRESS") ?? detail?.procedures[0] ?? null;
+  const nearest = (detail?.procedures ?? [])
+    .flatMap((p) => p.deadlines ?? [])
+    .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime())[0] ?? null;
+  const days = nearest ? shDaysFromToday(nearest.dueAt) : null;
   const risk = deadlineRisk(days);
   const overdue = days !== null && days < 0;
-  const spine = matterSpineTone(m.status, overdue);
-  const procLabel = proc ? (PROC_TYPE_LABEL[proc.type as keyof typeof PROC_TYPE_LABEL] ?? proc.type) : null;
-  const stageLabel = currentStage ? currentStage.name : stages.length > 0 ? "环节完成" : null;
-  const segTotal = 5;
-  const segDone = stages.length > 0 ? Math.round((doneCount / stages.length) * segTotal) : 0;
-  const coLeads = (m as MatterRow & { members?: { user: { id: string; name: string } }[] }).members ?? [];
-  const standingText = m.ourStanding ? litigationStandingLabel[m.ourStanding as keyof typeof litigationStandingLabel] : null;
-  const shortCat = nearest ? DEADLINE_SHORT[(nearest as { category?: string }).category ?? "CUSTOM"] ?? "期限" : "";
+
+  const procLabel = proc
+    ? (proc.customLabel ?? PROC_TYPE_LABEL[proc.type as keyof typeof PROC_TYPE_LABEL] ?? proc.type)
+    : null;
+  const standingText = detail?.ourStanding
+    ? litigationStandingLabel[detail.ourStanding as keyof typeof litigationStandingLabel]
+    : null;
+  const shortCat = nearest ? DEADLINE_SHORT[String(nearest.category ?? "CUSTOM")] ?? "期限" : "";
+
+  const leadLawyer = m.lawyers[0] ?? null;
+  const coLawyers = m.lawyers.slice(1);
+  const clientText = m.clients.join("、");
+  const opponentText = m.opponents.join("、");
+  const courtCaseNo = m.matchedCaseNumber ?? proc?.caseNumber ?? m.caseNumbers[0] ?? null;
 
   return (
-    <tr data-spine={spine} className="is-link" onClick={onOpen}>
-      <td style={{ paddingLeft: 20 }}>
-        <Link href={matterHref(m)} className="block min-w-0 no-underline" onClick={(e) => e.stopPropagation()}>
-          <span className="matter-name block truncate text-[13px] font-semibold tracking-[-0.005em] text-[var(--t-primary)]">{m.title || "（未命名）"}</span>
-          <span className="mt-0.5 flex items-center gap-[5px] truncate text-[11px] text-[var(--t-muted)]">
-            {overdue && nearest ? (
-              <>
-                <span className="mo-cd mo-cd-urgent">逾期 {Math.abs(days!)} 天</span>
-                <span className="truncate">{nearest.title}</span>
-              </>
-            ) : (
-              <span className="truncate">{[m.cause?.name ?? m.causeFreeText, standingText].filter(Boolean).join(" · ") || "—"}</span>
-            )}
+    <tr className="is-link" onClick={onOpen}>
+      <td>
+        <Link href={matterHref(m)} className="oa-case-lead no-underline" onClick={e => e.stopPropagation()}>
+          <SealMark
+            glyph={detail ? matterCategoryShort[detail.category] : "卷"}
+            tone={matterCategoryTone(detail?.category)}
+            dot={overdue}
+            title={detail ? matterCategoryLabel[detail.category] : "概要只读"}
+          />
+          <span className="oa-case-body block">
+            <span className="matter-name">{m.title || "（未命名）"}</span>
+            <small>{[m.cause || (detail ? matterCategoryLabel[detail.category] : null), standingText].filter(Boolean).join(" · ") || "—"}</small>
+            {m.missingFields.length > 0 && <small title={m.missingFields.join("、")}>待补录 · {m.missingFields.length} 项</small>}
+            {!show("stage") && m.matchedCaseNumber && <small>命中 {m.matchedCaseNumber}</small>}
+            {!show("deadline") && overdue && nearest && <small className="t-red">逾期 {Math.abs(days)} 天 · {nearest.title}</small>}
           </span>
-          <span className="mt-0.5 block font-mono text-[11px] text-[var(--t-muted)]">{m.internalCode}</span>
         </Link>
       </td>
-      {show("client") ? <td className="max-w-[10rem] truncate">{m.primaryClient?.name ?? <span className="t-faint">未关联客户</span>}</td> : null}
-      {show("caseNo") ? (
-        <td>
-          <span className="block truncate whitespace-nowrap font-mono text-[11.5px] leading-[1.5] text-[var(--t-secondary)]" title={proc?.caseNumber ?? undefined}>{proc?.caseNumber ?? <span className="t-faint font-sans">暂无案号</span>}</span>
-        </td>
-      ) : null}
-      {show("stage") ? (
-        <td>
-          <div className="flex flex-col gap-1">
-            <span className="whitespace-nowrap text-[12.5px]">{procLabel ? `${procLabel}${stageLabel ? ` · ${stageLabel}` : ""}` : <span className="t-faint">—</span>}</span>
-            {stages.length > 0 ? (
-              <div className="ll-stage-track" aria-label={`环节进度 ${doneCount}/${stages.length}`}>
-                {Array.from({ length: segTotal }, (_, i) => (
-                  <i key={i} className={i < segDone ? "done" : i === segDone && currentStage ? (risk.tone === "red" || risk.tone === "amber" ? "risk" : "cur") : undefined} />
-                ))}
-              </div>
-            ) : null}
-          </div>
-        </td>
-      ) : null}
+      {show("caseNo") && <td data-label="所案号 / 收案日">
+        <div title={m.internalCode}>{m.missingFields.includes("所案号") && "内部编号 "}{m.firmCaseNo || m.internalCode}</div>
+        <small>{m.intakeDate || "收案日未登记"}</small>
+        {m.firmCaseNo && m.internalCode !== m.firmCaseNo && <small>{m.internalCode}</small>}
+      </td>}
+      {show("stage") && <td data-label="法院案号 / 程序">
+        <div title={m.caseNumbers.join("、")}>
+          {m.matchedCaseNumber && <span className="t-teal">命中 </span>}
+          {courtCaseNo || "案号未登记"}
+        </div>
+        {hasDetail ? <small>{procLabel ? "当前 · " + procLabel : "暂无程序"}</small> :
+          <small title="仅展示概要，详情需另行授权">{m.status === "ARCHIVED" ? "概要 · 可借阅" : "概要只读"}</small>}
+      </td>}
+      {show("client") && <td data-label="客户 / 对方">
+        <div>{clientText || "未关联客户"}</div>
+        {opponentText && <small>对方 · {opponentText}</small>}
+      </td>}
       {show("owner") ? (
-        <td>
-          {m.owner ? (
-            <span className="flex items-center gap-[7px]">
-              <InitialAvatar name={m.owner.name} tone={avatarTone(m.owner.name)} size={22} />
-              <span className="truncate">{m.owner.name}</span>
-              {coLeads.length > 0 ? (
-                <span className="av-stack" title={`协办：${coLeads.map((c) => c.user.name).join("、")}`}>
-                  {coLeads.map((c) => (
-                    <InitialAvatar key={c.user.id} name={c.user.name} tone="slate" size={18} />
-                  ))}
+        <td data-label="经办 / 团队">
+          {leadLawyer ? (
+            <div className="min-w-0">
+              <span className="flex items-center gap-[6px]">
+                <InitialAvatar name={leadLawyer} tone={avatarTone(leadLawyer)} size={22} />
+                <span className="truncate text-[12.5px]">{leadLawyer}</span>
+                {coLawyers.length > 0 ? (
+                  <span className="av-stack" title={`共同经办：${coLawyers.join("、")}`}>
+                    {coLawyers.slice(0, 2).map((name) => (
+                      <InitialAvatar key={name} name={name} tone="slate" size={18} />
+                    ))}
+                  </span>
+                ) : null}
+              </span>
+              {m.teams.length > 0 ? (
+                <span className="mt-0.5 block truncate text-[11px] text-[var(--t-muted)]" title={m.teams.join("、")}>
+                  {m.teams.join("、")}
                 </span>
               ) : null}
-            </span>
+            </div>
           ) : (
             <span className="t-faint">—</span>
           )}
         </td>
       ) : null}
-      {show("amount") ? <td className="num font-mono text-[12.75px] font-medium">{m.claimAmount != null ? `¥${Math.round(m.claimAmount).toLocaleString("zh-CN")}` : <span className="t-faint">—</span>}</td> : null}
-      {show("deadline") ? (
-        <td>
-          {days === null || !nearest ? (
-            <span className="t-faint">—</span>
-          ) : overdue ? (
-            <span className="mo-cd mo-cd-urgent" style={{ display: "inline-block" }} title={nearest.title}>逾期 {Math.abs(days)} 天</span>
+
+      {show("amount") ? (
+        <td data-label="标的额" className="num font-mono text-[12.75px] font-medium whitespace-nowrap">
+          {hasDetail && detail.claimAmount != null ? (
+            `¥${Math.round(detail.claimAmount).toLocaleString("zh-CN")}`
           ) : (
-            <span className="flex items-center gap-2 whitespace-nowrap" title={`${nearest.title} · ${formatDate(new Date(nearest.dueAt))}`}>
-              <RiskLadder level={risk.level} tone={risk.tone} />
-              <span className={`mo-cd ${risk.tone === "red" ? "mo-cd-urgent" : risk.tone === "amber" ? "mo-cd-soon" : "mo-cd-normal"}`}>
-                {shortCat} {days === 0 ? "今天" : `${days} 天`}
-              </span>
-            </span>
+            <span className="t-faint">—</span>
           )}
         </td>
       ) : null}
+
+      {show("deadline") && <td data-label="最近期限">
+        {nearest && days !== null ? (
+          <div className={risk.tone === "red" ? "t-red" : risk.tone === "amber" ? "t-amber" : undefined}>
+            <time>{fmtDate(new Date(nearest.dueAt))}</time>
+            <small className="oa-deadline" title={nearest.title}>
+              {shortCat} · {overdue ? `逾期 ${-days} 天` : days === 0 ? "今天" : `剩 ${days} 天`}
+            </small>
+          </div>
+        ) : <span className="t-mute">{hasDetail ? "暂无未办期限" : "概要只读"}</span>}
+      </td>}
       {show("status") ? (
-        <td>
+        <td data-label="状态" className="whitespace-nowrap">
           <span className={`badge ${MOCKUP_STATUS_BADGE[m.status]}`}>
             <span className="bdot" />
-            {(m.archiveRecords?.length ?? 0) > 0 ? "归档中" : matterStatusLabel[m.status]}
+            {detail?.archiving ? "归档中" : matterStatusLabel[m.status]}
           </span>
         </td>
       ) : null}
     </tr>
   );
-}
-
-function daysBetween(date: Date | string) {
-  return shDaysFromToday(date);
 }

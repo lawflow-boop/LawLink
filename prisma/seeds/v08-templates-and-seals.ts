@@ -1,5 +1,5 @@
 /**
- * v0.8 seed：内置 8 个文档模板 + 5 个用章配置
+ * v0.8 seed：内置 12 个行政类文档模板 + 5 个用章配置
  *
  * 幂等策略：
  *   - DocumentTemplate：用 (name + isBuiltIn=true) 作为逻辑唯一键 findFirst，不存在才创建。重跑不覆盖。
@@ -26,7 +26,7 @@ export async function seedV08Templates(prisma: PrismaClient) {
 
   let created = 0;
   let skipped = 0;
-  // v1.0 P3：首批 10 个 + 第二批 12 个（PRD §11.3 目标 20+）
+  // 保留首批 8 个、第二批 4 个行政类模板，不更新存量记录。
   for (const tmpl of [...BUILTIN_TEMPLATES, ...V1_TEMPLATES]) {
     const existing = await prisma.documentTemplate.findFirst({
       where: { name: tmpl.name, isBuiltIn: true },
@@ -101,10 +101,10 @@ export async function seedV08SealConfigs(prisma: PrismaClient) {
     },
     {
       type: "LEGAL_REP_SEAL" as const,
-      label: "法定代表人章",
-      description: "工商登记、银行类文件。仅法定代表人本人可审批。",
+      label: "律所主任章",
+      description: "用于律所对外正式文件、银行及重要事务等需加盖主任章的材料。",
       approverRoles: [],
-      requiresLegalRep: true
+      requiresLegalRep: false
     },
     {
       type: "CONTRACT_REVIEW_SEAL" as const,

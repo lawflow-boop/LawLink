@@ -58,6 +58,7 @@ export const smsGenerateDeadlineSchema = z.object({
     ])
     .default("CUSTOM"),
   dueAt: z.coerce.date(),
+  explicitTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
   basis: z.string().max(200).optional().or(z.literal("")),
   remindDays: z.coerce.number().int().positive().default(3)
 });

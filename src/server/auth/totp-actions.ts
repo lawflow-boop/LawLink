@@ -20,7 +20,7 @@ import { ActionError } from "@/lib/action-error";
 /** 登录页预检：该账号是否已开启双步验证（仅返回布尔，防枚举只暴露 TOTP 开关） */
 export async function checkLoginRequiresTotp(email: string): Promise<boolean> {
   const user = await prisma.user.findUnique({
-    where: { email: email.trim().toLowerCase() },
+    where: { email: email.trim() },
     select: { totpEnabled: true }
   });
   return user?.totpEnabled ?? false;
@@ -33,7 +33,7 @@ export async function checkLoginRequiresTotp(email: string): Promise<boolean> {
  */
 export async function checkLoginTotpEnforcement(email: string): Promise<boolean> {
   const user = await prisma.user.findUnique({
-    where: { email: email.trim().toLowerCase() },
+    where: { email: email.trim() },
     select: { totpEnforced: true, totpEnabled: true }
   });
   return (user?.totpEnforced && !user.totpEnabled) ?? false;

@@ -1,3 +1,6 @@
+import { newMatterWhere } from "./intake-date";
+import { matterReadVisibilityFilter, matterFinanceVisibilityFilter, enabledUserWhere } from "@/lib/permissions";
+import { resolveRoleUser } from "@/lib/roles/service";
 import { getFinanceFacts, periodReceipts, sumAmounts } from "@/server/finance/facts";
 /**
  * v0.21: 律师周报数据聚合（per-user 视角）
@@ -41,26 +44,29 @@ export async function getLawyerWeeklyDigest(input: {
   userName: string;
   period?: ReportPeriod;
 }): Promise<LawyerWeeklyDigest> {
+  const actor = await prisma.user.findFirstOrThrow({ where: { id: input.userId, ...enabledUserWhere }, select: { role: true } });
+  const access = await resolveRoleUser(input.userId, actor.role);
+  if (!access.enabled) throw new Error("账号或岗位已停用");
+  const detail = matterReadVisibilityFilter(input.userId, actor.role, access.rolePermissions);
+  const finance = { ownerId: input.userId, deletedAt: null, AND: [detail, matterFinanceVisibilityFilter(input.userId, actor.role, access.rolePermissions)] };
   const period = input.period ?? weekPeriod();
 
   const [newIntake, closed, archived, fees] = await Promise.all([
     prisma.matter.count({
       where: {
-        ownerId: input.userId,
-        createdAt: { gte: period.start, lt: period.end },
-        deletedAt: null
+        ...newMatterWhere(period, detail), ownerId: input.userId
       }
     }),
     prisma.matter.count({
       where: {
-        ownerId: input.userId,
+        ownerId: input.userId, AND: [detail],
         closedAt: { gte: period.start, lt: period.end },
         deletedAt: null
       }
     }),
     prisma.matter.count({
       where: {
-        ownerId: input.userId,
+        ownerId: input.userId, AND: [detail],
         archivedAt: { gte: period.start, lt: period.end },
         deletedAt: null
       }
@@ -70,13 +76,13 @@ export async function getLawyerWeeklyDigest(input: {
         type: "RECEIVED",
         confirmState: "CONFIRMED",
         occurredAt: { gte: period.start, lt: period.end },
-        matter: { ownerId: input.userId }
+        matter: finance
       },
       _sum: { amount: true }
     })
   ]);
 
-  const facts=await getFinanceFacts({ownerId:input.userId,deletedAt:null});
+  const facts=await getFinanceFacts(finance);
   return {
     userId: input.userId,
     userName: input.userName,

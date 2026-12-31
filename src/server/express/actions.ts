@@ -1,5 +1,5 @@
 "use server";
-import { roleMutation } from "@/lib/roles/service";
+import { roleMutation, checkRoleMutation } from "@/lib/roles/service";
 
 import { scopeFor, type RoleUser } from "@/lib/roles/catalog";
 import { revalidatePath } from "next/cache";
@@ -7,9 +7,23 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireSession, requireSystemAdmin } from "@/lib/auth/session";
-import { audit } from "@/server/audit";
+import { audit, auditTx } from "@/server/audit";
 import { assertMatterWritable } from "@/lib/archive/guard";
-import { assertCanAssociateMatter, matterAssociationFilter } from "@/lib/permissions";
+import { assertCanAssociateMatter, assertCanHandleMatter, assertCanReadMatter, matterAssociationFilter } from "@/lib/permissions";
+import { refreshScheduleReminderAfterSave } from "@/server/reminders/schedule";
+import {
+  calendarDateSchema,
+  serviceEventDocTypeSchema,
+  serviceEventSubjectSchema
+} from "@/lib/service-events/vocab";
+import { isExpressReturned, normalizeExpressTraces } from "@/lib/service-events/express-traces";
+import {
+  assertExpressNotLinkedToServiceEvent,
+  flagExpressReturnedEventsTx,
+  parseEventMetaOrNull,
+  previewExpressCandidatesTx,
+  registerExpressServiceEventTx
+} from "./service-event";
 import { trackExpress, detectCompany } from "@/lib/express/track";
 import {
   saveExpressSettings as saveSettings,
@@ -61,7 +75,18 @@ export async function listExpress(input?: z.input<typeof expressListFilterSchema
     where,
     orderBy: { createdAt: "desc" },
     include: {
-      matter: { select: { id: true, internalCode: true, title: true } },
+      matter: {
+        select: {
+          id: true,
+          internalCode: true,
+          title: true,
+          procedures: {
+            where: { engagement: "ENGAGED" },
+            orderBy: { order: "asc" },
+            select: { id: true, type: true, customLabel: true, caseNumber: true }
+          }
+        }
+      },
       createdBy: { select: { id: true, name: true } }
     }
   });
@@ -73,7 +98,18 @@ export async function getExpress(id: string) {
   return prisma.expressTracking.findUnique({
     where: { id },
     include: {
-      matter: { select: { id: true, internalCode: true, title: true } },
+      matter: {
+        select: {
+          id: true,
+          internalCode: true,
+          title: true,
+          procedures: {
+            where: { engagement: "ENGAGED" },
+            orderBy: { order: "asc" },
+            select: { id: true, type: true, customLabel: true, caseNumber: true }
+          }
+        }
+      },
       createdBy: { select: { id: true, name: true } }
     }
   });
@@ -172,7 +208,7 @@ export async function refreshExpress(input: z.infer<typeof expressIdSchema>) {
   await assertCanAccessExpressRecord(session.user.id, data.id, session.user);
   const e = await prisma.expressTracking.findUniqueOrThrow({
     where: { id: data.id },
-    select: { id: true, trackingNo: true, companyCode: true, matterId: true }
+    select: { id: true, trackingNo: true, companyCode: true, matterId: true, updatedAt: true }
   });
 
   const r = await trackExpress({
@@ -180,27 +216,30 @@ export async function refreshExpress(input: z.infer<typeof expressIdSchema>) {
     companyCode: e.companyCode ?? undefined
   });
 
-  await roleMutation(session.user, "express.manage", async roleDb => roleDb.expressTracking.update({
-    where: { id: data.id },
-    data: {
-      companyCode: r.companyName,
-      lastState: r.state,
-      tracesJson: r.traces as unknown as Prisma.InputJsonValue,
-      lastUpdateAt: new Date()
-    }
-  }));
-
-  await audit({
-    userId: session.user.id,
-    action: "EXPRESS_REFRESH",
-    targetType: "ExpressTracking",
-    targetId: data.id,
-    detail: { state: r.state, provider: r.provider }
+  const tracesSnapshot = normalizeExpressTraces(r.traces);
+  const { flaggedEventIds, flaggedDeadlineIds } = await prisma.$transaction(async tx => {
+    await checkRoleMutation(tx, session.user, "express.manage");
+    await tx.expressTracking.update({
+      where: { id: e.id, matterId: e.matterId, updatedAt: e.updatedAt },
+      data: {
+        companyCode: r.companyName, lastState: r.state,
+        tracesJson: r.traces as unknown as Prisma.InputJsonValue, lastUpdateAt: new Date()
+      }
+    });
+    const flags = e.matterId && isExpressReturned(r.state, tracesSnapshot).returned
+      ? await flagExpressReturnedEventsTx(tx, { id:session.user.id },
+          { matterId:e.matterId, expressId:e.id, trackingNo:e.trackingNo, state:r.state, tracesSnapshot }, parseEventMetaOrNull)
+      : { flaggedEventIds: [], flaggedDeadlineIds: [] };
+    await auditTx(tx, {
+      userId: session.user.id, action: "EXPRESS_REFRESH", targetType: "ExpressTracking",
+      targetId: data.id, detail: { state:r.state, provider:r.provider, ...flags }
+    });
+    return flags;
   });
-
+  if (flaggedDeadlineIds.length) revalidatePath("/schedule");
   revalidatePath("/express");
   if (e.matterId) await revalidateMatter(e.matterId);
-  return { ok: true, state: r.state, provider: r.provider, traces: r.traces };
+  return { ok: true, state: r.state, provider: r.provider, traces: r.traces, flaggedEventIds, flaggedDeadlineIds };
 }
 
 export async function deleteExpress(input: z.infer<typeof expressIdSchema>) {
@@ -208,16 +247,13 @@ export async function deleteExpress(input: z.infer<typeof expressIdSchema>) {
   const data = expressIdSchema.parse(input);
 
   const e = await assertCanAccessExpressRecord(session.user.id, data.id, session.user);
-
-  await roleMutation(session.user, "express.manage", async roleDb => roleDb.expressTracking.delete({ where: { id: data.id } }));
-
-  await audit({
-    userId: session.user.id,
-    action: "EXPRESS_DELETE",
-    targetType: "ExpressTracking",
-    targetId: data.id
+  await prisma.$transaction(async tx => {
+    await checkRoleMutation(tx, session.user, "express.manage");
+    await tx.$queryRaw`SELECT id FROM "ExpressTracking" WHERE id = ${data.id} FOR UPDATE`;
+    await assertExpressNotLinkedToServiceEvent(tx, data.id, e.matterId);
+    await tx.expressTracking.delete({ where:{id:data.id,matterId:e.matterId} });
+    await auditTx(tx, {userId:session.user.id,action:"EXPRESS_DELETE",targetType:"ExpressTracking",targetId:data.id});
   });
-
   revalidatePath("/express");
   if (e.matterId) await revalidateMatter(e.matterId);
   return { ok: true };
@@ -253,4 +289,84 @@ export async function saveExpressSettingsAction(input: z.infer<typeof expressSet
   });
 
   return { ok: true };
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// 第4步（阶段二）：快递来源 → 文书送达事件登记与规则预览
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+const expressInstantSchema = z.preprocess((v) => (v === "" || v == null ? null : v), z.coerce.date().nullish());
+
+const registerFromExpressSchema = z.object({
+  expressId: z.string().min(1).max(60),
+  procedureId: z.string().min(1).max(60).optional(),
+  kind: z.enum(["INSTITUTION_SERVICE", "PARTY_DELIVERY", "OUR_SUBMISSION"]).optional(),
+  docType: serviceEventDocTypeSchema,
+  subject: serviceEventSubjectSchema,
+  servedDate: calendarDateSchema.nullish(),
+  signedAt: expressInstantSchema,
+  submittedAt: expressInstantSchema,
+  signedBy: z.string().max(80).nullish(),
+  receiptRef: z.string().max(200).nullish(),
+  documentId: z.string().max(60).nullish(),
+  notes: z.string().max(1000).nullish(),
+  procedureNote: z.string().max(100).nullish(),
+  resolution: z.string().min(1).max(60).optional(),
+  ruleIds: z.array(z.string().min(1).max(60)).max(12).default([])
+});
+
+/** 由快递记录登记文书送达 / 交邮提交事件，并按勾选规则同事务生成 PENDING 期限草稿 */
+export async function registerServiceEventFromExpress(input: z.input<typeof registerFromExpressSchema>) {
+  const session = await requireSession("schedule.write");
+  const data = registerFromExpressSchema.parse(input);
+  const express = await prisma.expressTracking.findUnique({
+    where: { id: data.expressId },
+    select: { id: true, matterId: true }
+  });
+  if (!express) throw new ActionError("快递记录不存在");
+  if (!express.matterId) throw new ActionError("请先将快递记录关联案件后再登记文书送达");
+  const matterId = express.matterId;
+  await assertCanHandleMatter(session.user, matterId);
+  await assertMatterWritable(matterId);
+
+  const result = await prisma.$transaction(async (tx) => {
+    await checkRoleMutation(tx, session.user, "schedule.write");
+    if (data.documentId) {
+      await checkRoleMutation(tx, session.user, "documents.read");
+    }
+    await tx.$queryRaw`SELECT id FROM "ExpressTracking" WHERE id = ${data.expressId} FOR UPDATE`;
+    return registerExpressServiceEventTx(tx, { id: session.user.id }, data);
+  },{isolationLevel:"Serializable"});
+
+  if (!result.duplicated) {
+    for (const draft of result.drafts) {
+      if (!draft.completed) await refreshScheduleReminderAfterSave("Deadline", draft.id);
+    }
+  }
+  revalidatePath("/express");
+  await revalidateMatter(matterId);
+  return result;
+}
+
+const previewFromExpressSchema = z.object({
+  expressId: z.string().min(1).max(60),
+  procedureId: z.string().min(1).max(60).optional(),
+  kind: z.enum(["INSTITUTION_SERVICE", "PARTY_DELIVERY", "OUR_SUBMISSION"]).optional(),
+  docType: serviceEventDocTypeSchema,
+  subject: serviceEventSubjectSchema,
+  servedDate: calendarDateSchema.nullish(),
+  signedAt: expressInstantSchema
+});
+
+/** 预览快递来源送达事件的候选规则与轨迹线索（只读，按案件详情两层可见性校验） */
+export async function previewExpressServiceEventRules(input: z.input<typeof previewFromExpressSchema>) {
+  const session = await requireSession("personal");
+  const data = previewFromExpressSchema.parse(input);
+  const express = await prisma.expressTracking.findUnique({
+    where: { id: data.expressId },
+    select: { id: true, matterId: true }
+  });
+  if (!express || !express.matterId) throw new ActionError("请先将快递记录关联案件");
+  await assertCanReadMatter(session.user.id, session.user.role, express.matterId, session.user.rolePermissions);
+  return previewExpressCandidatesTx(prisma, data);
 }

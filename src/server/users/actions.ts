@@ -1,5 +1,7 @@
 "use server";
-import {responsibilityCounts,recordOffboardingRisk} from "@/server/reminders/offboarding";
+import { blockedSteps, notifyApprovalBlock } from "@/lib/approvals/availability";
+import { assertCurrentAdmin, requireRemainingAdmin } from "./admin-guard";
+import { emptyCounts, totalCounts, responsibilityCounts, recordOffboardingRisk } from "@/server/reminders/offboarding";
 
 import { readBuiltinPresentations } from "@/lib/roles/presentation";
 import { roleTablesReady } from "@/lib/roles/service";
@@ -15,6 +17,7 @@ import { identityDocumentInputSchema } from "@/lib/identity-documents";
 import { storeIdentityDocumentFiles } from "@/server/identity-documents/storage";
 import { adminProfileSchema } from "./profile-schema";
 import { saveBasicProfile } from "./profile-service";
+import { CONFLICT_REVIEWER_SETTING_KEY, readDesignatedReviewerIds } from "@/server/conflicts/waiver-authority";
 import { ActionError } from "@/lib/action-error";
 
 const userRoleSchema = z.enum([
@@ -27,8 +30,8 @@ const userRoleSchema = z.enum([
 ]);
 
 const userCreateSchema = z.object({
-  name: z.string().min(1, "姓名必填").max(40),
-  email: z.string().email("邮箱格式不正确"),
+  name: z.string().trim().min(1, "姓名必填").max(40),
+  email: z.string().trim().email("邮箱格式不正确"),
   password: z.string().min(8, "密码至少 8 位").max(128),
   role: userRoleSchema,
   roleDefinitionId: z.string().cuid().nullable().optional(),
@@ -69,6 +72,19 @@ async function requireAdmin() {
   return requireSystemAdmin();
 }
 
+const USER_ADMIN_TITLES_KEY = "userAdminTitles";
+
+async function readUserAdminTitles(db: import("@prisma/client").Prisma.TransactionClient = prisma): Promise<Record<string, string>> {
+  const row = await db.systemSetting.findUnique({ where: { key: USER_ADMIN_TITLES_KEY }, select: { value: true } });
+  const raw = row?.value;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" && v.trim()) out[k] = v.trim();
+  }
+  return out;
+}
+
 export async function listUsers() {
   await requireAdmin();
   const users = await prisma.user.findMany({
@@ -89,14 +105,32 @@ export async function listUsers() {
       totpEnforced: true,
       createdAt: true,
       updatedAt: true,
+      teamMemberships: { where: { active: true, team: { active: true } }, select: { team: { select: { name: true } } } },
       approvalMemberships: { where: { active: true, group: { active: true } }, select: { group: { select: { id: true, name: true } } } },
       _count: { select: { ownedMatters: true, memberships: true } }
     }
   });
   const definitions = await roleTablesReady() ? await prisma.user.findMany({ where: { role: "CUSTOM" }, select: { id: true, roleDefinitionId: true, roleDefinition: { select: { name: true, active: true } } } }) : [];
   const builtinNames = new Map((await readBuiltinPresentations()).map(role => [role.id, role.name]));
-  const responsibilities=await responsibilityCounts(prisma);
-  return users.map(user => { const custom = definitions.find(d => d.id === user.id); return { ...user, openResponsibilityCount:responsibilities.get(user.id)??0, roleDefinitionId: custom?.roleDefinitionId ?? null, roleName: custom?.roleDefinition?.name ?? builtinNames.get(user.role), roleActive: custom?.roleDefinition?.active ?? true }; });
+  const responsibilities = await responsibilityCounts(prisma);
+  // 利益冲突放行复核资格：系统超级管理员默认具备，其余按系统管理员的指定名单（2026-12-24）
+  const [designatedReviewers, adminTitles] = await Promise.all([
+    readDesignatedReviewerIds(prisma),
+    readUserAdminTitles(prisma)
+  ]);
+  const byUser = new Map(definitions.map(d => [d.id, d]));
+  return users.map(user => {
+    const custom = byUser.get(user.id);
+    const counts = responsibilities.get(user.id) ?? emptyCounts();
+    return {
+      ...user, counts, openResponsibilityCount: totalCounts(counts),
+      adminTitle: user.managerAuthorized ? (adminTitles[user.id] ?? "") : "",
+      conflictReviewer: user.systemRole === "SUPER_ADMIN" || designatedReviewers.includes(user.id),
+      roleDefinitionId: custom?.roleDefinitionId ?? null,
+      roleName: custom?.roleDefinition?.name ?? builtinNames.get(user.role),
+      roleActive: user.role !== "CUSTOM" || custom?.roleDefinition?.active === true
+    };
+  });
 }
 
 /**
@@ -145,8 +179,6 @@ export async function createUser(formData: FormData) {
     .filter((file): file is File => file instanceof File && file.size > 0);
   if (files.length > 2) throw new ActionError("最多上传两张证件照片");
 
-  const existing = await prisma.user.findUnique({ where: { email: data.email }, select: { id: true } });
-  if (existing) throw new ActionError("邮箱已被使用");
   const existingIdentity = await prisma.user.findFirst({ where: {
     identityDocumentType: data.identityDocumentType,
     identityDocumentNumber: data.identityDocumentNumber
@@ -158,6 +190,8 @@ export async function createUser(formData: FormData) {
   try {
     created = await approvalTransaction(async db => {
       await assertCurrentAdmin(db, session.user.id);
+      const existing = await db.user.findFirst({ where: { email: { equals: data.email, mode: "insensitive" } }, select: { id: true } });
+      if (existing) throw new ActionError("邮箱已被使用");
       const assignment = await validateRoleAssignment(db, data);
       const user = await db.user.create({ data: {
         name: data.name,
@@ -214,7 +248,10 @@ export async function updateUserRole(input: UserUpdateRoleInput) {
     if ((data.expectedRole && current.role !== data.expectedRole) || (data.expectedRoleDefinitionId !== undefined && current.roleDefinitionId !== data.expectedRoleDefinitionId)) throw new ActionError("账号角色已变化，请刷新后再修改");
     const assignment = await validateRoleAssignment(db, data);
     await db.user.update({ where: { id: data.id }, data: { ...assignment, sessionVersion: { increment: 1 } } });
-    if(assignment.role==='CUSTOM'&&!await db.rolePermission.count({where:{roleId:assignment.roleDefinitionId!,permissionKey:'matters.write'}}))await recordOffboardingRisk(db,session.user.id,[data.id]);
+    if (current.active && assignment.role === "CUSTOM") {
+      const rights = await db.rolePermission.count({ where: { roleId: assignment.roleDefinitionId!, permissionKey: { in: ["matters.write", "schedule.write"] } } });
+      if (rights < 2) await recordOffboardingRisk(db, session.user.id, [data.id]);
+    }
     await approvalAudit(db, session.user.id, "USER_ROLE_UPDATE", data.id, { before: current.role, beforeRoleDefinitionId: current.roleDefinitionId, after: data.role, afterRoleDefinitionId: data.roleDefinitionId ?? null });
   });
 
@@ -233,16 +270,6 @@ async function validateRoleAssignment(db: import("@prisma/client").Prisma.Transa
   return { role: data.role, roleDefinitionId: data.roleDefinitionId };
 }
 
-async function assertCurrentAdmin(db: import("@prisma/client").Prisma.TransactionClient, id: string) {
-  const actor = await db.user.findUnique({ where: { id }, select: { active: true, systemRole: true } });
-  if (!actor?.active || actor.systemRole !== "SUPER_ADMIN") throw new ActionError("系统管理权限已失效");
-}
-async function protectLastSystemAdmin(db: import("@prisma/client").Prisma.TransactionClient) {
-  if (await db.user.count({ where: { active: true, systemRole: "SUPER_ADMIN" } }) <= 1) {
-    throw new ActionError("必须保留至少一个有效系统超级管理员账号");
-  }
-}
-
 export async function updateUserSystemRole(input: UserUpdateSystemRoleInput) {
   const session = await requireAdmin();
   const data = userUpdateSystemRoleSchema.parse(input);
@@ -252,7 +279,7 @@ export async function updateUserSystemRole(input: UserUpdateSystemRoleInput) {
     const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { active: true, systemRole: true } });
     if (current.systemRole !== data.expectedSystemRole) throw new ActionError("系统管理身份已变化，请刷新后再修改");
     if (current.active && current.systemRole === "SUPER_ADMIN" && data.systemRole !== "SUPER_ADMIN") {
-      await protectLastSystemAdmin(db);
+      await requireRemainingAdmin(db, data.id);
     }
     await db.user.update({ where: { id: data.id }, data: { systemRole: data.systemRole, sessionVersion: { increment: 1 } } });
     await approvalAudit(db, session.user.id, "USER_SYSTEM_ROLE_UPDATE", data.id, { before: current.systemRole, after: data.systemRole });
@@ -264,39 +291,99 @@ export async function updateUserSystemRole(input: UserUpdateSystemRoleInput) {
 const userUpdateManagerSchema = z.object({
   id: z.string().cuid(),
   managerAuthorized: z.boolean(),
-  expectedManagerAuthorized: z.boolean()
+  expectedManagerAuthorized: z.boolean(),
+  adminTitle: z.string().trim().max(40, "职务头衔最多 40 字").optional()
 });
 
 /**
- * 业务管理权（2026-09-19 与岗位解耦）：按人授予，等同合伙人的业务可见性与管理资格；
- * 会话每次请求实时解析，调整即时生效，不撤销在线会话。写入与审计同事务。
+ * 行政职务管理权（2026-12-25 方案 A，沿用 User.managerAuthorized）：按人授予，与岗位解耦；
+ * 合伙人岗位不再自带管理权。职务头衔（如律所主任、管委会成员）可选存于 SystemSetting，
+ * 仅作展示不区分权限。会话每次请求实时解析，调整即时生效。
  */
 export async function setUserManagerAuthorized(input: z.infer<typeof userUpdateManagerSchema>) {
   const session = await requireAdmin();
   const data = userUpdateManagerSchema.parse(input);
+  let savedTitle = "";
   await approvalTransaction(async db => {
     await assertCurrentAdmin(db, session.user.id);
     const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { managerAuthorized: true } });
-    if (current.managerAuthorized !== data.expectedManagerAuthorized) throw new ActionError("业务管理权已变化，请刷新后再修改");
-    if (current.managerAuthorized === data.managerAuthorized) return;
-    await db.user.update({ where: { id: data.id }, data: { managerAuthorized: data.managerAuthorized } });
-    await approvalAudit(db, session.user.id, "USER_MANAGER_AUTHORIZATION_UPDATE", data.id, { before: current.managerAuthorized, after: data.managerAuthorized });
+    if (current.managerAuthorized !== data.expectedManagerAuthorized) throw new ActionError("行政职务状态已变化，请刷新后再修改");
+    const titles = await readUserAdminTitles(db);
+    const prevTitle = titles[data.id] ?? "";
+    const nextTitle = data.managerAuthorized
+      ? (data.adminTitle !== undefined ? data.adminTitle : prevTitle)
+      : "";
+    savedTitle = nextTitle;
+    if (current.managerAuthorized === data.managerAuthorized && prevTitle === nextTitle) return;
+    if (current.managerAuthorized !== data.managerAuthorized) {
+      await db.user.update({ where: { id: data.id }, data: { managerAuthorized: data.managerAuthorized, sessionVersion: { increment: 1 } } });
+    }
+    if (prevTitle !== nextTitle) {
+      const nextTitles = { ...titles };
+      if (nextTitle) nextTitles[data.id] = nextTitle;
+      else delete nextTitles[data.id];
+      await db.systemSetting.upsert({
+        where: { key: USER_ADMIN_TITLES_KEY },
+        create: { key: USER_ADMIN_TITLES_KEY, value: nextTitles },
+        update: { value: nextTitles }
+      });
+    }
+    await approvalAudit(db, session.user.id, "USER_MANAGER_AUTHORIZATION_UPDATE", data.id, {
+      before: current.managerAuthorized,
+      after: data.managerAuthorized,
+      beforeTitle: prevTitle || null,
+      afterTitle: nextTitle || null
+    });
   });
   revalidatePath("/admin/users");
-  return { ok: true, managerAuthorized: data.managerAuthorized };
+  return { ok: true, managerAuthorized: data.managerAuthorized, adminTitle: savedTitle };
 }
 
-export async function setUserActive(input: { id: string; active: boolean }) {
+const userConflictReviewerSchema = z.object({ id: z.string().cuid(), designated: z.boolean() });
+
+/**
+ * 利益冲突放行复核人（2026-12-24 叶森决定）：系统超级管理员默认具备，其余由系统管理员按人指定。
+ * 指定即时生效、撤指定即时失效（已签核记录随之失效，须由其他复核人重新处理）。
+ * 承办人本人不能签核自己经办的收案 / 案件（取消自签，见 server/conflicts/waiver-authority.ts）。
+ */
+export async function setUserConflictReviewer(input: z.infer<typeof userConflictReviewerSchema>) {
   const session = await requireAdmin();
-  const data = z.object({ id: z.string().cuid(), active: z.boolean() }).parse(input);
+  const data = userConflictReviewerSchema.parse(input);
+  await approvalTransaction(async db => {
+    await assertCurrentAdmin(db, session.user.id);
+    const target = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { active: true, systemRole: true } });
+    if (target.systemRole === "SUPER_ADMIN") throw new ActionError("系统超级管理员默认具备冲突放行复核资格，无需指定");
+    if (data.designated && !target.active) throw new ActionError("不能指定已停用的账号");
+    const ids = await readDesignatedReviewerIds(db);
+    const before = ids.includes(data.id);
+    if (before === data.designated) return;
+    const next = data.designated ? [...ids, data.id] : ids.filter(id => id !== data.id);
+    await db.systemSetting.upsert({
+      where: { key: CONFLICT_REVIEWER_SETTING_KEY },
+      create: { key: CONFLICT_REVIEWER_SETTING_KEY, value: next },
+      update: { value: next }
+    });
+    await approvalAudit(db, session.user.id, "USER_CONFLICT_REVIEWER_UPDATE", data.id, { before, after: data.designated });
+  });
+  revalidatePath("/admin/users");
+  return { ok: true, designated: data.designated };
+}
+
+export async function setUserActive(input: { id: string; active: boolean; expectedUpdatedAt: Date }) {
+  const session = await requireAdmin();
+  const data = z.object({ id: z.string().cuid(), active: z.boolean(), expectedUpdatedAt: z.coerce.date() }).parse(input);
   if (data.id === session.user.id && !data.active) throw new ActionError("不能禁用自己");
   await approvalTransaction(async db => {
     await assertCurrentAdmin(db, session.user.id);
-    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: { active: true, systemRole: true } });
+    const current = await db.user.findUniqueOrThrow({ where: { id: data.id }, select: {
+      active: true, systemRole: true, updatedAt: true, role: true, roleDefinition: { select: { active: true } }
+    } });
     if (current.active === data.active) return;
-    if (current.active && current.systemRole === "SUPER_ADMIN" && !data.active) await protectLastSystemAdmin(db);
+    if (current.updatedAt.getTime() !== data.expectedUpdatedAt.getTime()) throw new ActionError("账号状态或资料已变化，请刷新后重试");
+    if (data.active && current.role === "CUSTOM" && !current.roleDefinition?.active) throw new ActionError("原岗位已停用，请先分配有效岗位");
+    if (current.active && current.systemRole === "SUPER_ADMIN" && !data.active) await requireRemainingAdmin(db, data.id);
     await db.user.update({ where: { id: data.id }, data: { active: data.active, sessionVersion: { increment: 1 } } });
-    if(!data.active)await recordOffboardingRisk(db,session.user.id,[data.id]);
+    if (!data.active) await recordOffboardingRisk(db, session.user.id, [data.id]);
     await approvalAudit(db, session.user.id, data.active ? "USER_ACTIVATE" : "USER_DEACTIVATE", data.id);
   });
   revalidatePath("/admin/users");
@@ -308,6 +395,7 @@ export async function unlockUserLogin(input: { id: string }) {
   const { id } = z.object({ id: z.string().cuid() }).parse(input);
 
   await approvalTransaction(async db => {
+    await assertCurrentAdmin(db, session.user.id);
     const user = await db.user.findUnique({ where: { id }, select: { lockedUntil: true, failedLoginAttempts: true } });
     if (!user) throw new ActionError("账号不存在");
     if (!user.lockedUntil) throw new ActionError("该账号未处于锁定状态");
@@ -428,11 +516,17 @@ export async function forceEnforceTotp(input: TotpEnforceInput) {
       select: { active: true, totpEnforced: true, totpEnabled: true }
     });
     if (!current) throw new ActionError("账号不存在");
+    if (data.enabled && !current.totpEnabled && data.id === session.user.id) throw new ActionError("请先绑定自己的动态码");
     if (current.totpEnforced === data.enabled) return; // 幂等：状态未变不重复审计
     await db.user.update({
       where: { id: data.id },
-      data: { totpEnforced: data.enabled }
+      data: { totpEnforced: data.enabled, sessionVersion: { increment: 1 } }
     });
+    if (data.enabled && !current.totpEnabled && current.active) {
+      const count = await db.approvalStep.count({ where: blockedSteps(data.id) });
+      if (count) await notifyApprovalBlock(db,
+        `强制双步验证后有 ${count} 个当前审批步骤受阻。请协助审批人完成绑定，原审批链保持不变。`);
+    }
     await approvalAudit(db, session.user.id, "USER_TOTP_ENFORCE", data.id, {
       enforced: data.enabled,
       alreadyBound: current.totpEnabled

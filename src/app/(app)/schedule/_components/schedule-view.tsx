@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useTransition } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { Switch } from "@/components/ui/switch";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, Clock3, Gavel, Plus } from "lucide-react";
 import { PageHeader, RiskLadder, Segmented } from "@/components/patterns/moan";
 import { useTopbarAction } from "@/components/layout/topbar-action";
@@ -13,10 +14,11 @@ import {
   DialogContent,
   DialogFooter,
   DialogHeader,
-  DialogTitle
+  DialogDescription, DialogTitle
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import type { ScheduleItem } from "@/server/schedule/query";
+import type { ScheduleItem as ScheduleEvent } from "@/server/schedule/query";
+import { inScheduleList, scheduleMatches, warningGroups } from "@/lib/matters/schedule-filter";
 import { deadlineCategoryLabel, procedureTypeLabel } from "@/lib/enums";
 import { CalendarSubscriptionDialog } from "./calendar-subscription-dialog";
 import { AddTaskDialog } from "./add-task-dialog";
@@ -40,24 +42,41 @@ function evClass(item: ScheduleItem) {
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const VISIBLE_ITEMS_PER_DAY = 2;
+type ScheduleItem = ScheduleEvent & {
+  work?: { id:string; name:string; active:boolean; proposed:string|null; accepted:boolean };
+};
 type View = "week" | "calendar" | "list";
 
 export function ScheduleView({
+  view, offset, onlyMine, from, to,
   items,
   matters
 }: {
+  view: View; offset: number; onlyMine: boolean; from: Date; to: Date;
   items: ScheduleItem[];
   matters: { id: string; internalCode: string; title: string }[];
 }) {
   const params = useSearchParams();
-  const [view, setView] = useState<View>(params.get("view") === "list" ? "list" : params.get("view") === "week" ? "week" : "calendar");
-  const [monthOffset, setMonthOffset] = useState(0);
-  const [weekOffset, setWeekOffset] = useState(0);
+  const router = useRouter();
+  const [loading, navigate] = useTransition();
+  const [kind, setKind] = useState("all");
+  const [query, setQuery] = useState("");
+  const [day, setDay] = useState<string | null>(null);
+  function setView(nextView: View, nextOffset = 0) {
+    const next = new URLSearchParams(params.toString());
+    next.delete("focus");
+    next.set("view", nextView);
+    next.set("offset", String(nextOffset));
+    navigate(() => router.replace(`/schedule?${next}`, { scroll: false }));
+  }
   const [detailItem, setDetailItem] = useState<ScheduleItem | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [addDate, setAddDate] = useState<Date | null>(null);
 
-  const itemsWithDate = useMemo(() => items.map((it) => ({ ...it, dateKey: shDayKey(it.occurredAt) })), [items]);
+  const focus = view === "list" ? params.get("focus") : null;
+  const prefix = focus === "hearings" ? "h-" : focus === "deadlines" ? "d-" : null;
+  const itemsWithDate = useMemo(() => items.filter(it => (prefix || kind === "all" || it.type === kind) && scheduleMatches(it, query))
+    .map(it => ({ ...it, dateKey: shDayKey(it.occurredAt) })), [items, query, kind, prefix]);
   const itemsByKey = useMemo(() => {
     const map = new Map<string, (ScheduleItem & { dateKey: string })[]>();
     for (const it of itemsWithDate) {
@@ -69,6 +88,7 @@ export function ScheduleView({
   }, [itemsWithDate]);
 
   const today = shTodayCivil();
+  const listItems = itemsWithDate.filter(item => inScheduleList(item, shDaysFromToday(item.occurredAt), focus));
 
   function openAddDialog(date?: Date | null) {
     setAddDate(date ?? today);
@@ -85,6 +105,17 @@ export function ScheduleView({
         sub="开庭、法定期限、所内提醒与任务统一呈现 · 红色只用于逾期与法定期限"
         actions={
           <>
+            <label className="inline-flex items-center gap-2 whitespace-nowrap text-sm">
+              <Switch checked={onlyMine} onCheckedChange={checked => {
+                const next = new URLSearchParams(params.toString());
+                if (checked) next.set("onlyMine", "1");
+                else next.delete("onlyMine");
+                next.set("view", view);
+                setDetailItem(null);
+                router.replace(`/schedule?${next}`, { scroll: false });
+              }} />
+              只看本人经办
+            </label>
             <CalendarSubscriptionDialog />
             <Segmented
               items={[
@@ -93,25 +124,60 @@ export function ScheduleView({
                 { key: "list", label: "列表" }
               ]}
               value={view}
-              onChange={setView}
+              onChange={v => setView(v, v === view ? offset : 0)}
             />
           </>
         }
       />
 
-      <div className="cal-grid">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <label className="mo-toolbar-input min-w-0 flex-1" style={{ maxWidth: 360 }}>
+          <input type="search" aria-label="搜索日程" value={query} onChange={e=>setQuery(e.target.value)}
+            placeholder="搜索案号、案件、客户、程序或事项" />
+        </label>
+        <select aria-label="日程类型" value={prefix ? (prefix === "d-" ? "deadline" : "hearing") : kind} onChange={e => { setKind(e.target.value); if (prefix) setView("list"); }}>
+          <option value="all">全部类型</option>
+          {Object.entries(TYPE_META).map(([key,item]) => <option key={key} value={key}>{item.label}</option>)}
+        </select>
+        <a className="btn btn-secondary btn-sm" href="#handover">事项责任与交接</a>
+        {view==="list" && !prefix && <span className="t-xs t-mute">
+          {shDayKey(from)} 至 {shDayKey(to)} · 过去开庭仅显示近 7 天 · {listItems.length} 条
+        </span>}
+      </div>
+      {loading && <span role="status">正在加载日程…</span>}
+      <div className="cal-grid" aria-busy={loading} inert={loading}>
         <div className="min-w-0">
           {view === "calendar" ? (
-            <CalendarView itemsByKey={itemsByKey} monthOffset={monthOffset} onOffsetChange={setMonthOffset} onSelectItem={setDetailItem} onAddDay={openAddDialog} />
+            <CalendarView itemsByKey={itemsByKey} monthOffset={offset} onDay={setDay} onOffsetChange={n => setView(view, n)} onSelectItem={setDetailItem} onAddDay={openAddDialog} />
           ) : view === "week" ? (
-            <WeekView itemsByKey={itemsByKey} weekOffset={weekOffset} onOffsetChange={setWeekOffset} onSelectItem={setDetailItem} onAddDay={openAddDialog} />
+            <WeekView itemsByKey={itemsByKey} weekOffset={offset} onOffsetChange={n => setView(view, n)} onSelectItem={setDetailItem} onAddDay={openAddDialog} />
           ) : (
-            <ListView items={itemsWithDate} today={today} onSelectItem={setDetailItem} />
+            <div className="min-w-0">
+              {prefix && <div className="mb-2 flex items-center justify-between text-sm">
+                <strong>未来七天{prefix === "h-" ? "开庭" : "到期期限"} · {listItems.length}</strong>
+                <button className="btn btn-ghost" onClick={() => setView("list")}>清除筛选</button>
+              </div>}
+              <ListView items={listItems} filtered={!!query.trim() || !!prefix || kind !== "all"} today={today} onSelectItem={setDetailItem} />
+            </div>
           )}
         </div>
         <ScheduleSideRail items={itemsWithDate} itemsByKey={itemsByKey} onSelectItem={setDetailItem} onSwitchToList={() => setView("list")} />
       </div>
 
+      <Dialog open={!!day} onOpenChange={open => !open && setDay(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{day} 全部日程</DialogTitle><DialogDescription className="sr-only">查看所选日期内的日程安排。</DialogDescription></DialogHeader>
+          <div className="max-h-[65vh] divide-y overflow-y-auto">
+            {(itemsByKey.get(day ?? "") ?? []).map(it => (
+              <button key={it.id} type="button" className="block w-full py-2 text-left text-sm hover:bg-muted"
+                onClick={() => { setDay(null); setDetailItem(it); }}>
+                <b>{shTime(it.occurredAt) === "00:00" ? "全天" : shTime(it.occurredAt)}　{it.title}</b>
+                <span className="block text-muted-foreground">{[displaySubject(it), it.caseNumber, it.location].filter(Boolean).join(" · ")}</span>
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
       <ScheduleItemDialog item={detailItem} onOpenChange={(open) => !open && setDetailItem(null)} />
       <AddTaskDialog open={addOpen} onOpenChange={setAddOpen} date={addDate} matters={matters} />
     </div>
@@ -147,21 +213,22 @@ function EventChip({ item, onSelect }: { item: ScheduleItem; onSelect: (item: Sc
       title={`${typeMeta[item.type].label}：${hasTime ? `${formatTime(item.occurredAt)} ` : ""}${item.title} · ${displaySubject(item)}`}
       className={cn("ev w-full border-0 text-left font-[inherit]", evClass(item), item.completed && "line-through opacity-50")}
     >
-      <span className="t">{hasTime ? formatTime(item.occurredAt) : "—"}</span>
+      <span className="t">{hasTime ? formatTime(item.occurredAt) : "全天"}</span>
       <span className="min-w-0 truncate">{item.type === "hearing" && !/^(开庭|庭审|询问)/.test(item.title) ? `开庭·${item.title}` : item.title}</span>
+      <span className="oa-event-meta">{[displaySubject(item),item.work?.name].filter(Boolean).join(" · ")}</span>
     </button>
   );
 }
 
 function CalendarView({
   itemsByKey,
-  monthOffset,
+  monthOffset, onDay,
   onOffsetChange,
   onSelectItem,
   onAddDay
 }: {
   itemsByKey: Map<string, (ScheduleItem & { dateKey: string })[]>;
-  monthOffset: number;
+  monthOffset: number; onDay: (day: string) => void;
   onOffsetChange: (n: number) => void;
   onSelectItem: (item: ScheduleItem) => void;
   onAddDay: (date: Date) => void;
@@ -209,8 +276,8 @@ function CalendarView({
           const isToday = cell.key === todayKey;
           return (
             <div key={cell.key} className={cn("cell group relative", cell.out && "out", isToday && "today")}>
-              <div className="flex items-center justify-between">
-                <span className="d">{cell.out ? `${cell.date.getMonth() + 1}-${cell.date.getDate()}` : cell.date.getDate()}</span>
+              <div className="cal-day-head flex items-center justify-between">
+                <span className="d">{cell.out && <span className="cal-out-month">{cell.date.getMonth() + 1}-</span>}{cell.date.getDate()}</span>
                 <button
                   type="button"
                   onClick={() => onAddDay(cell.date)}
@@ -220,9 +287,15 @@ function CalendarView({
                   <Plus className="h-3 w-3" />
                 </button>
               </div>
+              {dayItems.length > 0 && <button type="button" className="cal-day-count"
+                data-risk={dayItems.some(it=>it.type!=="hearing" && !it.completed && cell.key<todayKey)}
+                data-hearing={dayItems.some(it=>it.type==="hearing")}
+                aria-label={cell.key + " 查看当天 " + dayItems.length + " 项日程"} onClick={()=>onDay(cell.key)}>
+                {dayItems.length} 项
+              </button>}
               {dayItems.slice(0, VISIBLE_ITEMS_PER_DAY).map((it) => <EventChip key={it.id} item={it} onSelect={onSelectItem} />)}
               {dayItems.length > VISIBLE_ITEMS_PER_DAY ? (
-                <button type="button" className="more border-0 bg-transparent p-0 font-[inherit]" onClick={() => onSelectItem(dayItems[VISIBLE_ITEMS_PER_DAY])}>+{dayItems.length - VISIBLE_ITEMS_PER_DAY} 隐藏</button>
+                <button type="button" className="more border-0 bg-transparent p-0 font-[inherit]" onClick={() => onDay(cell.key)}>另有 {dayItems.length - VISIBLE_ITEMS_PER_DAY} 项</button>
               ) : null}
               {isToday && dayItems.length === 0 ? <div className="more">今天 · 无日程</div> : null}
             </div>
@@ -269,20 +342,23 @@ function WeekView({
         </div>
         <Legend />
       </div>
-      <div className="dow">
+      <div className="dow week-days">
         {days.map((d, i) => (
           <div key={i} style={civilKey(d) === todayKey ? { color: "var(--teal-deep)" } : undefined}>
             {WEEKDAYS[i]} <span className="font-mono">{d.getDate()}</span>
           </div>
         ))}
       </div>
-      <div className="cells">
-        {days.map((d) => {
+      <div className="cells week-cells">
+        {days.map((d,i) => {
           const key = civilKey(d);
           const dayItems = itemsByKey.get(key) ?? [];
           return (
-            <div key={key} className={cn("cell group", key === todayKey && "today")} style={{ minHeight: 420 }}>
-              <button type="button" onClick={() => onAddDay(d)} className="more w-full border-0 bg-transparent p-0 text-left font-[inherit] opacity-0 group-hover:opacity-100">+ 添加任务</button>
+            <div key={key} className={cn("cell group", key === todayKey && "today")}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="week-date text-sm font-semibold">{key} {WEEKDAYS[i]}</span>
+                <button type="button" onClick={() => onAddDay(d)} aria-label={key+" 添加任务"} className="more border-0 bg-transparent p-0 text-left font-[inherit] opacity-0 group-hover:opacity-100 focus:opacity-100">+ 添加任务</button>
+              </div>
               {dayItems.length === 0 ? <div className="more">无日程</div> : dayItems.map((it) => <EventChip key={it.id} item={it} onSelect={onSelectItem} />)}
             </div>
           );
@@ -292,18 +368,18 @@ function WeekView({
   );
 }
 
-function ListView({ items, today, onSelectItem }: { items: (ScheduleItem & { dateKey: string })[]; today: Date; onSelectItem: (item: ScheduleItem) => void }) {
+function ListView({ items, today, onSelectItem, filtered }: { filtered?: boolean; items: (ScheduleItem & { dateKey: string })[]; today: Date; onSelectItem: (item: ScheduleItem) => void }) {
   const groups = useMemo(() => {
     const map = new Map<string, (ScheduleItem & { dateKey: string })[]>();
-    for (const it of items.filter((x) => civilFromKey(x.dateKey).getTime() >= today.getTime() - 7 * 86_400_000)) {
+    for (const it of items) {
       if (!map.has(it.dateKey)) map.set(it.dateKey, []);
       map.get(it.dateKey)!.push(it);
     }
     return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
-  }, [items, today]);
+  }, [items]);
 
   if (groups.length === 0) {
-    return <div className="card"><div className="empty"><div className="mo-empty-title">近期没有日程</div><div className="mo-empty-desc">开庭、期限与任务登记后会按日期出现在这里。</div></div></div>;
+    return <div className="card"><div className="empty"><div className="mo-empty-title">{filtered ? "没有符合条件的日程" : "近期没有日程"}</div><div className="mo-empty-desc">{filtered ? "请调整关键词或筛选条件。" : "开庭、期限与任务登记后会按日期出现在这里。"}</div></div></div>;
   }
   return (
     <div className="card" style={{ overflow: "hidden" }}>
@@ -313,7 +389,7 @@ function ListView({ items, today, onSelectItem }: { items: (ScheduleItem & { dat
         return (
           <div key={key}>
             <div className="flex items-center gap-2 border-b border-[var(--bd-hair)] bg-[#FAFBFA] px-3.5 py-2">
-              <span className={cn("text-[12.5px] font-[650]", days === 0 && "text-[var(--teal-deep)]")}>{d.getMonth() + 1}月{d.getDate()}日</span>
+              <span className={cn("text-[12.5px] font-[650]", days === 0 && "text-[var(--teal-deep)]")}>{key}</span>
               <span className="t-xs t-mute">{WEEKDAYS[(d.getDay() + 6) % 7]}</span>
               <span className={cn("t-xs ml-auto", days < 0 ? "t-red" : "t-mute")}>{days === 0 ? "今天" : days === 1 ? "明天" : days > 0 ? `${days} 天后` : `${-days} 天前`}</span>
             </div>
@@ -326,7 +402,7 @@ function ListView({ items, today, onSelectItem }: { items: (ScheduleItem & { dat
 }
 
 function SideItem({ item, onSelectItem, lead }: { item: ScheduleItem; onSelectItem: (item: ScheduleItem) => void; lead: string }) {
-  const overdue = item.type === "deadline" && !item.completed && new Date(item.occurredAt).getTime() < Date.now();
+  const overdue = item.type !== "hearing" && !item.completed && shDaysFromToday(item.occurredAt) < 0;
   return (
     <button type="button" onClick={() => onSelectItem(item)} className="today-item w-full border-0 bg-transparent text-left font-[inherit]">
       <span className={cn("w-12 shrink-0 font-mono text-[12px]", overdue ? "t-red" : "t-mute")}>{lead}</span>
@@ -336,7 +412,7 @@ function SideItem({ item, onSelectItem, lead }: { item: ScheduleItem; onSelectIt
           {item.type === "deadline" && item.category && item.category !== "CUSTOM" ? "（法定）" : ""}
         </span>
         <span className="tm block truncate">
-          {[lead === formatTime(item.occurredAt) ? null : formatTime(item.occurredAt), displaySubject(item), item.procedureLabel ? formatProcedureLabel(item.procedureLabel) : null].filter(Boolean).join(" · ")}
+          {[lead === formatTime(item.occurredAt) ? null : formatTime(item.occurredAt), item.procedureLabel ? formatProcedureLabel(item.procedureLabel) : null, item.caseNumber, displaySubject(item)].filter(Boolean).join(" · ")}
         </span>
       </span>
     </button>
@@ -357,13 +433,10 @@ function ScheduleSideRail({
   const nowMs = Date.now();
   const dayMs = 86_400_000;
   const dayDiff = (d: Date) => shDaysFromToday(d);
+  const [selected, setSelected] = useState<string | null>(null);
   const open = items.filter((it) => (it.type === "deadline" || it.type === "task") && !it.completed);
-  const buckets = [
-    { label: "已逾期", test: (t: number) => t < 0, tone: "red" as const, level: 4 },
-    { label: "3 日内到期", test: (t: number) => t >= 0 && t <= 3, tone: "red" as const, level: 3 },
-    { label: "7 日内到期", test: (t: number) => t > 3 && t <= 7, tone: "amber" as const, level: 3 },
-    { label: "30 日内到期", test: (t: number) => t > 7 && t <= 30, tone: "blue" as const, level: 2 }
-  ].map((b) => ({ ...b, list: open.filter((it) => b.test(dayDiff(it.occurredAt))) }));
+  const buckets = warningGroups.map(b => ({ ...b, list: open.filter(it => b.test(dayDiff(it.occurredAt))) }));
+  const current = buckets.find(b => b.label === selected);
   const todayKey = shDayKey(new Date());
   const todayItems = itemsByKey.get(todayKey) ?? [];
   const tomorrowFirst = itemsByKey.get(shDayKey(nowMs + dayMs))?.[0];
@@ -371,7 +444,7 @@ function ScheduleSideRail({
   const todayTitle = new Date().toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short", timeZone: SH_TZ });
 
   return (
-    <aside style={{ display: "flex", flexDirection: "column", gap: 14 }} className="min-w-0 xl:sticky xl:top-[68px]">
+    <aside className="oa-calendar-tools min-w-0 xl:sticky xl:top-[68px]">
       <div className="card">
         <div className="panel-head">
           <div className="panel-title" style={{ fontSize: 13 }}>
@@ -401,8 +474,17 @@ function ScheduleSideRail({
           </div>
           <span className="t-xs t-mute">未来 30 天</span>
         </div>
+        <Dialog open={!!current} onOpenChange={open=>{ if (!open) setSelected(null); }}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>{current?.label} · 期限与任务（{current?.list.length}）</DialogTitle><DialogDescription className="sr-only">查看当前范围内的期限和待办任务。</DialogDescription></DialogHeader>
+            <div className="mo-schedule max-h-[65vh] min-w-0 overflow-y-auto">
+              <ListView items={current?.list ?? []} today={shTodayCivil()}
+                onSelectItem={item=>{ setSelected(null); onSelectItem(item); }} />
+            </div>
+          </DialogContent>
+        </Dialog>
         {buckets.map((b) => (
-          <button key={b.label} type="button" disabled={!b.list.length} onClick={() => b.list[0] && onSelectItem(b.list[0])} className="warn-row w-full border-0 bg-transparent text-left font-[inherit] disabled:cursor-default">
+          <button key={b.label} type="button" disabled={!b.list.length} onClick={() => setSelected(b.label)} className="warn-row w-full border-0 bg-transparent text-left font-[inherit] disabled:cursor-default">
             <span className="warn-count" style={{ color: b.list.length ? (b.tone === "red" ? "var(--red)" : b.tone === "amber" ? "var(--amber)" : "var(--t-secondary)") : "var(--t-faint)" }}>{b.list.length}</span>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="warn-label">{b.label}</div>
@@ -472,7 +554,7 @@ function ScheduleItemDialog({
                   </Badge>
                 )}
               </div>
-              <DialogTitle className="text-base leading-6">{item.title}</DialogTitle>
+              <DialogTitle className="text-base leading-6">{item.title}</DialogTitle><DialogDescription className="sr-only">查看事项详情及当前可用操作。</DialogDescription>
             </DialogHeader>
 
             <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
@@ -489,6 +571,12 @@ function ScheduleItemDialog({
                   </Link>
                 }
               />
+              {item.matter.firmCaseNo && <DetailLine label="所案号" value={item.matter.firmCaseNo} />}
+              {item.caseNumber && <DetailLine label="法院案号" value={item.caseNumber} />}
+              {item.work && <>
+                <DetailLine label="责任人" value={item.work.name + (!item.work.active ? "（已停用）" : item.work.accepted ? "（已承接）" : "（待确认）")} />
+                {item.work.proposed && <DetailLine label="待交给" value={item.work.proposed + "，接收前原责任不变"} />}
+              </>}
               {item.procedureLabel && (
                 <DetailLine label="程序" value={formatProcedureLabel(item.procedureLabel)} />
               )}
@@ -510,6 +598,12 @@ function ScheduleItemDialog({
             </div>
 
             <DialogFooter>
+              {item.work && <Button variant="outline" asChild>
+                <a href={"#work-" + item.work.id} onClick={e => {
+                  if (e.currentTarget.hash===window.location.hash) window.dispatchEvent(new Event("lawlink:locate-work"));
+                  onOpenChange(false);
+                }}>查看责任与交接</a>
+              </Button>}
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 关闭
               </Button>
@@ -526,7 +620,7 @@ function ScheduleItemDialog({
 
 function DetailLine({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[4.5rem_1fr] gap-3 text-sm">
+    <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-3 text-sm [overflow-wrap:anywhere]">
       <span className="text-[11px] text-muted-foreground">{label}</span>
       <span className="min-w-0 text-foreground">{value}</span>
     </div>
@@ -563,5 +657,5 @@ function priorityLabel(value: number) {
 }
 
 function displaySubject(item: ScheduleItem) {
-  return item.clientName ?? item.matter.internalCode;
+  return item.clientName ?? item.matter.firmCaseNo ?? item.matter.internalCode;
 }

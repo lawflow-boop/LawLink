@@ -6,7 +6,7 @@ import {
   Dialog,
   DialogContent,
   DialogHeader,
-  DialogTitle
+  DialogDescription, DialogTitle
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { CourtFeeCalc } from "@/app/(app)/tools/calc/_components/court-fee-calc";
@@ -17,7 +17,7 @@ type Tab = "courtFee" | "lateInterest" | "days";
 
 const TABS: { key: Tab; label: string; icon: typeof Scale }[] = [
   { key: "courtFee", label: "诉讼费", icon: Scale },
-  { key: "lateInterest", label: "迟延履行金", icon: Coins },
+  { key: "lateInterest", label: "迟延履行利息", icon: Coins },
   { key: "days", label: "天数计算", icon: CalendarDays }
 ];
 
@@ -32,15 +32,15 @@ export function ToolsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[88vh] w-[92vw] max-w-[460px] flex-col gap-0 p-0">
+      <DialogContent className="flex max-h-[88vh] w-[92vw] max-w-[600px] flex-col gap-0 p-0">
         <DialogHeader className="border-b border-border px-5 py-3">
           <DialogTitle className="flex items-center gap-2">
             <Calculator className="h-4 w-4 text-primary" />
             实务工具
-          </DialogTitle>
+          </DialogTitle><DialogDescription className="sr-only">选择诉讼费、迟延履行利息或天数计算，再输入计算条件。</DialogDescription>
         </DialogHeader>
 
-        <div className="flex border-b border-border px-5">
+        <div className="flex flex-wrap border-b border-border px-2 sm:px-5">
           {TABS.map((t) => {
             const Icon = t.icon;
             const active = tab === t.key;
@@ -66,7 +66,7 @@ export function ToolsDialog({
           })}
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-2 py-3 sm:px-5">
           {tab === "courtFee" && <CourtFeeCalc />}
           {tab === "lateInterest" && <LateInterestCalc />}
           {tab === "days" && <DaysCalc />}

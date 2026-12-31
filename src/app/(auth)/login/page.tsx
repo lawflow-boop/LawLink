@@ -27,50 +27,21 @@ export default async function LoginPage() {
             </div>
             <div>
               <div className="bp-name">LawLink</div>
-              <div className="bp-sub">律所案件管理系统 · 自部署</div>
+              <div className="bp-sub">律所业务工作台</div>
             </div>
           </div>
 
           <div className="bp-hero">
-            <div className="bp-eyebrow">LAWLINK · 案卷工作台</div>
-            <h1 className="bp-title">
-              让每一件案件，
-              <br />
-              都<span className="hl">有迹可循</span>。
-            </h1>
-            <p className="bp-desc">从收案登记、冲突检索到程序推进、结案归档——案件、材料、期限与财务在同一卷宗里各就其位，来源可溯，责任可查。</p>
-            <div className="bp-points">
-              <div className="bp-point">
-                <div className="ic">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-                    <path d="M9 12l2 2 4-5" />
-                    <circle cx="12" cy="12" r="9" />
-                  </svg>
-                </div>
-                收案即冲突检索，主体身份自动携带
-              </div>
-              <div className="bp-point">
-                <div className="ic">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-                    <path d="M12 3l7 4v5c0 4.4-3 8-7 9-4-1-7-4.6-7-9V7z" />
-                  </svg>
-                </div>
-                法定期限规则推算，阶梯预警不漏项
-              </div>
-              <div className="bp-point">
-                <div className="ic">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-                    <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
-                    <path d="M14 3v6h6" />
-                  </svg>
-                </div>
-                材料来源可溯，审阅与用印全程留痕
-              </div>
-            </div>
+            <h1 className="bp-title">事有经纬，案有始终。</h1>
+            <p className="bp-desc">{firmName ?? "LawLink"} · 业务工作台</p>
           </div>
-
+          <svg className="oa-lines" viewBox="0 0 640 400" aria-hidden="true" fill="none">
+            {Array.from({ length: 32 }, (_, i) => (
+              <path key={i} d={`M-40 ${i * 11 + 90} Q200 ${i * 4 - 50} 340 ${i * 10 + 120} T710 ${i * 4 + 80}`} />
+            ))}
+          </svg>
           <div className="bp-foot">
-            <span>{firmName ? `${firmName} · 专属实例` : "自部署 · 单所实例 · 数据自托管"}</span>
+            <span>自部署 · 单所实例 · 数据自托管</span>
             <span>MIT License</span>
           </div>
         </div>

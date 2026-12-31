@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { conflictMatchKind, conflictMatchKinds, conflictMatchedFieldLabel, conflictPartyRoleLabel, conflictSeverityLabel, type IntakeReviewField } from "@/lib/approvals/intake-detail";
 import type { getApprovalDetail } from "@/server/approval-permissions/inbox";
 import { formatDateTime } from "@/lib/utils";
+import { CONFLICT_SELF_CHECK_NOTICE } from "@/lib/conflicts/self-check";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof getApprovalDetail>>["intakeDetail"]>;
 const dateText = (date: Date | string | null) => date ? formatDateTime(date) : "未记录";
@@ -106,6 +107,20 @@ export function IntakeApprovalContent({ detail, view = "all", onOpenConflicts }:
         <summary className="cursor-pointer text-sm font-medium">{index === 0 ? "最近一次检索" : "历史检索"} · {dateText(check.checkedAt)} · 检索结果 {check.hits.length} 条</summary>
         <div className="mt-4 space-y-4">
           <ConflictResults hits={check.hits} />
+          {check.waiverGate.relevant > 0 && (() => {
+            const validWaivers = check.waivers.filter(w => w.valid && (w.kind ?? "WAIVER") === "WAIVER");
+            const validDecisions = check.waivers.filter(w => w.valid && w.kind === "NOT_SAME_SUBJECT");
+            const reviewers = [...new Set(check.waivers.filter(w => w.valid).map(w => w.approverName))].join("、");
+            return (
+            <p className={check.waiverGate.satisfied ? "rounded-md border border-[#1A7F45]/30 bg-[#1A7F45]/10 p-3 text-sm text-[#1A7F45]" : "rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive"}>
+              {check.waiverGate.satisfied
+                ? `高风险命中已全部处理（有效书面豁免 ${validWaivers.length} 份 · 有效非同一主体认定 ${validDecisions.length} 项；复核人：${reviewers}）`
+                : check.waivers.length
+                  ? `已有复核记录 ${check.waivers.length} 份，仍有 ${check.waiverGate.pending} 条高风险命中未处理（复核人停用或失去资格、附件被删除，或尚未认定），处理完毕后方可放行。`
+                  : "需放行复核：存在高风险/阻塞命中，须由律所指定的冲突放行复核人处理（仅名称命中的核验身份后认定为非同一主体或转书面豁免；证件一致的签核书面豁免并附当事人知情同意书等附件）后方可放行。"}
+            </p>
+            );
+          })()}
           {!check.coversCurrentParties && <p className="rounded-md bg-[var(--amber-bg)] p-3 text-sm text-[var(--amber)]">检索资料不完整或当事人已变更，请重新检索后提交审批。</p>}
           <div className={styles.checkConclusion}><div><span>当前保存结论</span><strong>{check.conclusion}</strong></div><div><span>结论来源</span><strong>{check.source}</strong></div>{check.decidedBy && <p>结论记录人：{check.decidedBy} · {dateText(check.decidedAt)}</p>}<p>说明：{check.note || "未记录"}</p></div>
           <div className="space-y-2"><h4 className="text-sm font-medium">本案核查对象</h4>
@@ -117,8 +132,11 @@ export function IntakeApprovalContent({ detail, view = "all", onOpenConflicts }:
           </details>
           {!!check.sameNameClients.length && <div className="text-sm"><h4 className="font-medium">历史客户库同名提示（不等同利益冲突）</h4>{check.sameNameClients.map((c, i) => <p key={i}>{c.name || "姓名未记录"}</p>)}</div>}
           {!!check.idMatchedClients.length && <div className="text-sm"><h4 className="font-medium">历史客户库证件匹配提示（需核对主体身份）</h4>{check.idMatchedClients.map((c, i) => <p key={i}>{c.name} · <IntakeReviewValue label="客户库匹配证件" value={c.idNumber || "未记录"} /></p>)}</div>}
+          {!!check.firmMemberNotes.length && <div className="rounded-md bg-[var(--amber-bg)] p-3 text-sm text-[var(--amber)]"><h4 className="font-medium">本所成员同名提示（须核对是否同一人，非自动阻断；证件级命中已列为上方冲突）</h4>{check.firmMemberNotes.map((n, i) => <p key={i}>{n.note}</p>)}</div>}
+          {!!check.clientOwnershipNotes.length && <div className="text-sm"><h4 className="font-medium">所内业务协调</h4>{check.clientOwnershipNotes.map((n, i) => <p key={i}>{n.note}</p>)}</div>}
         </div>
       </details>)}
+      <p className="rounded-md border border-border bg-muted/30 p-3 text-xs text-muted-foreground">{CONFLICT_SELF_CHECK_NOTICE}</p>
       </div>
     </section>}
   </div>;
@@ -137,7 +155,7 @@ function ConflictResults({ hits }: { hits: Detail["checks"][number]["hits"] }) {
           <div><span>检索条件 · {conflictMatchedFieldLabel[hit.matchedField] ?? "历史匹配字段"}</span><strong><IntakeReviewValue label="命中值" value={hit.matchedValue || "未记录"} /></strong></div>
           <div><span>检索命中名称</span><strong>{hit.matchedName || "名称未记录"}</strong></div>
         </div>
-        {hit.intake ? <div className={styles.matchedMatter}><span>在办收案（尚未转为案件）</span><strong>{hit.intake.title}</strong><div><p>登记人：{hit.intake.registrant}</p><p>收案状态：{hit.intake.status}</p></div></div> : hit.matter ? <div className={styles.matchedMatter}><span>关联案件 · 当前档案</span><strong>{hit.matter.code} · {hit.matter.title}</strong><div><p>主办律师：{hit.matter.ownerName}</p><p>命中主体在该案的角色：{hit.matter.roles}</p></div></div> : <p className="text-muted-foreground">关联档案无法核实，请根据原命中理由联系经办人员核查。</p>}
+        {hit.hitType === "FIRM_MEMBER" ? <div className={styles.matchedMatter}><span>本所成员 · 证件级命中</span><strong>{hit.matchedName}</strong><div><p>本所成员为当事人，构成不能代理冲突，须人工复核决定，未排除冲突前不能转正式案件。</p></div></div> : hit.intake ? <div className={styles.matchedMatter}><span>在办收案（尚未转为案件）</span><strong>{hit.intake.title}</strong><div><p>登记人：{hit.intake.registrant}</p><p>收案状态：{hit.intake.status}</p></div></div> : hit.matter ? <div className={styles.matchedMatter}><span>关联案件 · 当前档案</span><strong>{hit.matter.code} · {hit.matter.title}</strong><div><p>主办律师：{hit.matter.ownerName}</p><p>命中主体在该案的角色：{hit.matter.roles}</p></div></div> : <p className="text-muted-foreground">关联档案无法核实，请根据原命中理由联系经办人员核查。</p>}
         <div className={styles.matchReason}><span>当次检索依据</span><p className="whitespace-pre-wrap break-words">{hit.reason || "历史记录未保存命中理由"}</p></div>
         <div className="flex flex-wrap items-center gap-2"><Badge variant="outline" className={hit.severity === "BLOCKING" || hit.severity === "HIGH" ? "border-destructive/25 bg-destructive/5 text-destructive" : "border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)]"}>系统提示 · {conflictSeverityLabel[hit.severity]}</Badge>
           {group.key === "similar" && hit.matchedRatio != null && <span className="text-muted-foreground">名称匹配比例 {(hit.matchedRatio * 100).toFixed(0)}% · 不代表同一主体概率</span>}

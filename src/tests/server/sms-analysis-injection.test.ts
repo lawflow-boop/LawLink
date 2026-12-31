@@ -51,10 +51,10 @@ it("注入超长文本：字符串按上限截断，不原样进库", async () =
   expect(r.events[0].note?.length ?? 0).toBeLessThanOrEqual(500);
 });
 
-it("注入非法 kind：只落 HEARING / DEADLINE 两种", async () => {
+it("未知类型不创建期限", async () => {
   reply({ docType: "传票", fields: [], caseNumbers: [], events: [{ kind: "DELETE_ALL", title: "x", dateText: "2026-10-01" }] });
   const r = await analyzeDocumentText("正文");
-  expect(r.events[0].kind).toBe("DEADLINE");
+  expect(r.events).toHaveLength(0);
 });
 
 it("AI 被诱导输出自然语言时拒绝而非猜测（上层落 FAILED 供律师重跑）", async () => {
@@ -68,4 +68,16 @@ it("AI 被诱导输出自然语言时拒绝而非猜测（上层落 FAILED 供�
 it("AI 返回残缺 JSON 时同样拒绝，不产出半截建议", async () => {
   chat.mockResolvedValue({ content: '{"docType":"传票","events":[{,]}', raw: {} });
   await expect(analyzeDocumentText("正文")).rejects.toThrow("AI 输出 JSON 解析失败");
+});
+
+it("长文尾页进入下一段，页号按真实原页定位，不把模型摘要当摘录",async()=>{
+  chat.mockResolvedValueOnce({content:JSON.stringify({events:[],fields:[],caseNumbers:[]})});
+  chat.mockResolvedValueOnce({content:JSON.stringify({events:[
+    {kind:"HEARING",title:"开庭",dateText:"2027-01-01",page:1,excerpt:"尾页明确开庭"},
+    {kind:"HEARING",title:"第二项",dateText:"2027-01-02",page:33,excerpt:"不存在的内容"}
+  ]})});
+  const result=await analyzeDocumentText("甲".repeat(12000)+"\f尾页明确开庭");
+  expect(result.events[0]).toMatchObject({page:2,excerpt:"尾页明确开庭"});
+  expect(result.events[1].excerpt).toBeUndefined();
+  expect(result.events[1].page).toBeUndefined();
 });

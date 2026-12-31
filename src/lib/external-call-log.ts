@@ -9,7 +9,7 @@ import { prisma } from "@/lib/prisma";
 
 export interface ExternalCallLogInput {
   service: string; // 如 "ai-chat" / "ai-vision" / "yuandian" / "sms-ai"
-  action?: string; // 如 "review-document" / "recognize-invoice"
+  action?: string; // 如 "parse-pleading" / "recognize-invoice"
   ok: boolean;
   durationMs: number;
   error?: string;

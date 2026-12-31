@@ -7,7 +7,7 @@
  * Ink navy（案卷墨）+ LawLink Teal（连接）+ Bronze（归档金线）
  *
  * 设计概念：把案件当作"案卷"来呈现——
- *   · 案卷脊（spine）  ：每件案件一条状态色脊线，列表即档案架
+ *   · 案卷脊（spine）  ：案件列表每行一条状态色脊线，列表即档案架（仅限 /matters）
  *   · 程序链（chain）  ：程序环节横向链式推进，当前环节墨点呼吸
  *   · 风险阶梯（ladder）：期限紧迫度用四级阶梯表达，红只留给阻断
  *   · 审阅印（seal）   ：审批通过/用印以圆印意象收口，不做成贴纸
@@ -119,7 +119,7 @@ mark {
 /* ============ 布局壳 ============ */
 .shell { display: grid; grid-template-columns: 228px 1fr; min-height: 100vh; }
 .main  { min-width: 0; display: flex; flex-direction: column; }
-.content { padding: 20px 24px 48px; max-width: 1440px; width: 100%; }
+.content { padding: 16px 24px 48px; max-width: 1440px; width: 100%; }
 .content-narrow { max-width: 1020px; margin: 0 auto; }
 
 /* === 侧栏 === */
@@ -145,7 +145,7 @@ mark {
 .nav { padding: 6px 10px 12px; flex: 1; }
 .nav-section-label {
   font-size: 10px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase;
-  color: var(--t-faint); padding: 14px 8px 5px;
+  color: var(--t-faint); padding: 12px 8px 5px;
 }
 .nav-item {
   display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 9px;
@@ -173,7 +173,7 @@ mark {
 
 /* 顶栏短信入口跳转后短暂高亮目标短信 */
 .sms-focus { box-shadow: 0 0 0 2px var(--teal), 0 8px 24px -14px rgba(0,80,84,.5); transition: box-shadow .2s; }
-.nav-bottom { padding: 10px 10px 14px; border-top: 1px solid var(--bd-hair); }
+.nav-bottom { padding: 10px 10px 12px; border-top: 1px solid var(--bd-hair); }
 .user-card {
   display: flex; align-items: center; gap: 9px; padding: 8px 9px;
   border-radius: 9px; cursor: pointer; transition: background .12s;
@@ -196,7 +196,7 @@ mark {
   display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px;
   width: 320px; background: var(--bg-sunken); border: 1px solid transparent;
   border-radius: 9px; color: var(--t-muted); font-size: 12.75px;
-  cursor: pointer; transition: all .15s;
+  cursor: pointer; transition: background-color .15s, border-color .15s, color .15s;
 }
 .searchbox:hover { background: #E2E7E4; }
 .searchbox .kbd { margin-left: auto; }
@@ -274,7 +274,7 @@ mark {
 }
 .panel-title { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
 .panel-title .ic { width: 15px; height: 15px; color: var(--teal); flex-shrink: 0; }
-.panel-body { padding: 14px 16px; }
+.panel-body { padding: 12px 16px; }
 .panel-foot { padding: 10px 16px; border-top: 1px solid var(--bd-hair); }
 
 /* ============ 分段控制器 ============ */
@@ -285,7 +285,7 @@ mark {
 .seg {
   padding: 5px 13px; font-size: 12.5px; font-weight: 550; color: var(--t-secondary);
   border-radius: 7px; cursor: pointer; border: none; background: transparent;
-  transition: all .15s; font-family: inherit; letter-spacing: -0.005em;
+  transition: background-color .15s, color .15s, box-shadow .15s; font-family: inherit; letter-spacing: -0.005em;
   display: inline-flex; align-items: center; gap: 6px;
 }
 .seg:hover { color: var(--t-primary); }
@@ -318,20 +318,6 @@ mark {
 .table tbody tr:hover { background: var(--bg-hover); }
 .th-num, .td-num { text-align: right; font-variant-numeric: tabular-nums; }
 
-/* ============ 案卷脊（spine）行 ============
- * 注意：仅用于 div 行。表格中把脊条挂到每行第一个 td 的 ::before 上；
- * tr 上的伪元素会被浏览器包进匿名单元格，多出一列并造成表头错位。 */
-.spine-row { position: relative; }
-.spine-row::before {
-  content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px;
-  border-radius: 0 2px 2px 0; background: var(--bd-default);
-}
-.spine-row.sp-green::before { background: var(--green); }
-.spine-row.sp-blue::before  { background: var(--blue); }
-.spine-row.sp-amber::before { background: var(--amber); }
-.spine-row.sp-red::before   { background: var(--red); }
-.spine-row.sp-teal::before  { background: var(--teal); }
-.spine-row.sp-slate::before { background: var(--t-faint); }
 
 /* ============ 程序链（chain） ============ */
 .chain { display: flex; align-items: center; }
@@ -381,7 +367,7 @@ mark {
 .seal .seal-star { font-size: 7px; letter-spacing: 0; text-indent: 0; line-height: 1; }
 
 /* ============ KPI / 指标 ============ */
-.kpi { padding: 15px 17px; position: relative; overflow: hidden; }
+.kpi { padding: 12px 17px; position: relative; overflow: hidden; }
 .kpi-label { font-size: 11.5px; color: var(--t-muted); }
 .kpi-icon {
   width: 26px; height: 26px; border-radius: 7px;
@@ -443,7 +429,7 @@ mark {
 /* ============ 时间线 ============ */
 .timeline { position: relative; padding-left: 22px; }
 .timeline::before { content: ""; position: absolute; left: 5.5px; top: 8px; bottom: 8px; width: 1.5px; background: var(--bd-subtle); }
-.tl-item { position: relative; padding-bottom: 16px; }
+.tl-item { position: relative; padding-bottom: 12px; }
 .tl-item:last-child { padding-bottom: 0; }
 .tl-item::before {
   content: ""; position: absolute; left: -22px; top: 4px; width: 11px; height: 11px;
@@ -484,7 +470,7 @@ mark {
   position: fixed; z-index: 50; background: var(--bg-card); border-radius: var(--r-xl);
   box-shadow: var(--sh-float); overflow: hidden; display: flex; flex-direction: column;
 }
-.dialog-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--bd-hair); }
+.dialog-head { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--bd-hair); }
 .drawer { position: fixed; z-index: 50; top: 0; right: 0; bottom: 0; background: var(--bg-card); box-shadow: var(--sh-float); display: flex; flex-direction: column; }
 
 /* ============ 空态 ============ */
@@ -515,7 +501,7 @@ svg { display: block; }
   position: relative; overflow: hidden;
   background: linear-gradient(135deg, #FFFFFF 0%, #F4F8F7 78%, #EBF2F1 100%);
   border: 1px solid var(--bd-hair); border-radius: var(--r-lg);
-  padding: 22px 24px 20px; box-shadow: var(--sh-card), var(--sh-inset);
+  padding: 20px 24px 16px; box-shadow: var(--sh-card), var(--sh-inset);
 }
 .hero-greet::after {
   content: ""; position: absolute; top: -80px; right: -60px; width: 260px; height: 260px; border-radius: 50%;
@@ -532,7 +518,7 @@ svg { display: block; }
 .greet-actions { display: flex; gap: 8px; flex-wrap: wrap; position: relative; z-index: 1; }
 .hero-focus {
   position: relative; overflow: hidden; background: var(--bg-card);
-  border: 1px solid var(--bd-hair); border-radius: var(--r-lg); padding: 18px 20px;
+  border: 1px solid var(--bd-hair); border-radius: var(--r-lg); padding: 16px 20px;
   box-shadow: var(--sh-card), var(--sh-inset); display: flex; flex-direction: column;
 }
 .hero-focus::after {
@@ -550,7 +536,7 @@ svg { display: block; }
 .focus-link { margin-top: auto; padding-top: 12px; font-size: 12px; font-weight: 550; color: var(--teal-deep); }
 
 .action-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
-.action-tile { display: flex; align-items: center; gap: 12px; padding: 14px 16px; cursor: pointer; }
+.action-tile { display: flex; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; }
 .action-tile:hover { box-shadow: var(--sh-hover); }
 .action-ic { width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .action-ic svg { width: 17px; height: 17px; }
@@ -635,7 +621,7 @@ a.seg { text-decoration: none; }
 .mo-cd-soon { color: var(--amber); background: var(--amber-bg); }
 .mo-cd-normal { color: var(--t-muted); background: var(--bg-sunken); }
 
-.mo-empty-compact { padding: 22px 16px; }
+.mo-empty-compact { padding: 20px 16px; }
 .mo-empty-title { font-size: 13px; color: var(--t-secondary); font-weight: 550; }
 .mo-empty-desc { font-size: 11.5px; color: var(--t-faint); margin-top: 4px; max-width: 420px; line-height: 1.6; }
 
@@ -670,7 +656,7 @@ a.seg { text-decoration: none; }
 .mo-pg.active { background: var(--bg-card); border-color: var(--bd-subtle); box-shadow: var(--sh-card); color: var(--t-primary); font-weight: 600; }
 .mo-pg.disabled { color: var(--t-faint); cursor: default; background: transparent; }
 
-.mo-action-tile { display: flex; align-items: center; gap: 12px; padding: 14px 16px; cursor: pointer; width: 100%; font-family: inherit; }
+.mo-action-tile { display: flex; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; width: 100%; font-family: inherit; }
 .mo-action-ic { width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .mo-action-ic svg { width: 17px; height: 17px; }
 .mo-ai-red { background: var(--red-bg); color: var(--red); }
@@ -723,36 +709,15 @@ a.seg { text-decoration: none; }
 .mo-table tbody tr:hover { background: var(--bg-hover); }
 .mo-table tbody tr.is-link { cursor: pointer; }
 .mo-table .num { text-align: right; font-variant-numeric: tabular-nums; }
-.mo-table tbody tr[data-spine] > td:first-child { position: relative; }
-.mo-table tbody tr[data-spine] > td:first-child::before {
-  content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 2px 2px 0; background: var(--bd-default);
-}
-.mo-table tbody tr[data-spine="green"] > td:first-child::before { background: var(--green); }
-.mo-table tbody tr[data-spine="blue"] > td:first-child::before { background: var(--blue); }
-.mo-table tbody tr[data-spine="amber"] > td:first-child::before { background: var(--amber); }
-.mo-table tbody tr[data-spine="red"] > td:first-child::before { background: var(--red); }
-.mo-table tbody tr[data-spine="teal"] > td:first-child::before { background: var(--teal); }
-.mo-table tbody tr[data-spine="slate"] > td:first-child::before { background: var(--t-faint); }
-.mo-table tbody tr[data-spine="bronze"] > td:first-child::before { background: var(--bronze); }
 .mo-table tbody tr.row-risk { background: var(--red-bg); }
 .mo-table tbody tr.row-risk:hover { background: #F8E3DF; }
 
-/* div 行案卷脊 */
-.mo-spine { position: relative; }
-.mo-spine::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 2px 2px 0; background: var(--bd-default); }
-.mo-spine[data-spine="green"]::before { background: var(--green); }
-.mo-spine[data-spine="blue"]::before { background: var(--blue); }
-.mo-spine[data-spine="amber"]::before { background: var(--amber); }
-.mo-spine[data-spine="red"]::before { background: var(--red); }
-.mo-spine[data-spine="teal"]::before { background: var(--teal); }
-.mo-spine[data-spine="slate"]::before { background: var(--t-faint); }
-.mo-spine[data-spine="bronze"]::before { background: var(--bronze); }
 
 .mo-scroll-x { overflow-x: auto; }
 .mo-stack { display: flex; flex-direction: column; gap: 14px; }
 .mo-note { display: flex; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--bg-sunken); font-size: 11.5px; color: var(--t-muted); line-height: 1.65; }
 .mo-note svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 2px; }
-.mo-banner { display: flex; gap: 12px; align-items: flex-start; padding: 14px 18px; border-radius: 12px; border: 1px solid var(--amber-line); background: linear-gradient(180deg, #FFFBF2, var(--amber-bg)); }
+.mo-banner { display: flex; gap: 12px; align-items: flex-start; padding: 12px 18px; border-radius: 12px; border: 1px solid var(--amber-line); background: linear-gradient(180deg, #FFFBF2, var(--amber-bg)); }
 .mo-banner-red { border-color: var(--red-line); background: linear-gradient(180deg, #FFF8F6, var(--red-bg)); }
 .mo-banner-teal { border-color: var(--teal-line); background: linear-gradient(180deg, #F8FCFB, var(--teal-soft)); }
 

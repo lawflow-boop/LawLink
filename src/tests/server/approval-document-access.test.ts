@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const { db, canApprove } = vi.hoisted(() => ({ db: {
-  systemSetting: { findUnique: vi.fn() }, user: { findUnique: vi.fn() }, matter: { count: vi.fn() }, intake: { findUnique: vi.fn() },
+  systemSetting: { findUnique: vi.fn() }, user: { findUnique: vi.fn() }, matter: { count: vi.fn(), findFirst: vi.fn() }, intake: { findUnique: vi.fn() },
   document: { findUnique: vi.fn() }, sealRequest: { findFirst: vi.fn() }, invoiceRequest: { findMany: vi.fn() }, archiveRecord: { findMany: vi.fn() }
 }, canApprove: vi.fn() }));
 vi.mock("@/lib/approvals/history-access", () => ({ hasHandledApproval: vi.fn(async () => false) }));
@@ -23,6 +23,18 @@ describe("审批附件对象级访问", () => {
   });
   it("只有团队查看权并不获得附件；财务角色也不获得全所材料", async () => {
     db.user.findUnique.mockResolvedValue({ active: true, role: "FINANCE" }); expect(await canReadDocument("finance", { ...doc, matterId: "matter-id" })).toBe(false);
+  });
+  it("已入卷短信外发要求当前经办，合伙人、管理授权和审批资格不能替代", async () => {
+    db.user.findUnique.mockResolvedValue({ active: true, role: "PRINCIPAL_LAWYER", managerAuthorized: true });
+    canApprove.mockResolvedValue(true);
+    db.matter.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "m" });
+    const read = () => canReadDocument("u", { ...doc, matterId: "m" }, "sms-analysis");
+    expect(await read()).toBe(false);
+    expect(db.matter.findFirst.mock.calls[0][0].where).toEqual({
+      id: "m", deletedAt: null, OR: [{ ownerId: "u" }, { members: { some: { userId: "u" } } }]
+    });
+    expect(canApprove).not.toHaveBeenCalled();
+    expect(await read()).toBe(true);
   });
   it("待审批文书获准后会撤回基于待审状态的临时读取", async () => {
     db.document.findUnique.mockResolvedValue({ status: "PENDING_REVIEW" }); canApprove.mockResolvedValue(true);

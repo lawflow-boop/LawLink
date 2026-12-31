@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 
 import { useState, useTransition, useCallback } from "react";
 import { useRouter } from "next/navigation";
@@ -30,6 +31,7 @@ type Props = {
   };
   initialFilters: {
     search: string;
+    business?: "active" | "intake";
     type: ClientType | "ALL";
   };
 };
@@ -45,17 +47,19 @@ export function ClientsView({ initialData, initialFilters }: Props) {
   const [editingClient, setEditingClient] = useState<ClientRow | null>(null);
 
   const updateUrl = useCallback(
-    (next: { search?: string; type?: string }) => {
+    (next: { search?: string; type?: string; business?: string }) => {
       const params = new URLSearchParams();
       const s = next.search ?? search;
       const t = next.type ?? type;
+      const business = next.business ?? initialFilters.business;
+      if (business) params.set("business",business);
       if (s) params.set("search", s);
       if (t && t !== "ALL") params.set("type", t);
       startTransition(() => {
         router.replace(`/clients${params.toString() ? `?${params.toString()}` : ""}`);
       });
     },
-    [router, search, type]
+    [router, search, type, initialFilters.business]
   );
 
   function handleSearchSubmit(e: React.FormEvent) {
@@ -82,6 +86,7 @@ export function ClientsView({ initialData, initialFilters }: Props) {
   const totalPages = Math.max(1, Math.ceil(initialData.total / initialData.pageSize));
   const hrefFor = (page: number) => {
     const params = new URLSearchParams();
+    if (initialFilters.business) params.set("business",initialFilters.business);
     if (initialFilters.search) params.set("search", initialFilters.search);
     if (initialFilters.type !== "ALL") params.set("type", initialFilters.type);
     if (page > 1) params.set("page", String(page));
@@ -94,6 +99,7 @@ export function ClientsView({ initialData, initialFilters }: Props) {
     <div className="mo-list">
       <PageHeader
         title="客户"
+        actions={<Link className="btn btn-secondary" href="/contacts">通讯录</Link>}
         sub={<>共 <span className="font-mono">{initialData.total}</span> 位客户</>}
       />
 
@@ -110,9 +116,15 @@ export function ClientsView({ initialData, initialFilters }: Props) {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <form className="mo-toolbar-input" onSubmit={handleSearchSubmit}>
           <Search aria-hidden />
-          <input value={search} onChange={(e) => setSearch(e.target.value)} onBlur={() => updateUrl({ search })} placeholder="搜索客户名称 / 证件号 / 电话 / 邮箱" aria-label="搜索客户" />
+          <input value={search} onChange={(e) => setSearch(e.target.value)} type="search" onBlur={e => { if (!e.relatedTarget && initialFilters.search !== search) updateUrl({search}); }} placeholder="搜索客户名称 / 证件号 / 电话 / 邮箱" aria-label="搜索客户" />
+          <button type="submit" className="t-teal text-xs shrink-0">搜索</button>
         </form>
-        {search || type !== "ALL" ? (
+        <select aria-label="关联业务" value={initialFilters.business ?? ""} onChange={e=>updateUrl({business:e.target.value})}>
+          <option value="">全部业务</option>
+          <option value="active">在办案件客户</option>
+          <option value="intake">收案中客户</option>
+        </select>
+        {search || type !== "ALL" || initialFilters.business ? (
           <button type="button" className="btn btn-ghost btn-sm" onClick={clearFilters}>
             <X />
             清除筛选

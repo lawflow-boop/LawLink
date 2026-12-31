@@ -20,7 +20,7 @@ export type { WeeklyPushResult };
 export async function pushWeeklyReportToAll(): Promise<WeeklyPushResult> {
   const session = await requireSession();
   if (!isManager(session.user)) {
-    throw new ActionError("仅主任律师可推送周报");
+    throw new ActionError("仅具备行政职务人员可推送周报");
   }
   return runWeeklyReportPush(session.user.id);
 }

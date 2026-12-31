@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo, useTransition } from "react";
-import { Sparkles, FileText, AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
+import { FileText, AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -113,7 +113,7 @@ export function TemplatePickerDialog({
         if (res.missing.length > 0) {
           toast.warning(`已生成「${res.fileName}」，但以下字段为空需手动补：${describeMissing(res.missing)}`);
         } else {
-          toast.success(`已生成「${res.fileName}」并归档`);
+          toast.success(`已生成「${res.fileName}」并存入卷宗`);
         }
         // 触发下载
         window.open(`/api/documents/${res.documentId}/download`, "_blank");
@@ -136,8 +136,7 @@ export function TemplatePickerDialog({
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-primary" />
-            从模板新建文书
+            生成手续文件
           </DialogTitle>
         </DialogHeader>
 
@@ -227,7 +226,7 @@ export function TemplatePickerDialog({
           {selected && (
             <div>
               <Label className="text-[11px] uppercase tracking-wider text-muted-foreground">
-                {editableVars.length > 0 ? "3" : "2"} · 归档到哪个卷宗
+                {editableVars.length > 0 ? "3" : "2"} · 存入哪个卷宗
               </Label>
               <Select value={targetFolderId} onValueChange={setTargetFolderId}>
                 <SelectTrigger className="mt-2">

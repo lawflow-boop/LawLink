@@ -7,9 +7,11 @@ import { commissionPositions } from "./ledger-corrections";
 import { getFinanceFacts, periodReceipts, periodReceiptSummary, sumAmounts, shMonthStart, shYearStart, financeTrend } from "./facts";
 import { shParts } from "@/lib/ui/sh-time";
 import { roleMutation, checkRoleMutation } from "@/lib/roles/service";
-import { scopeFor } from "@/lib/roles/catalog";
+import { scopeFor, hasCustomPermission } from "@/lib/roles/catalog";
 import { canReadDocument } from "@/lib/approvals/documents";
-import { requireApprovalRoute } from "@/lib/approvals/service";
+import { approvalTransaction, requireApprovalRoute } from "@/lib/approvals/service";
+import { isUnifiedApprovalEnabled } from "@/lib/approvals/engine";
+import { createApprovalRequestTx, notifyApprovalUsersTx } from "@/server/approvals/runtime";
 
 import { revalidatePath } from "next/cache";
 import { Prisma } from "@prisma/client";
@@ -21,6 +23,7 @@ import { assertMatterWritable } from "@/lib/archive/guard";
 import { generateReceivableForBilling, generatePaymentForReceivedEntry } from "@/server/finance/allocation-internals";
 import { serializeDecimals } from "@/lib/decimal";
 import {
+  matterAssociationFilter,
   assertCanAccessMatterFinance,
   assertCanAssociateMatter,
   assertCanLeadMatter,
@@ -343,9 +346,8 @@ export async function rejectFeeEntry(id: string, reason: string) {
 export async function deleteFeeEntry(id: string) {
   const session = await requireSession("finance.write");
   if(await financeLedgerReady(prisma))throw new ActionError("待确认实收请填写原因退回；已入账收付请通过财务更正处理");
-  if (session.user.role !== "CUSTOM" && !isManager(session.user.role) && session.user.role !== "FINANCE") {
-    // 2026-09-20 文案对齐实际校验（合伙人岗位/管理权、财务、自定义角色；后续仍有本案经办复核）
-    throw new ActionError("仅合伙人、财务或经授权的自定义角色可删除收付记录");
+  if (session.user.role !== "CUSTOM" && !isManager(session.user) && session.user.role !== "FINANCE") {
+    throw new ActionError("仅具备行政职务人员、财务或经授权的自定义角色可删除收付记录");
   }
   const entry = await prisma.feeEntry.findUnique({
     where: { id },
@@ -459,6 +461,7 @@ export async function getMatterFinance(matterId: string) {
       where: { matterId },
       orderBy: { occurredAt: "desc" },
       include: {
+        expenseEffects:{take:1,select:{id:true}},reimbursement:{select:{id:true}},
         beneficiaryUser: { select: { id: true, name: true } },
         parentFeeEntry: { select: { id: true, type: true } }
       }
@@ -509,7 +512,7 @@ export async function getMatterFinance(matterId: string) {
     invoiced: issuedInvoices.reduce((acc, i) => acc + Number(i.amount), 0) - invoiceAdjustmentTotal
   };
 
-  return serializeDecimals({ billings, entries, plans, stats, ledgerReady:Boolean(facts) });
+  return serializeDecimals({ billings, entries:entries.map(({expenseEffects,reimbursement,...item})=>({...item,paymentEligible:!expenseEffects.length&&!reimbursement})), plans, stats, ledgerReady:Boolean(facts) });
 }
 
 /**
@@ -546,6 +549,7 @@ export async function listMatterInvoiceRequests(matterId: string) {
  */
 export async function getMatterInvoiceContext(matterId: string) {
   const session = await requireSession("approval");
+  await assertCanAssociateMatter(session.user.id, matterId);
   await assertCanAccessMatterFinance(session.user.id, session.user.role, matterId, session.user.rolePermissions);
   const m = await prisma.matter.findUnique({
     where: { id: matterId },
@@ -562,11 +566,11 @@ export async function getMatterInvoiceContext(matterId: string) {
         }
       },
       primaryClientId: true,
-      primaryClient: { select: { id: true, name: true, idNumber: true } },
+      primaryClient: { select: { id: true, name: true, type: true, address: true, phone: true, idType: true, idNumber: true } },
       clientLinks: {
         select: {
           isPrimary: true,
-          client: { select: { id: true, name: true, idNumber: true } }
+          client: { select: { id: true, name: true, type: true, address: true, phone: true, idType: true, idNumber: true } }
         }
       }
     }
@@ -574,30 +578,36 @@ export async function getMatterInvoiceContext(matterId: string) {
   if (!m) throw new ActionError("案件不存在");
 
   // v0.42 项3：开票抬头下拉 = 本案关联的全部客户（去重，主要客户置顶）
-  const clientMap = new Map<
-    string,
-    { id: string; name: string; taxNo: string | null; isPrimary: boolean }
-  >();
-  if (m.primaryClient) {
-    clientMap.set(m.primaryClient.id, {
-      id: m.primaryClient.id,
-      name: m.primaryClient.name,
-      taxNo: decryptIdNumber(m.primaryClient.idNumber) || null,
-      isPrimary: true
-    });
+  function buyer(c: NonNullable<NonNullable<typeof m>["primaryClient"]>, isPrimary: boolean) {
+    const organization = c.type !== "INDIVIDUAL";
+    return {
+      id: c.id, name: c.name, isPrimary,
+      taxNo: organization && (!c.idType || c.idType === "USCC") ? decryptIdNumber(c.idNumber) || null : null,
+      address: organization ? c.address : null, phone: organization ? c.phone : null
+    };
   }
+  const clientMap = new Map<string, ReturnType<typeof buyer>>();
+  if (m.primaryClient) clientMap.set(m.primaryClient.id, buyer(m.primaryClient, true));
   for (const link of m.clientLinks) {
-    if (!link.client) continue;
     const existing = clientMap.get(link.client.id);
-    if (existing) {
-      existing.isPrimary = existing.isPrimary || link.isPrimary;
-    } else {
-      clientMap.set(link.client.id, {
-        id: link.client.id,
-        name: link.client.name,
-        taxNo: decryptIdNumber(link.client.idNumber) || null,
-        isPrimary: link.isPrimary
-      });
+    if (existing) existing.isPrimary ||= link.isPrimary;
+    else clientMap.set(link.client.id, buyer(link.client, link.isPrimary));
+  }
+  // 财务可见不授予卷宗访问。仅列经办人的近期候选件，沿用提交时的附件权限。
+  const candidates = hasCustomPermission(session.user, "documents.read") ? await prisma.document.findMany({
+    where: {
+      matterId, matter: matterAssociationFilter(session.user.id), deletedAt: null, isLatest: true,
+      sealAsDraft: null,
+      OR: [{ category: "CONTRACT" }, { tags: { has: "开票依据" } }, { sealAsStamped: { status: "STAMPED" } }]
+    },
+    select: { id: true, name: true, uploadedById: true, matterId: true, intakeId: true, createdAt: true,
+      sealAsStamped: { select: { code: true } } },
+    orderBy: { createdAt: "desc" }, take: 20
+  }) : [];
+  const evidence = [];
+  for (const doc of candidates) {
+    if (await canReadDocument(session.user.id, doc)) {
+      evidence.push({ id: doc.id, name: doc.name, createdAt: doc.createdAt, sealCode: doc.sealAsStamped?.code ?? null });
     }
   }
   const clientOptions = Array.from(clientMap.values()).sort(
@@ -617,6 +627,7 @@ export async function getMatterInvoiceContext(matterId: string) {
         }
       : null,
     clientOptions,
+    evidence,
     defaultBuyerName:
       m.primaryClient?.name ?? m.intake?.client?.name ?? null
   };
@@ -647,9 +658,9 @@ export async function createInvoiceRequest(input: {
     await assertCanAssociateMatter(session.user.id, input.matterId);
     await assertMatterWritable(input.matterId);
   } else {
-    // 无关联案件开票仅财务 / 管理员 / 主任可发起，且必须说明原因
-    if (!isManager(session.user.role) && session.user.role !== "FINANCE" && !(session.user.role === "CUSTOM" && scopeFor(session.user, "finance.write") === "ALL")) {
-      throw new ActionError("无关联案件开票仅财务 / 管理员 / 主任律师可发起");
+    // 无关联案件开票仅财务 / 行政职务 / 获授权自定义角色可发起，且必须说明原因
+    if (!isManager(session.user) && session.user.role !== "FINANCE" && !(session.user.role === "CUSTOM" && scopeFor(session.user, "finance.write") === "ALL")) {
+      throw new ActionError("无关联案件开票仅财务或具备行政职务人员可发起");
     }
     if (!input.noMatterReason?.trim()) {
       throw new ActionError("无关联案件时必须填写原因说明");
@@ -675,8 +686,11 @@ export async function createInvoiceRequest(input: {
   }
 
   const isSpecial = input.invoiceType === "SPECIAL";
-  const approvalMatter = input.matterId ? await prisma.matter.findUniqueOrThrow({ where: { id: input.matterId }, select: { category: true } }) : null;
-  await requireApprovalRoute({ action: "INVOICE_APPROVE", category: approvalMatter?.category ?? null, requesterId: session.user.id });
+  const approvalMatter = input.matterId ? await prisma.matter.findUniqueOrThrow({ where: { id: input.matterId }, select: { category: true, internalCode: true, title: true } }) : null;
+  const unified = await isUnifiedApprovalEnabled("INVOICE_APPROVE");
+  if (!unified) {
+    await requireApprovalRoute({ action: "INVOICE_APPROVE", category: approvalMatter?.category ?? null, requesterId: session.user.id });
+  }
   const evidenceDocIds = input.evidenceDocIds ?? [];
   if (evidenceDocIds.length) {
     // 开票依据是本案合规证据链（须为同案有效材料），仅"本人可读"不够——跨案材料可读不等于可作本案依据
@@ -698,46 +712,88 @@ export async function createInvoiceRequest(input: {
       if (!doc || !await canReadDocument(session.user.id, doc)) throw new ActionError("开票依据不存在或无权访问");
     }
   }
-  const created = await prisma.invoiceRequest.create({
-    data: {
-      matterId: input.matterId,
-      noMatterReason: input.matterId ? null : input.noMatterReason?.trim() || null,
-      amount: input.amount,
-      invoiceType: input.invoiceType,
-      invoiceItem: input.invoiceItem,
-      buyerName: input.buyerName.trim(),
-      buyerTaxNo: input.buyerTaxNo?.trim() || null,
-      buyerAddress: isSpecial ? input.buyerAddress?.trim() || null : null,
-      buyerPhone: isSpecial ? input.buyerPhone?.trim() || null : null,
-      buyerBank: isSpecial ? input.buyerBank?.trim() || null : null,
-      buyerBankAccount: isSpecial ? input.buyerBankAccount?.trim() || null : null,
-      evidenceDocIds: input.evidenceDocIds,
-      title: input.buyerName.trim(),
-      requestNote: input.requestNote?.trim() || null,
-      requestedById: session.user.id
-    },
-    select: { id: true }
-  });
 
-  const matter = input.matterId
-    ? await prisma.matter.findUnique({
-        where: { id: input.matterId },
-        select: { internalCode: true, title: true }
-      })
-    : null;
+  let created: { id: string };
+  if (unified) {
+    created = await approvalTransaction(async (tx) => {
+      const row = await tx.invoiceRequest.create({
+        data: {
+          matterId: input.matterId,
+          noMatterReason: input.matterId ? null : input.noMatterReason?.trim() || null,
+          amount: input.amount,
+          invoiceType: input.invoiceType,
+          invoiceItem: input.invoiceItem,
+          buyerName: input.buyerName.trim(),
+          buyerTaxNo: input.buyerTaxNo?.trim() || null,
+          buyerAddress: isSpecial ? input.buyerAddress?.trim() || null : null,
+          buyerPhone: isSpecial ? input.buyerPhone?.trim() || null : null,
+          buyerBank: isSpecial ? input.buyerBank?.trim() || null : null,
+          buyerBankAccount: isSpecial ? input.buyerBankAccount?.trim() || null : null,
+          evidenceDocIds: input.evidenceDocIds,
+          title: input.buyerName.trim(),
+          requestNote: input.requestNote?.trim() || null,
+          requestedById: session.user.id
+        },
+        select: { id: true }
+      });
+      const req = await createApprovalRequestTx(tx, {
+        title: `开票审批 · ${input.buyerName.trim()} ¥${input.amount.toLocaleString("zh-CN")}`,
+        requesterId: session.user.id,
+        matterId: input.matterId,
+        bizType: "INVOICE",
+        bizId: row.id,
+        items: [{ key: "invoice", action: "INVOICE_APPROVE", label: "开票审批", matterCategory: approvalMatter?.category ?? null }]
+      });
+      await tx.invoiceRequest.update({ where: { id: row.id }, data: { approvalRequestId: req.requestId } });
+      await notifyApprovalUsersTx(tx, {
+        userIds: req.activeAssigneeIds,
+        excludeUserId: session.user.id,
+        title: "新的发票审批待处理",
+        content: `${session.user.name ?? "有用户"} 提交了开票申请：${
+          approvalMatter ? `${approvalMatter.internalCode} ${approvalMatter.title}` : input.noMatterReason?.trim() || "无关联案件"
+        }，金额 ${input.amount.toLocaleString("zh-CN")} 元`,
+        href: `/approvals?type=INVOICE_APPROVE&id=${row.id}`,
+        refType: "InvoiceRequest",
+        refId: row.id,
+        priority: "HIGH"
+      });
+      return row;
+    });
+  } else {
+    created = await prisma.invoiceRequest.create({
+      data: {
+        matterId: input.matterId,
+        noMatterReason: input.matterId ? null : input.noMatterReason?.trim() || null,
+        amount: input.amount,
+        invoiceType: input.invoiceType,
+        invoiceItem: input.invoiceItem,
+        buyerName: input.buyerName.trim(),
+        buyerTaxNo: input.buyerTaxNo?.trim() || null,
+        buyerAddress: isSpecial ? input.buyerAddress?.trim() || null : null,
+        buyerPhone: isSpecial ? input.buyerPhone?.trim() || null : null,
+        buyerBank: isSpecial ? input.buyerBank?.trim() || null : null,
+        buyerBankAccount: isSpecial ? input.buyerBankAccount?.trim() || null : null,
+        evidenceDocIds: input.evidenceDocIds,
+        title: input.buyerName.trim(),
+        requestNote: input.requestNote?.trim() || null,
+        requestedById: session.user.id
+      },
+      select: { id: true }
+    });
 
-  await notifyRoleApprovers({
-    roles: ["PRINCIPAL_LAWYER", "FINANCE"],
-    excludeUserId: session.user.id,
-    title: "新的发票审批待处理",
-    content: `${session.user.name ?? "有用户"} 提交了开票申请：${
-      matter ? `${matter.internalCode} ${matter.title}` : input.noMatterReason?.trim() || "无关联案件"
-    }，金额 ${input.amount.toLocaleString("zh-CN")} 元`,
-    href: "/finance",
-    refType: "InvoiceRequest",
-    refId: created.id,
-    priority: "HIGH"
-  });
+    await notifyRoleApprovers({
+      roles: ["PRINCIPAL_LAWYER", "FINANCE"],
+      excludeUserId: session.user.id,
+      title: "新的发票审批待处理",
+      content: `${session.user.name ?? "有用户"} 提交了开票申请：${
+        approvalMatter ? `${approvalMatter.internalCode} ${approvalMatter.title}` : input.noMatterReason?.trim() || "无关联案件"
+      }，金额 ${input.amount.toLocaleString("zh-CN")} 元`,
+      href: "/finance",
+      refType: "InvoiceRequest",
+      refId: created.id,
+      priority: "HIGH"
+    });
+  }
 
   revalidatePath("/finance");
   revalidatePath("/approvals");

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
 const { db, session, compare } = vi.hoisted(() => ({
-  db: { user: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() }, auditLog: { create: vi.fn() }, $queryRaw: vi.fn(), $transaction: vi.fn() },
+  db: { user: { findFirst: vi.fn(), findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() }, auditLog: { create: vi.fn() }, $queryRaw: vi.fn(), $transaction: vi.fn() },
   session: { user: { id: "cprofile000000000000000001", role: "LAWYER" } }, compare: vi.fn()
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -49,6 +49,11 @@ describe("个人基本资料与身份操作边界", () => {
     expect(args.data).not.toHaveProperty("role");
     expect(args.data).not.toHaveProperty("idNumber");
     expect(args.data).not.toHaveProperty("id");
+  });
+  it("不能换成其他账号仅大小写不同的邮箱", async () => {
+    db.user.findFirst.mockResolvedValue({ id: "other" });
+    await expect(updateMyProfile({ ...base, email: "OTHER@example.invalid", currentPassword: "test" })).rejects.toThrow("邮箱已被使用");
+    expect(db.user.update).not.toHaveBeenCalled();
   });
   it("修改邮箱验证密码并递增会话版本", async () => {
     const result = await updateMyProfile({ ...base, email: "new@example.invalid", currentPassword: "test-only-password" });

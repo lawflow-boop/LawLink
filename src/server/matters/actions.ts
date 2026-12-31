@@ -1,5 +1,7 @@
 "use server";
-import {responsibilityReady,readWorkRows,closedHearingIds} from "@/server/reminders/responsibility";
+import {responsibilityReady,readWorkRows} from "@/server/reminders/responsibility";
+import {intakeWorkflowReady} from "@/server/intakes/workflow";
+import {matterReviewState,recordMatterReviewTx} from "@/server/conflicts/matter-review";
 import { withRoleNames } from "@/lib/roles/presentation";
 import { hasCustomPermission } from "@/lib/roles/catalog";
 import { checkRoleMutation, roleMutation } from "@/lib/roles/service";
@@ -12,9 +14,11 @@ import { LitigationStanding, PartyRole, PartyType, Prisma, type ClientIdType } f
 import { decryptIdNumber } from "@/lib/clients/id-number-crypto";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
-import { audit } from "@/server/audit";
+import { audit, auditTx } from "@/server/audit";
 import { assertMatterWritable } from "@/lib/archive/guard";
-import { serializeDecimals } from "@/lib/decimal";
+import { matterSearch } from "./search";
+import { matterListSelect, matterListSummary } from "./summary";
+import { clientVisibilityFilter, scheduleMatterFilter, matterSummaryFilter } from "@/lib/permissions";
 import {
   matterAssociationFilter,
   matterReadVisibilityFilter,
@@ -56,22 +60,28 @@ function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
 }
 
 
-/** 墨案 03 效果图：分段导航计数（与列表同口径的可见性/范围过滤；不含搜索词） */
+/** 墨案 03 效果图：分段导航计数（应用案件和收案各自的搜索及日期条件） */
 export async function getMatterTabCounts(input: {
   scope?: string; teamId?: string; ownerId?: string; category?: string;
+  search?: string; intakeDateFrom?: Date; intakeDateTo?: Date;
 } = {}) {
-  const session = await requireSession("matters.read");
+  const session = await requireSession("personal");
+  input = matterListQuerySchema.pick({ scope: true, teamId: true, ownerId: true, category: true, search:true, intakeDateFrom:true, intakeDateTo:true }).parse(input);
   const parts: Prisma.MatterWhereInput[] = [
-    matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions),
+    matterSummaryFilter(session.user.id),
     { deletedAt: null }
   ];
   if (input.scope === "mine") parts.push(matterAssociationFilter(session.user.id));
   if (input.scope === "team" || input.teamId) parts.push(teamMatterFilter(session.user.id, input.teamId));
   if (input.ownerId) parts.push({ ownerId: input.ownerId });
-  if (input.category && input.category !== "ALL") {
-    parts.push({ category: input.category as Prisma.MatterWhereInput["category"] });
+  if (input.search?.trim()) {
+    const { id, role, rolePermissions } = session.user;
+    parts.push(await matterSearch(input.search.trim(), matterReadVisibilityFilter(id, role, rolePermissions)));
   }
-
+  if (input.intakeDateFrom || input.intakeDateTo) {
+    const range = { gte: input.intakeDateFrom, lte: input.intakeDateTo };
+    parts.push({ OR: [{ intakeDate: range }, { intakeDate: null, intake: { receivedAt: range } }] });
+  }
   const groups = await prisma.matter.groupBy({
     by: ["status"],
     where: { AND: parts },
@@ -85,13 +95,13 @@ export async function getMatterTabCounts(input: {
   const scopeInput = {
     scope: input.scope as NonNullable<IntakeQuery>["scope"],
     teamId: input.teamId,
-    ownerId: input.ownerId,
+    ownerId: input.ownerId, search: input.search, receivedAtFrom: input.intakeDateFrom, receivedAtTo: input.intakeDateTo,
     category: input.category as NonNullable<IntakeQuery>["category"]
   };
-  const [intakePending, intakeRevision] = await Promise.all([
+  const [intakePending, intakeRevision] = hasCustomPermission(session.user, "matters.read") ? await Promise.all([
     listIntakes({ ...scopeInput, statusIn: ["INTAKE", "PENDING_CONFIRMATION"] as NonNullable<IntakeQuery>["statusIn"], page: 1, pageSize: 1 }),
     listIntakes({ ...scopeInput, statusIn: ["NEEDS_REVISION"] as NonNullable<IntakeQuery>["statusIn"], page: 1, pageSize: 1 })
-  ]);
+  ]) : [{ total: 0 }, { total: 0 }];
 
   return {
     all,
@@ -104,157 +114,40 @@ export async function getMatterTabCounts(input: {
 }
 
 export async function listMatters(input: Partial<MatterListQuery> = {}) {
-  const session = await requireSession("matters.read");
+  const session = await requireSession("personal");
   const query = matterListQuerySchema.parse(input);
 
   const whereParts: Prisma.MatterWhereInput[] = [
-    matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions),
+    matterSummaryFilter(session.user.id),
     { deletedAt: null }
   ];
   if (query.scope === "mine") whereParts.push(matterAssociationFilter(session.user.id));
   if (query.scope === "team" || query.teamId) whereParts.push(teamMatterFilter(session.user.id, query.teamId));
-  if (query.category) whereParts.push({ category: query.category });
+
   if (query.status) whereParts.push({ status: query.status });
   if (query.statusIn) whereParts.push({ status: { in: query.statusIn } });
   if (query.statusNotIn) whereParts.push({ status: { notIn: query.statusNotIn } });
   if (query.ownerId) whereParts.push({ ownerId: query.ownerId });
   if (query.clientId) whereParts.push({ primaryClientId: query.clientId });
   if (query.intakeDateFrom || query.intakeDateTo) {
-    whereParts.push({
-      intakeDate: {
-        ...(query.intakeDateFrom ? { gte: query.intakeDateFrom } : {}),
-        ...(query.intakeDateTo ? { lte: query.intakeDateTo } : {})
-      }
-    });
+    const range = { gte: query.intakeDateFrom, lte: query.intakeDateTo };
+    whereParts.push({ OR: [{ intakeDate: range }, { intakeDate: null, intake: { receivedAt: range } }] });
   }
-  if (query.search) {
-    whereParts.push({
-      OR: [
-        { title: { contains: query.search, mode: "insensitive" } },
-        { internalCode: { contains: query.search, mode: "insensitive" } },
-        { primaryClient: { name: { contains: query.search, mode: "insensitive" } } }
-      ]
-    });
+  if (query.search?.trim()) {
+    const { id, role, rolePermissions } = session.user;
+    whereParts.push(await matterSearch(query.search.trim(), matterReadVisibilityFilter(id, role, rolePermissions)));
   }
-  const where: Prisma.MatterWhereInput = { AND: whereParts };
-
-  const compareNullable = <T>(
-    a: T | null | undefined,
-    b: T | null | undefined,
-    compare: (x: T, y: T) => number
-  ) => {
-    const aEmpty = a === null || a === undefined;
-    const bEmpty = b === null || b === undefined;
-    if (aEmpty && bEmpty) return 0;
-    if (aEmpty) return 1;
-    if (bEmpty) return -1;
-    return compare(a as T, b as T);
-  };
-
-  const [allItems, total] = await Promise.all([
-    prisma.matter.findMany({
-      where,
-      orderBy: [{ updatedAt: "desc" }],
-      include: {
-        primaryClient: { select: { id: true, name: true } },
-        owner: { select: { id: true, name: true } },
-        cause: { select: { id: true, name: true } },
-        procedures: {
-          where: { engagement: "ENGAGED" },
-          orderBy: { order: "desc" },
-          take: 20,
-          select: {
-            id: true,
-            type: true,
-            caseNumber: true,
-            status: true,
-            hearings: {
-              orderBy: { startsAt: "desc" },
-              take: 1,
-              select: { startsAt: true }
-            },
-            // 墨案 03：程序·阶段进度与最近期限（取最近一条未完成期限）
-            stages: {
-              orderBy: { order: "asc" },
-              select: { id: true, name: true, order: true, completedAt: true, status: true }
-            },
-            deadlines: {
-              where: { completed: false },
-              orderBy: { dueAt: "asc" },
-              take: 1,
-              select: { title: true, dueAt: true, category: true }
-            }
-          }
-        },
-        // v0.8.1: 卡片化需要前几位对方/第三人
-        parties: {
-          where: { role: { in: ["OPPOSING_PARTY", "THIRD_PARTY"] } },
-          orderBy: [{ role: "asc" }, { ordinal: "asc" }],
-          take: 3,
-          select: { id: true, name: true, role: true, standing: true }
-        },
-        // v0.16: 是否有归档申请待审批
-        archiveRecords: {
-          where: { status: "PENDING_REVIEW" },
-          take: 1,
-          select: { id: true }
-        },
-        // 墨案 03 列表「主办 / 协办」列：只取协办姓名用于展示
-        members: {
-          where: { role: "CO_LEAD" },
-          take: 2,
-          select: { user: { select: { id: true, name: true } } }
-        },
-        _count: { select: { procedures: true } }
-      }
-    }),
-    prisma.matter.count({ where })
-  ]);
-
-  const sorted = allItems
-    .map((matter) => ({
-      ...matter,
-      latestHearingAt:
-        matter.procedures
-          .map((p) => p.hearings[0]?.startsAt ?? null)
-          .filter((d): d is Date => !!d)
-          .sort((a, b) => b.getTime() - a.getTime())[0] ?? null
-    }))
-    .sort((a, b) => {
-      const sortValue = (matter: typeof a) => {
-        if (query.sortBy === "hearing") return matter.latestHearingAt;
-        if (query.sortBy === "archivedAt") return matter.archivedAt;
-        if (query.sortBy === "claimAmount") {
-          return matter.claimAmount === null || matter.claimAmount === undefined
-            ? null
-            : Number(matter.claimAmount);
-        }
-        return matter.intakeDate;
-      };
-      const aValue = sortValue(a);
-      const bValue = sortValue(b);
-      const aEmpty = aValue === null || aValue === undefined;
-      const bEmpty = bValue === null || bValue === undefined;
-      if (aEmpty && bEmpty) return b.updatedAt.getTime() - a.updatedAt.getTime();
-      if (aEmpty) return 1;
-      if (bEmpty) return -1;
-      const direction = query.sortDir === "asc" ? 1 : -1;
-      const base =
-        aValue instanceof Date || bValue instanceof Date
-          ? compareNullable(aValue as Date | null, bValue as Date | null, (x, y) => x.getTime() - y.getTime())
-          : compareNullable(aValue as number | null, bValue as number | null, (x, y) => x - y);
-      if (base !== 0) return base * direction;
-      return b.updatedAt.getTime() - a.updatedAt.getTime();
-    });
-
+  const rows = await prisma.matter.findMany({ where: { AND: whereParts }, select: matterListSelect });
+  const sorted = rows.map(matterListSummary).sort((a, b) => {
+    if (!a.intakeDate || !b.intakeDate) return Number(!a.intakeDate) - Number(!b.intakeDate) || a.internalCode.localeCompare(b.internalCode);
+    return a.intakeDate.localeCompare(b.intakeDate) * (query.sortDir === "asc" ? 1 : -1) || a.internalCode.localeCompare(b.internalCode);
+  });
   const start = (query.page - 1) * query.pageSize;
-  const items = serializeDecimals(sorted.slice(start, start + query.pageSize));
-
-  return { items, total, page: query.page, pageSize: query.pageSize };
+  return { items: sorted.slice(start, start + query.pageSize), total: sorted.length, page: query.page, pageSize: query.pageSize };
 }
 
 // v0.32: 程序级基本信息编辑
-export async function updateProcedureInfo(input: {
+type ProcedureEdit = {
   procedureId: string;
   jurisdiction?: string;
   handlingAgency?: string;
@@ -275,6 +168,7 @@ export async function updateProcedureInfo(input: {
     idType?: string | null;
     idNumber?: string;
     enterpriseSocialCode?: string;
+    formerNames?: string[];
     legalRep?: string;
     contactName?: string;
     phone?: string;
@@ -288,18 +182,23 @@ export async function updateProcedureInfo(input: {
     idType?: string | null;
     idNumber?: string;
     enterpriseSocialCode?: string;
+    formerNames?: string[];
     standings: LitigationStanding[];
   }[];
-}) {
-  const session = await requireSession("matters.write");
-  const proc = await prisma.matterProcedure.findUnique({
+};
+
+type Editor = Awaited<ReturnType<typeof requireSession>>["user"];
+
+export async function updateProcedureInfo(input: ProcedureEdit) {
+  await saveMatterDetails({ procedure: input });
+}
+
+async function writeProcedure(tx: Prisma.TransactionClient, user: Editor, input: ProcedureEdit, matterId: string) {
+  const proc = await tx.matterProcedure.findUnique({
     where: { id: input.procedureId },
     select: { matterId: true, type: true }
   });
-  if (!proc) throw new ActionError("程序不存在");
-  // 案件办理断言（P1-1）：程序当事人信息属结构性案件写入，合伙人全所口径、其余岗位须经办。
-  await assertCanHandleMatter(session.user, proc.matterId);
-  await assertMatterWritable(proc.matterId);
+  if (!proc || proc.matterId !== matterId) throw new ActionError("程序不属于本案");
   assertAgencyAllowedForProcedure(input.handlingAgency, proc.type);
 
   const partyRows = input.procedureParties
@@ -335,14 +234,14 @@ export async function updateProcedureInfo(input: {
     const clientIds = partyIds
       .filter((partyId) => partyId.startsWith("client:"))
       .map((partyId) => partyId.slice("client:".length));
-    const validParties = await prisma.party.findMany({
+    const validParties = await tx.party.findMany({
       where: { matterId: proc.matterId, id: { in: realPartyIds } },
-      select: { id: true }
+      select: { id: true, name: true, partyType: true, formerNames: true }
     });
     const validPartyIds = new Set(validParties.map((p) => p.id));
     const matterClients =
       clientIds.length > 0
-        ? await prisma.matter.findUnique({
+        ? await tx.matter.findUnique({
             where: { id: proc.matterId },
             select: {
               primaryClientId: true,
@@ -355,6 +254,7 @@ export async function updateProcedureInfo(input: {
       ...(matterClients?.clientLinks.map((link) => link.clientId) ?? [])
     ]);
     if (
+      updatedPartyRows.some(row => !validPartyIds.has(row.partyId)) ||
       (partyRows?.some(
         (row) =>
           !row.partyId.startsWith("client:") &&
@@ -366,135 +266,187 @@ export async function updateProcedureInfo(input: {
     }
   }
 
-  await prisma.$transaction(async (tx) => {
-    await checkRoleMutation(tx, session.user, "matters.write");
-    const mergedProcedureParties = [...(partyRows ?? [])];
-    for (const row of updatedPartyRows) {
-      await tx.party.update({
-        where: { id: row.partyId },
-        data: {
-          role: row.role,
-          name: row.name,
-          partyType: row.partyType,
-          idType: row.partyType === "NATURAL_PERSON" ? row.idType : null,
-          idNumber: row.partyType === "NATURAL_PERSON" ? row.idNumber || null : null,
-          enterpriseSocialCode:
-            row.partyType === "NATURAL_PERSON" ? null : row.enterpriseSocialCode || null,
-          enterpriseName: row.partyType === "NATURAL_PERSON" ? null : row.name,
-          legalRep: row.partyType === "NATURAL_PERSON" ? null : row.legalRep || null,
-          contactName: row.contactName || null,
-          phone: row.phone || null,
-          address: row.address || null
-        }
-      });
-    }
-    for (const row of mergedProcedureParties) {
-      if (row.partyId.startsWith("client:")) {
-        row.partyId = await ensureClientParty(tx, proc.matterId, row.partyId.slice("client:".length), row.standing);
-      }
-    }
-    if (newPartyRows.length > 0) {
-      const nextOrdinalByRole = new Map<PartyRole, number>();
-      for (const role of [...new Set(newPartyRows.map((row) => row.role))]) {
-        const max = await tx.party.aggregate({
-          where: { matterId: proc.matterId, role },
-          _max: { ordinal: true }
-        });
-        nextOrdinalByRole.set(role, (max._max.ordinal ?? 0) + 1);
-      }
-
-      for (const row of newPartyRows) {
-        let partyId = row.existingPartyId ?? null;
-        if (partyId) {
-          const existingParty = await tx.party.findFirst({
-            where: { id: partyId, matterId: proc.matterId },
-            select: { id: true }
-          });
-          if (!existingParty) throw new ActionError("存在不属于本案的当事人");
-          await tx.party.update({
-            where: { id: existingParty.id },
-            data: {
-              role: row.role,
-              name: row.name,
-              partyType: row.partyType,
-              standing: row.standings[0] ?? null,
-              idType: row.partyType === "NATURAL_PERSON" ? row.idType : null,
-              idNumber: row.partyType === "NATURAL_PERSON" ? row.idNumber : null,
-              enterpriseSocialCode:
-                row.partyType === "NATURAL_PERSON" ? null : row.enterpriseSocialCode,
-              enterpriseName: row.partyType === "NATURAL_PERSON" ? null : row.name
-            }
-          });
-        } else {
-          const ordinal = nextOrdinalByRole.get(row.role) ?? 1;
-          nextOrdinalByRole.set(row.role, ordinal + 1);
-          const createdParty = await tx.party.create({
-            data: {
-              matterId: proc.matterId,
-              role: row.role,
-              ordinal,
-              name: row.name,
-              partyType: row.partyType,
-              standing: row.standings[0] ?? null,
-              idNumber: row.partyType === "NATURAL_PERSON" ? row.idNumber : null,
-              enterpriseSocialCode:
-                row.partyType === "NATURAL_PERSON" ? null : row.enterpriseSocialCode,
-              enterpriseName: row.partyType === "NATURAL_PERSON" ? null : row.name
-            },
-            select: { id: true }
-          });
-          partyId = createdParty.id;
-        }
-
-        for (const standing of row.standings) {
-          mergedProcedureParties.push({ partyId, standing });
-        }
-      }
-    }
-
-    await tx.matterProcedure.update({
-      where: { id: input.procedureId },
+  const [previous] = await tx.$queryRaw<{
+    presidingJudge: string | null; presidingJudgeContact: string | null;
+    judgeAssistant: string | null; judgeAssistantContact: string | null;
+  }[]>`SELECT "presidingJudge", "presidingJudgeContact", "judgeAssistant", "judgeAssistantContact"
+     FROM "MatterProcedure" WHERE id = ${input.procedureId} AND "matterId" = ${proc.matterId} FOR UPDATE`;
+  if (!previous) throw new ActionError("程序不存在");
+  const contacts = {
+    presidingJudge: input.presidingJudge?.trim() || null,
+    presidingJudgeContact: input.presidingJudgeContact?.trim() || null,
+    judgeAssistant: input.judgeAssistant?.trim() || null,
+    judgeAssistantContact: input.judgeAssistantContact?.trim() || null
+  };
+  const labels = {
+    presidingJudge: "主审人员", presidingJudgeContact: "主审人员联系方式",
+    judgeAssistant: "书记员或助理", judgeAssistantContact: "书记员或助理联系方式"
+  };
+  const changed = (Object.keys(contacts) as (keyof typeof contacts)[])
+    .filter(key => previous[key] !== contacts[key]);
+  const mergedProcedureParties = [...(partyRows ?? [])];
+  const existingPartyMap = new Map(
+    (updatedPartyRows.length > 0 || partyRows
+      ? await tx.party.findMany({
+          where: { matterId: proc.matterId, id: { in: updatedPartyRows.map((r) => r.partyId) } },
+          select: { id: true, name: true, partyType: true, formerNames: true }
+        })
+      : []
+    ).map((p) => [p.id, p])
+  );
+  for (const row of updatedPartyRows) {
+    const prevParty = existingPartyMap.get(row.partyId);
+    const isOrg = row.partyType !== "NATURAL_PERSON";
+    const baseFormer = row.formerNames !== undefined ? row.formerNames : (prevParty?.formerNames ?? []);
+    const renamedOld =
+      isOrg && prevParty?.name?.trim() && prevParty.name.trim() !== row.name.trim()
+        ? [prevParty.name.trim()]
+        : [];
+    const nextFormer = isOrg
+      ? [...new Set([...renamedOld, ...baseFormer].map((s) => s.trim()).filter((s) => s.length > 0 && s !== row.name.trim()))]
+      : [];
+    await tx.party.update({
+      where: { id: row.partyId, matterId },
       data: {
-        jurisdiction: normalizeJurisdictionForAgency(input.handlingAgency, input.jurisdiction),
-        handlingAgency: input.handlingAgency?.trim() || null,
-        caseNumber: input.caseNumber?.trim() || null,
-        presidingJudge: input.presidingJudge?.trim() || null,
-        presidingJudgeContact: input.presidingJudgeContact?.trim() || null,
-        judgeAssistant: input.judgeAssistant?.trim() || null,
-        judgeAssistantContact: input.judgeAssistantContact?.trim() || null,
-        ourStanding: input.ourStanding ? (input.ourStanding as LitigationStanding) : null,
-        acceptedAt: input.acceptedAt ? new Date(input.acceptedAt) : null,
-        concludedAt: input.concludedAt ? new Date(input.concludedAt) : null,
-        // 填写裁决/结案时间即视为程序终结（2026-09-21 全流程验收发现：此前无任何 UI
-        // 入口能把 ENGAGED 程序置为 CONCLUDED，结案门禁因此永远拦截）。清空时间不回退
-        // 状态——重新启用程序走 updateProcedure 的 status 通道。
-        ...(input.concludedAt ? { status: "CONCLUDED" as const } : {})
+        role: row.role,
+        name: row.name,
+        partyType: row.partyType,
+        idType: row.partyType === "NATURAL_PERSON" ? row.idType : null,
+        idNumber: row.partyType === "NATURAL_PERSON" ? row.idNumber || null : null,
+        enterpriseSocialCode:
+          row.partyType === "NATURAL_PERSON" ? null : row.enterpriseSocialCode || null,
+        enterpriseName: row.partyType === "NATURAL_PERSON" ? null : row.name,
+        formerNames: nextFormer,
+        legalRep: row.partyType === "NATURAL_PERSON" ? null : row.legalRep || null,
+        contactName: row.contactName || null,
+        phone: row.phone || null,
+        address: row.address || null
       }
     });
+  }
+  for (const row of mergedProcedureParties) {
+    if (row.partyId.startsWith("client:")) {
+      row.partyId = await ensureClientParty(tx, proc.matterId, row.partyId.slice("client:".length), row.standing);
+    }
+  }
+  if (newPartyRows.length > 0) {
+    const nextOrdinalByRole = new Map<PartyRole, number>();
+    for (const role of [...new Set(newPartyRows.map((row) => row.role))]) {
+      const max = await tx.party.aggregate({
+        where: { matterId: proc.matterId, role },
+        _max: { ordinal: true }
+      });
+      nextOrdinalByRole.set(role, (max._max.ordinal ?? 0) + 1);
+    }
 
-    if (partyRows || newPartyRows.length > 0) {
-      await tx.procedureParty.deleteMany({ where: { procedureId: input.procedureId } });
-      if (mergedProcedureParties.length > 0) {
-        await tx.procedureParty.createMany({
-          data: mergedProcedureParties.map((row, idx) => ({
-            procedureId: input.procedureId,
-            partyId: row.partyId,
-            standing: row.standing,
-            ordinal: idx + 1
-          })),
-          skipDuplicates: true
+    for (const row of newPartyRows) {
+      let partyId = row.existingPartyId ?? null;
+      if (partyId) {
+        const existingParty = await tx.party.findFirst({
+          where: { id: partyId, matterId: proc.matterId },
+          select: { id: true, name: true, partyType: true, formerNames: true }
         });
+        if (!existingParty) throw new ActionError("存在不属于本案的当事人");
+        const isOrg = row.partyType !== "NATURAL_PERSON";
+        const baseFormer = row.formerNames !== undefined ? row.formerNames : (existingParty.formerNames ?? []);
+        const renamedOld =
+          isOrg && existingParty.name.trim() && existingParty.name.trim() !== row.name.trim()
+            ? [existingParty.name.trim()]
+            : [];
+        const nextFormer = isOrg
+          ? [...new Set([...renamedOld, ...baseFormer].map((s) => s.trim()).filter((s) => s.length > 0 && s !== row.name.trim()))]
+          : [];
+        await tx.party.update({
+          where: { id: existingParty.id },
+          data: {
+            role: row.role,
+            name: row.name,
+            partyType: row.partyType,
+            standing: row.standings[0] ?? null,
+            idType: row.partyType === "NATURAL_PERSON" ? row.idType : null,
+            idNumber: row.partyType === "NATURAL_PERSON" ? row.idNumber : null,
+            enterpriseSocialCode:
+              row.partyType === "NATURAL_PERSON" ? null : row.enterpriseSocialCode,
+            enterpriseName: row.partyType === "NATURAL_PERSON" ? null : row.name,
+            formerNames: nextFormer
+          }
+        });
+      } else {
+        const ordinal = nextOrdinalByRole.get(row.role) ?? 1;
+        nextOrdinalByRole.set(row.role, ordinal + 1);
+        const nextFormer =
+          row.partyType === "NATURAL_PERSON"
+            ? []
+            : [...new Set((row.formerNames ?? []).map((s) => s.trim()).filter((s) => s.length > 0 && s !== row.name.trim()))];
+        const createdParty = await tx.party.create({
+          data: {
+            matterId: proc.matterId,
+            role: row.role,
+            ordinal,
+            idType: row.partyType === "NATURAL_PERSON" ? row.idType : null,
+            name: row.name,
+            partyType: row.partyType,
+            standing: row.standings[0] ?? null,
+            idNumber: row.partyType === "NATURAL_PERSON" ? row.idNumber : null,
+            enterpriseSocialCode:
+              row.partyType === "NATURAL_PERSON" ? null : row.enterpriseSocialCode,
+            enterpriseName: row.partyType === "NATURAL_PERSON" ? null : row.name,
+            formerNames: nextFormer
+          },
+          select: { id: true }
+        });
+        partyId = createdParty.id;
+      }
+
+      for (const standing of row.standings) {
+        mergedProcedureParties.push({ partyId, standing });
       }
     }
+  }
+
+  await tx.matterProcedure.update({
+    where: { id: input.procedureId },
+    data: {
+      jurisdiction: normalizeJurisdictionForAgency(input.handlingAgency, input.jurisdiction),
+      handlingAgency: input.handlingAgency?.trim() || null,
+      caseNumber: input.caseNumber?.trim() || null,
+      ...contacts,
+      ourStanding: input.ourStanding ? (input.ourStanding as LitigationStanding) : null,
+      acceptedAt: input.acceptedAt ? new Date(input.acceptedAt) : null,
+      concludedAt: input.concludedAt ? new Date(input.concludedAt) : null,
+      // 填写裁决/结案时间即视为程序终结（2026-09-21 全流程验收发现：此前无任何 UI
+      // 入口能把 ENGAGED 程序置为 CONCLUDED，结案门禁因此永远拦截）。清空时间不回退
+      // 状态——重新启用程序走 updateProcedure 的 status 通道。
+      ...(input.concludedAt ? { status: "CONCLUDED" as const } : {})
+    }
   });
-  await audit({
-    userId: session.user.id,
-    action: "PROCEDURE_INFO_UPDATE",
-    targetType: "MatterProcedure",
-    targetId: input.procedureId,
-    detail: { matterId: proc.matterId }
+
+  if (partyRows || newPartyRows.length > 0) {
+    await tx.procedureParty.deleteMany({ where: { procedureId: input.procedureId } });
+    if (mergedProcedureParties.length > 0) {
+      await tx.procedureParty.createMany({
+        data: mergedProcedureParties.map((row, idx) => ({
+          procedureId: input.procedureId,
+          partyId: row.partyId,
+          standing: row.standing,
+          ordinal: idx + 1
+        })),
+        skipDuplicates: true
+      });
+    }
+  }
+  if (changed.length) {
+    await recordTimelineEvent(tx, {
+      matterId: proc.matterId, eventType: "PROCEDURE_UPDATED",
+      title: "程序联系人变更", refType: "MatterProcedure", refId: input.procedureId,
+      content: changed.map(key => `${labels[key]}：${previous[key] || "未登记"} → ${contacts[key] || "未登记"}`).join("；")
+    });
+  }
+  await auditTx(tx, {
+    userId: user.id, action: "PROCEDURE_INFO_UPDATE",
+    targetType: "MatterProcedure", targetId: input.procedureId,
+    detail: { matterId: proc.matterId, changed }
   });
-  await revalidateMatter(proc.matterId);
 }
 
 type NewProcedurePartyInput = {
@@ -505,6 +457,7 @@ type NewProcedurePartyInput = {
   idType?: string | null;
   idNumber?: string;
   enterpriseSocialCode?: string;
+  formerNames?: string[];
   standings: LitigationStanding[];
 };
 
@@ -516,6 +469,7 @@ type UpdatedPartyInput = {
   idType?: string | null;
   idNumber?: string;
   enterpriseSocialCode?: string;
+  formerNames?: string[];
   legalRep?: string;
   contactName?: string;
   phone?: string;
@@ -536,7 +490,7 @@ async function ensureClientParty(
 ) {
   const client = await tx.client.findUnique({
     where: { id: clientId },
-    select: { id: true, name: true, type: true, idType: true, idNumber: true }
+    select: { id: true, name: true, formerNames: true, type: true, idType: true, idNumber: true }
   });
   if (!client) throw new ActionError("客户不存在");
   // 客户证件号入库为密文，当事人表存明文：补入时必须先解密
@@ -569,6 +523,7 @@ async function ensureClientParty(
       idNumber: partyType === "NATURAL_PERSON" ? clientIdPlain : null,
       enterpriseSocialCode: partyType === "NATURAL_PERSON" ? null : clientIdPlain,
       enterpriseName: partyType === "NATURAL_PERSON" ? null : client.name,
+      formerNames: partyType === "NATURAL_PERSON" ? [] : (client.formerNames ?? []),
       notes: "由案件关联客户自动补入"
     },
     select: { id: true }
@@ -610,6 +565,7 @@ function normalizeUpdatedParties(rows: UpdatedPartyInput[]) {
       idType: (PERSON_ID_TYPES as readonly string[]).includes(row.idType ?? "") ? (row.idType as ClientIdType) : "ID_CARD",
       idNumber: row.idNumber?.trim().toUpperCase() ?? "",
       enterpriseSocialCode: row.enterpriseSocialCode?.trim() ?? "",
+      formerNames: row.formerNames,
       legalRep: row.legalRep?.trim() ?? "",
       contactName: row.contactName?.trim() ?? "",
       phone: row.phone?.trim() ?? "",
@@ -637,6 +593,7 @@ function normalizeNewProcedureParties(rows: NewProcedurePartyInput[]) {
       idType: ((PERSON_ID_TYPES as readonly string[]).includes(row.idType ?? "") ? row.idType : "ID_CARD") as ClientIdType,
       idNumber: row.idNumber?.trim().toUpperCase() ?? "",
       enterpriseSocialCode: row.enterpriseSocialCode?.trim().toUpperCase() ?? "",
+      formerNames: row.formerNames,
       standings: [
         ...new Set(
           row.standings
@@ -676,7 +633,7 @@ export async function searchMattersForLink(matterId: string, q: string) {
     where: {
       deletedAt: null,
       id: { notIn: Array.from(excludeIds) },
-      ...matterAssociationFilter(session.user.id),
+      AND: [matterAssociationFilter(session.user.id)],
       ...(query
         ? {
             OR: [
@@ -743,16 +700,17 @@ export async function removeMatterLink(matterId: string, relatedMatterId: string
 }
 
 export async function getMatterById(id: string) {
-  const session = await requireSession("matters.read");
+  const session = await requireSession("personal");
   await assertCanReadMatter(session.user.id, session.user.role, id, session.user.rolePermissions);
-  const scheduleDenied = !hasCustomPermission(session.user, "schedule.read") ? { where: { id: { in: [] as string[] } } } : {};
+  const scheduleAllowed = session.user.role !== "CUSTOM" || (hasCustomPermission(session.user, "schedule.read") &&
+    await prisma.matter.count({ where: { id, ...scheduleMatterFilter(session.user) } }) > 0);
+  const scheduleDenied = !scheduleAllowed ? { where: { id: { in: [] as string[] } } } : {};
   const businessAccess = await hasMatterBusinessAccess(session.user.id, session.user.role, id, session.user.rolePermissions);
-  const excludedHearings=await closedHearingIds(prisma);
   const matter = await prisma.matter.findFirst({
-    where: { id, deletedAt: null },
+    where: { id, ...matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions) },
     include: {
       primaryClient: { include: { contacts: { where: { isPrimary: true }, take: 1 } } },
-      clientLinks: { include: { client: { select: { id: true, name: true, type: true, idNumber: true } } } },
+      clientLinks: { include: { client: { select: { id: true, name: true, type: true, idType: true, idNumber: true, formerNames: true } } } },
       owner: { select: { id: true, name: true, role: true } },
       registeredBy: { select: { name: true } },
       members: {
@@ -790,22 +748,16 @@ export async function getMatterById(id: string) {
         orderBy: { order: "asc" },
         include: {
           deadlines: { ...scheduleDenied, orderBy: [{ completed: "asc" }, { dueAt: "asc" }] },
-          hearings: { where:{id:{notIn:excludedHearings}}, ...scheduleDenied, orderBy: { startsAt: "asc" } },
-          stages: {
-            orderBy: { order: "asc" },
-            include: {
-              tasks: { ...scheduleDenied, orderBy: [{ completed: "asc" }, { dueAt: "asc" }, { createdAt: "asc" }] }
-            }
-          },
+          hearings: { where: { OR: [{ responsibility: null }, { responsibility: { state: "OPEN" } }] }, ...scheduleDenied, include: { responsibility: { select: { id: true, state: true } } }, orderBy: { startsAt: "asc" } },
           procedureParties: {
             orderBy: [{ standing: "asc" }, { ordinal: "asc" }],
             include: { party: true }
-          },
-          memos: { ...scheduleDenied, orderBy: [{ done: "asc" }, { createdAt: "desc" }] }
+          }
         }
       },
+      tasks: { ...scheduleDenied, include: { responsibility: { select: { state: true } } }, orderBy: [{ completed: "asc" }, { dueAt: "asc" }, { createdAt: "asc" }] },
       timelineEvents: {
-        ...(!businessAccess || session.user.role === "CUSTOM" ? { where: { eventType: { in: ["MATTER_CREATED", "PROCEDURE_ADDED", "STAGE_ADDED", "STAGE_REMOVED", "DEADLINE_ADDED", "HEARING_SCHEDULED", "TEAM_CHANGED", "MATTER_CLOSED", "MATTER_REOPENED", "MATTER_ON_HOLD", "MATTER_ARCHIVED"] } } } : {}),
+        ...(!businessAccess || session.user.role === "CUSTOM" ? { where: { eventType: { in: ["MATTER_CREATED", "PROCEDURE_ADDED", ...(scheduleAllowed ? ["DEADLINE_ADDED", "HEARING_SCHEDULED", "SERVICE_EVENT_REGISTERED", "SERVICE_EVENT_CORRECTED", "SERVICE_EVENT_VOIDED"] : []), "TEAM_CHANGED", "MATTER_CLOSED", "MATTER_REOPENED", "MATTER_ON_HOLD", "MATTER_ARCHIVED"] } } } : {}),
         orderBy: { occurredAt: "desc" }, take: 50
       }
     }
@@ -822,14 +774,30 @@ export async function getMatterById(id: string) {
   if (!matter) return null;
   // 收费字段属财务口径：无财务查看权的人（含案件成员）不下发金额与收费约定，
   // 避免随案件详情整包泄露（前端隐藏不等于没传）。
-  const canFinance = hasCustomPermission(session.user, "finance.read")
+  const canFinance = businessAccess && hasCustomPermission(session.user, "finance.read")
     && await assertCanAccessMatterFinance(session.user.id, session.user.role, id, session.user.rolePermissions).then(() => true).catch(() => false);
   const safeMatter = canFinance || !matter.intake
     ? matter
     : { ...matter, intake: { ...matter.intake, feeType: null, feeAmount: null, feeSchedule: null, feeNote: null, contingencyTerms: null } };
   const people = await withRoleNames([matter.owner, ...matter.members.map(member => member.user)]);
   const byId = new Map(people.map(user => [user.id, user]));
-  return { ...safeMatter, owner: byId.get(matter.owner.id)!, members: matter.members.map(member => ({ ...member, user: byId.get(member.user.id)! })) };
+  // 仅关联客户、没有当事人行的旧案，也须按客户档案权限提供证件，不能把密文显示为信用代码。
+  const { user } = session;
+  const clientIds = [...matter.clientLinks.map(link => link.client.id), ...(matter.primaryClient ? [matter.primaryClient.id] : [])];
+  const visibleClients = businessAccess && clientIds.length && hasCustomPermission(user, "clients.read")
+    ? await prisma.client.findMany({
+        where: { id: { in: clientIds }, deletedAt: null, AND: [clientVisibilityFilter(user.id, user.role, user.rolePermissions, user.managerAuthorized)] },
+        select: { id: true }
+      })
+    : [];
+  const visibleIds = new Set(visibleClients.map(c => c.id));
+  const identity = <T extends { id: string; idNumber: string | null }>(client: T) => ({
+    ...client, idNumber: visibleIds.has(client.id) ? decryptIdNumber(client.idNumber) || null : null
+  });
+  return { ...safeMatter,
+    primaryClient: matter.primaryClient && { ...identity(matter.primaryClient), idNumberBlind: null },
+    clientLinks: matter.clientLinks.map(link => ({ ...link, client: identity(link.client) })),
+    owner: byId.get(matter.owner.id)!, members: matter.members.map(member => ({ ...member, user: byId.get(member.user.id)! })) };
 }
 
 export async function createMatter(input: MatterCreateInput) {
@@ -901,6 +869,7 @@ export async function createMatter(input: MatterCreateInput) {
               contactName: p.contactName,
               enterpriseSocialCode: p.enterpriseSocialCode,
               enterpriseName: p.enterpriseName,
+              formerNames: p.partyType === "NATURAL_PERSON" ? [] : [...new Set((p.formerNames ?? []).map((s) => s.trim()).filter((s) => s.length > 0 && s !== p.name.trim()))],
               notes: p.notes
             })
           )
@@ -959,113 +928,161 @@ export async function createMatter(input: MatterCreateInput) {
  * - ownerId 改变时同步替换 MatterMember 中的 LEAD
  * - coLeadIds 和 assistantIds 覆盖式更新对应角色（不影响主办自动 LEAD）
  */
-export async function updateMatterTeam(input: {
+type TeamEdit = {
   matterId: string;
   ownerId: string;
   coLeadIds: string[];
   assistantIds: string[];
+};
+
+export async function updateMatterTeam(input: TeamEdit) {
+  return saveMatterDetails({ team: input });
+}
+
+export async function updateMatterBasicInfo(input: MatterUpdateBasicInput) {
+  return saveMatterDetails({ basic: input });
+}
+
+/** 统一编辑只提交一次。旧的单项入口也经过相同的权限、事务和审计。 */
+export async function saveMatterDetails(input: {
+  basic?: MatterUpdateBasicInput;
+  team?: TeamEdit;
+  procedure?: ProcedureEdit;
 }) {
-  const session = await requireSession("matters.write");
-  const matter = await prisma.matter.findUnique({
-    where: { id: input.matterId, deletedAt: null },
-    select: { id: true, ownerId: true, members: { select: { userId: true } } }
+  const { user } = await requireSession("matters.write");
+  const { team, procedure } = input;
+  const basic = input.basic && matterUpdateBasicSchema.parse(input.basic);
+  const proc = procedure && await prisma.matterProcedure.findUnique({
+    where: { id: procedure.procedureId }, select: { matterId: true }
   });
-  if (!matter) throw new ActionError("案件不存在");
-  await assertMatterWritable(input.matterId);
-  await assertCanOwnMatter(session.user.id, input.matterId, "只有当前主办律师可以修改承办团队");
-
-  await assertAssignableColleagues([input.ownerId, ...input.coLeadIds, ...input.assistantIds], matter.members.map((m) => m.userId));
-  if (input.ownerId !== matter.ownerId) await assertAssignableColleagues([input.ownerId]);
-
-  // 校验：coLeadIds / assistantIds 不能与 ownerId 重叠
-  const co = input.coLeadIds.filter((id) => id !== input.ownerId);
-  const ass = input.assistantIds.filter(
-    (id) => id !== input.ownerId && !co.includes(id)
-  );
-
-  await prisma.$transaction(async (tx) => {
-    await checkRoleMutation(tx, session.user, "matters.write");
-    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(72606101)`;
-    if(await responsibilityReady(tx)){
-      const current=await tx.matter.findUniqueOrThrow({where:{id:input.matterId},select:{ownerId:true,members:{select:{userId:true}}}});
-      if(current.ownerId!==input.ownerId)throw new ActionError("更换主办请使用「事项责任与交接」，由接收人确认后生效");
-      const retained=new Set([input.ownerId,...input.coLeadIds,...input.assistantIds]);
-      const removed=current.members.filter(m=>!retained.has(m.userId)).map(m=>m.userId);
-      if((await readWorkRows(tx)).some(w=>w.matterId===input.matterId&&w.state==='OPEN'&&(removed.includes(w.assigneeId)||Boolean(w.proposedAssigneeId&&removed.includes(w.proposedAssigneeId)))))throw new ActionError("拟移除成员仍有未完成或待接收事项，请先逐项交接");
-      if(await tx.matterProcedure.count({where:{matterId:input.matterId,status:{not:'CONCLUDED'},leadLawyerId:{in:removed}}}))throw new ActionError("拟移除成员仍负责未结程序，请先完成程序责任交接");
+  if (procedure && !proc) throw new ActionError("程序不存在");
+  const matterId = basic?.id ?? team?.matterId ?? proc?.matterId;
+  if (!matterId || (team && team.matterId !== matterId) || (proc && proc.matterId !== matterId)) {
+    throw new ActionError("请核对案件与程序");
+  }
+  if (procedure) await assertCanHandleMatter(user, matterId);
+  if (basic) {
+    await assertCanLeadMatter(user.id, matterId);
+    await assertCauseAllowedForMatter(matterId, basic.causeId);
+  }
+  if (team) await assertCanOwnMatter(user.id, matterId);
+  await prisma.$transaction(async tx => {
+    await checkRoleMutation(tx, user, "matters.write");
+    if (team) await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(72606101)`;
+    await tx.$queryRaw`SELECT id FROM "Matter" WHERE id = ${matterId} FOR UPDATE`;
+    await assertMatterWritable(matterId, { db: tx, actor: user });
+    if (procedure) await writeProcedure(tx, user, procedure, matterId);
+    if (basic) await writeBasic(tx, user, basic);
+    if (team) await writeTeam(tx, user, team);
+    const touchedParties = Boolean(
+      procedure && (procedure.updatedParties?.length || procedure.newProcedureParties?.length || procedure.procedureParties)
+    );
+    if (touchedParties && await intakeWorkflowReady(tx)) {
+      const state = await matterReviewState(tx, matterId);
+      if (state.queries.length > 0) {
+        const [latest] = await tx.$queryRaw<{ subjectFingerprint: string | null }[]>`
+          SELECT "subjectFingerprint" FROM "ConflictCheck" WHERE "matterId" = ${matterId} ORDER BY "checkedAt" DESC, id DESC LIMIT 1`;
+        if (!latest || latest.subjectFingerprint !== state.subjectFingerprint) {
+          await recordMatterReviewTx(tx, user.id, matterId);
+        }
+      }
     }
-    // 更新 Matter.ownerId
-    if (matter.ownerId !== input.ownerId) {
-      await tx.matter.update({
-        where: { id: input.matterId },
-        data: { ownerId: input.ownerId }
-      });
-    }
-
-    // 重建 MatterMember：先删除全部，再按新结构插入
-    await tx.matterMember.deleteMany({ where: { matterId: input.matterId } });
-
-    const rows = [
-      { matterId: input.matterId, userId: input.ownerId, role: "LEAD" as const },
-      ...co.map((uid) => ({
-        matterId: input.matterId,
-        userId: uid,
-        role: "CO_LEAD" as const
-      })),
-      ...ass.map((uid) => ({
-        matterId: input.matterId,
-        userId: uid,
-        role: "ASSISTANT" as const
-      }))
-    ];
-    await tx.matterMember.createMany({ data: rows, skipDuplicates: true });
-  });
-
-  await audit({
-    userId: session.user.id,
-    action: "MATTER_TEAM_UPDATE",
-    targetType: "Matter",
-    targetId: input.matterId,
-    detail: { ownerId: input.ownerId, coLeads: co.length, assistants: ass.length }
-  });
-
-  // v0.43 项4：写入案件动态时间线
-  await roleMutation(session.user, "matters.write", async roleDb => recordTimelineEvent(roleDb, {
-      matterId: input.matterId,
-      eventType: "TEAM_CHANGED",
-      title: "更新办案团队",
-      occurredAt: new Date(),
-      refType: "Matter",
-      refId: input.matterId
-    }));
-
-  await revalidateMatter(input.matterId);
+  }, { timeout: 20000 });
+  await revalidateMatter(matterId);
   return { ok: true };
 }
 
-// v0.27: 编辑案件基本信息（收案日期 readonly，状态走 lifecycle）
-export async function updateMatterBasicInfo(input: MatterUpdateBasicInput) {
-  const session = await requireSession("matters.write");
-  const data = matterUpdateBasicSchema.parse(input);
+async function writeTeam(tx: Prisma.TransactionClient, user: Editor, input: TeamEdit) {
+  const { matterId, ownerId } = input;
+  const matter = await tx.matter.findUnique({
+    where: { id: matterId, deletedAt: null },
+    select: { ownerId: true, members: { select: { userId: true, role: true } } }
+  });
+  if (!matter || matter.ownerId !== user.id) throw new ActionError("只有当前主办律师可以修改承办团队");
+  const co = [...new Set(input.coLeadIds)].filter(id => id !== ownerId);
+  const ass = [...new Set(input.assistantIds)].filter(id => id !== ownerId && !co.includes(id));
+  const rows = [
+    { matterId, userId: ownerId, role: "LEAD" as const },
+    ...co.map(userId => ({ matterId, userId, role: "CO_LEAD" as const })),
+    ...ass.map(userId => ({ matterId, userId, role: "ASSISTANT" as const }))
+  ];
+  const existing = new Map(matter.members.map(m => [m.userId, m.role]));
+  const changed = rows.filter(row => existing.get(row.userId) !== row.role);
+  const retained = new Set(rows.map(row => row.userId));
+  const removed = matter.members.filter(m => !retained.has(m.userId)).map(m => m.userId);
+  if (!changed.length && !removed.length && ownerId === matter.ownerId) return;
+  await assertAssignableColleagues([...retained], [...existing.keys()], tx);
+  if (await responsibilityReady(tx)) {
+    if (ownerId !== matter.ownerId) throw new ActionError("更换主办请使用「事项责任与交接」，由接收人确认后生效");
+    if (removed.length && (await readWorkRows(tx)).some(w => w.matterId === matterId && w.state === "OPEN" &&
+      (removed.includes(w.assigneeId) || (w.proposedAssigneeId && removed.includes(w.proposedAssigneeId))))) {
+      throw new ActionError("拟移除成员仍有未完成或待接收事项，请先逐项交接");
+    }
+    if (removed.length && await tx.matterProcedure.count({ where: { matterId, status: { not: "CONCLUDED" }, leadLawyerId: { in: removed } } })) {
+      throw new ActionError("拟移除成员仍负责未结程序，请先完成程序责任交接");
+    }
+  }
+  if (ownerId !== matter.ownerId) {
+    await assertAssignableColleagues([ownerId], [], tx);
+    await tx.matter.update({ where: { id: matterId }, data: { ownerId } });
+  }
+  if (removed.length) await tx.matterMember.deleteMany({ where: { matterId, userId: { in: removed } } });
+  for (const row of changed) {
+    await tx.matterMember.upsert({
+      where: { matterId_userId: { matterId, userId: row.userId } },
+      create: row, update: { role: row.role }
+    });
+  }
+  await auditTx(tx, {
+    userId: user.id, action: "MATTER_TEAM_UPDATE", targetType: "Matter", targetId: matterId,
+    detail: { ownerId, coLeads: co.length, assistants: ass.length }
+  });
+  await recordTimelineEvent(tx, {
+    matterId, eventType: "TEAM_CHANGED", title: "更新办案团队",
+    occurredAt: new Date(), refType: "Matter", refId: matterId
+  });
+}
 
-  const matter = await prisma.matter.findUnique({
+async function writeBasic(tx: Prisma.TransactionClient, user: Editor, data: MatterUpdateBasicInput) {
+  const matter = await tx.matter.findUnique({
     where: { id: data.id, deletedAt: null },
     select: {
       id: true,
       ownerId: true,
       title: true,
-      category: true,
+      members: { where: { userId: user.id, role: { in: ["LEAD", "CO_LEAD"] } }, select: { userId: true } },
+      firmCaseNo: true,
       teamAccessRestricted: true
     }
   });
   if (!matter) throw new ActionError("案件不存在");
-  await assertMatterWritable(data.id);
-  await assertCanLeadMatter(session.user.id, data.id, "只有案件主办/协办可以编辑案件基本信息");
-  await assertCauseAllowedForMatter(data.id, data.causeId);
+  if (matter.ownerId !== user.id && !matter.members.length) throw new ActionError("只有案件主办/协办可以编辑案件基本信息");
+  if (data.firmCaseNo && matter.firmCaseNo?.trim()) throw new ActionError("仅可补录缺失的所案号");
 
-  await roleMutation(session.user, "matters.write", async roleDb => roleDb.matter.update({
-    where: { id: data.id },
+  if (data.firmCaseNo && await tx.matter.findUnique({ where: { firmCaseNo: data.firmCaseNo }, select: { id: true } })) {
+    throw new ActionError("所案号已使用，请核对");
+  }
+  const customValues: Record<string, string> = {};
+  if (data.customValues) {
+    const defs = await tx.customFieldDef.findMany({
+      where: { entityType: "MATTER", enabled: true },
+      select: { key: true, label: true, required: true }
+    });
+    for (const def of defs) {
+      const value = data.customValues[def.key]?.trim();
+      if (def.required && !value) throw new ActionError(`「${def.label}」为必填项`);
+      if (value) customValues[def.key] = value;
+    }
+  }
+  const result = await tx.matter.updateMany({
+    where: {
+      id: data.id, deletedAt: null, status: { not: "ARCHIVED" },
+      ...(data.firmCaseNo ? { firmCaseNo: matter.firmCaseNo } : {}),
+      ...(data.intakeDate ? { intakeDate: null } : {})
+    },
     data: {
+      firmCaseNo: data.firmCaseNo, intakeDate: data.intakeDate,
+      ...(data.customValues ? { customValues } : {}),
       title: data.title,
       causeId: data.causeId ? data.causeId : null,
       causeFreeText: data.causeFreeText ? data.causeFreeText : null,
@@ -1078,14 +1095,16 @@ export async function updateMatterBasicInfo(input: MatterUpdateBasicInput) {
         ? { teamAccessRestricted: data.teamAccessRestricted }
         : {})
     }
-  }));
+  });
+  if (result.count !== 1) throw new ActionError("案件信息已变化，请刷新后重试");
 
-  await audit({
-    userId: session.user.id,
+  await auditTx(tx, {
+    userId: user.id,
     action: "MATTER_BASIC_UPDATE",
     targetType: "Matter",
     targetId: data.id,
     detail: {
+      firmCaseNo: data.firmCaseNo, intakeDate: data.intakeDate,
       titleBefore: matter.title,
       titleAfter: data.title,
       ...(data.teamAccessRestricted !== undefined &&
@@ -1095,8 +1114,9 @@ export async function updateMatterBasicInfo(input: MatterUpdateBasicInput) {
     }
   });
 
-  await revalidateMatter(data.id);
-  return { ok: true };
+  if (data.customValues) await auditTx(tx, {
+    userId: user.id, action: "MATTER_CUSTOM_VALUES", targetType: "Matter", targetId: data.id
+  });
 }
 
 export async function softDeleteMatter(id: string) {

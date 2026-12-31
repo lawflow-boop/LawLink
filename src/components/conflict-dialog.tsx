@@ -44,9 +44,10 @@ import { litigationStandingLabel, matterCategoryLabel, matterStatusLabel } from 
 import { matterHref } from "@/lib/matters/route";
 import { formatDate as fmtDate } from "@/lib/utils";
 import { actionErrorMessage } from "@/lib/action-error";
+import { CONFLICT_SELF_CHECK_NOTICE } from "@/lib/conflicts/self-check";
 
 type QueryRole = "CLIENT_PARTY" | "OPPOSING_PARTY" | "THIRD_PARTY";
-type QueryRow = { role: QueryRole; name: string; idNumber: string };
+type QueryRow = { role: QueryRole; name: string; idNumber: string; formerNamesText: string };
 
 type HitResult = {
   id: string;
@@ -60,7 +61,9 @@ type HitResult = {
   severity: ConflictSeverity;
   reason: string;
   matterInfo: {
-    matterId: string | null;
+    matterId?: string;
+    summary?: Omit<import("@/server/matters/summary").MatterSummary, "id">;
+    restricted?: boolean;
     canViewMatter: boolean;
     internalCode: string;
     title: string;
@@ -76,6 +79,8 @@ type HitResult = {
 
 type SameNameClient = { clientId: string; name: string };
 type IdMatchedClient = { clientId: string; name: string; idNumber: string };
+type ClientOwnershipNote = { clientName: string; matchedField: "name" | "idNumber"; ownerNames: string[]; note: string };
+type FirmMemberNote = { memberName: string; matchedField: "name" | "idNumber"; queryRole: string; note: string };
 
 // 墨案语义色（moan.css token 值；borderColor 需拼 alpha，故用 hex 字面值），与冲突检索页一致
 const severityStyle: Record<ConflictSeverity, { color: string; bg: string; label: string }> = {
@@ -101,8 +106,17 @@ const partyRoleLabel: Record<PartyRole, string> = {
   OTHER: "其他"
 };
 
-function emptyQuery(): QueryRow {
-  return { role: "CLIENT_PARTY", name: "", idNumber: "" };
+function splitFormer(raw: string, currentName: string): string[] {
+  const cur = currentName.trim();
+  return [...new Set(raw.split(/[、，,;；/\n]+/).map((x) => x.trim()).filter((x) => x.length > 0 && x !== cur))];
+}
+
+function emptyQuery(role: QueryRole = "OPPOSING_PARTY"): QueryRow {
+  return { role, name: "", idNumber: "", formerNamesText: "" };
+}
+
+function defaultQueries(): QueryRow[] {
+  return [emptyQuery("CLIENT_PARTY"), emptyQuery("OPPOSING_PARTY")];
 }
 
 export function ConflictDialog({
@@ -113,23 +127,35 @@ export function ConflictDialog({
   onOpenChange: (o: boolean) => void;
 }) {
   const [isPending, startTransition] = useTransition();
-  const [queries, setQueries] = useState<QueryRow[]>([emptyQuery()]);
+  const [queries, setQueries] = useState<QueryRow[]>(defaultQueries);
   const [results, setResults] = useState<HitResult[] | null>(null);
   const [sameName, setSameName] = useState<SameNameClient[]>([]);
   const [idMatched, setIdMatched] = useState<IdMatchedClient[]>([]);
+  const [ownershipNotes, setOwnershipNotes] = useState<ClientOwnershipNote[]>([]);
+  const [memberNotes, setMemberNotes] = useState<FirmMemberNote[]>([]);
   const [hasRun, setHasRun] = useState(false);
 
   function reset() {
-    setQueries([emptyQuery()]);
+    setQueries(defaultQueries());
     setResults(null);
     setSameName([]);
     setIdMatched([]);
+    setOwnershipNotes([]);
+    setMemberNotes([]);
     setHasRun(false);
   }
 
   function handleRun() {
     const cleaned = queries
-      .map((q) => ({ role: q.role, name: q.name.trim(), idNumber: q.idNumber.trim() }))
+      .map((q) => {
+        const formerNames = splitFormer(q.formerNamesText, q.name);
+        return {
+          role: q.role,
+          name: q.name.trim() || formerNames[0] || "",
+          idNumber: q.idNumber.trim(),
+          ...(formerNames.length > 0 ? { formerNames } : {})
+        };
+      })
       .filter((q) => q.name || q.idNumber);
     if (cleaned.length === 0) {
       toast.warning("请至少填写一个姓名或证件号");
@@ -142,6 +168,8 @@ export function ConflictDialog({
         setResults(res.hits);
         setSameName(res.sameNameClients ?? []);
         setIdMatched(res.idMatchedClients ?? []);
+        setOwnershipNotes(res.clientOwnershipNotes ?? []);
+        setMemberNotes(res.firmMemberNotes ?? []);
         setHasRun(true);
         const extra =
           res.idMatchedClients?.length || res.sameNameClients?.length
@@ -175,7 +203,7 @@ export function ConflictDialog({
             冲突预检
           </DialogTitle>
           <DialogDescription className="text-xs">
-            填入姓名或证件号（至少一项），快速了解本所历史案件与在办收案中是否有相关记录；预检不出结论
+            填入姓名 / 名称、曾用名或证件号（至少一项），快速了解本所历史案件与已送审的待审批收案中是否有相关记录；预检不出结论
           </DialogDescription>
         </DialogHeader>
 
@@ -264,6 +292,19 @@ export function ConflictDialog({
                       </Button>
                     )}
                   </div>
+                  <div className="col-span-11 col-start-2">
+                    <Input
+                      value={q.formerNamesText}
+                      onChange={(e) =>
+                        setQueries((qs) =>
+                          qs.map((row, i) => (i === idx ? { ...row, formerNamesText: e.target.value } : row))
+                        )
+                      }
+                      placeholder="企业曾用名（选填，多个用顿号「、」或逗号分隔）"
+                      aria-label="企业曾用名"
+                      className="h-8 bg-background text-xs"
+                    />
+                  </div>
                 </div>
               ))}
             </div>
@@ -339,6 +380,49 @@ export function ConflictDialog({
             </section>
           )}
 
+          {/* 近亲属 / 利害关系自查固定提醒（纯静态，非阻断） */}
+          {hasRun && (
+            <section className="rounded-md border border-border bg-muted/30 p-3">
+              <div className="flex items-start gap-2 text-xs text-muted-foreground">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <p>{CONFLICT_SELF_CHECK_NOTICE}</p>
+              </div>
+            </section>
+          )}
+
+          {/* 本所成员本人利害关系提示（P0，非阻断，须核对） */}
+          {hasRun && memberNotes.length > 0 && (
+            <section className="rounded-md border border-[var(--amber-line)] bg-[var(--amber-bg)] p-3">
+              <div className="flex items-center gap-2 text-xs text-[var(--amber)]">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                检索主体疑似本所成员本人（{memberNotes.length} 项），须核对是否本人利害关系，非自动阻断
+              </div>
+              <div className="mt-2 space-y-1">
+                {memberNotes.map((n, i) => (
+                  <p key={i} className="text-[11px] text-foreground/85">
+                    {n.note}
+                    <span className="ml-1 text-muted-foreground">（{n.matchedField === "idNumber" ? "证件号一致" : "同名，需核对"}）</span>
+                  </p>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* 所内业务协调 */}
+          {hasRun && ownershipNotes.length > 0 && (
+            <section className="rounded-md border border-[#1E56C8]/30 bg-[#1E56C8]/10 p-3">
+              <div className="flex items-center gap-2 text-xs text-[#1E56C8]">
+                <Info className="h-3.5 w-3.5" />
+                所内承办关系（{ownershipNotes.length} 项）
+              </div>
+              <div className="mt-2 space-y-1">
+                {ownershipNotes.map((n, i) => (
+                  <p key={i} className="text-[11px] text-foreground/85">{n.note}</p>
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* 结果 */}
           {hasRun && (
             <section>
@@ -384,7 +468,7 @@ export function ConflictDialog({
                               </span>
                               <span className="text-xs text-muted-foreground">·</span>
                               <span className="text-xs text-muted-foreground">
-                                {h.hitType === "IN_PROGRESS_INTAKE" ? "在办收案" : h.hitType === "HISTORICAL_CLIENT" ? "历史客户" : "历史案件"}
+                                {h.hitType === "FIRM_MEMBER" ? "本所成员" : h.hitType === "IN_PROGRESS_INTAKE" ? "待审批收案" : h.hitType === "HISTORICAL_CLIENT" ? "历史客户" : "历史案件"}
                               </span>
                             </div>
                             <p className="mt-1 text-sm">{h.reason}</p>
@@ -430,8 +514,17 @@ function MatterContext({ info, hit }: { info: NonNullable<HitResult["matterInfo"
         <Briefcase className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="font-mono text-[10px] text-muted-foreground">{info.internalCode}</span>
         <span className="min-w-0 truncate font-medium text-foreground">{info.title}</span>
+        {info.restricted && <span className="badge b-slate">受限</span>}
       </div>
       <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-muted-foreground">
+        {info.summary && <>
+          <Field label="所案号">{info.summary.firmCaseNo}</Field>
+          <Field label="法院案号">{info.summary.caseNumbers.join("、") || "—"}</Field>
+          <Field label="经办律师">{info.summary.lawyers.join("、") || "—"}</Field>
+          <Field label="团队">{info.summary.teams.join("、") || "—"}</Field>
+          <Field label="客户">{info.summary.clients.join("、") || "—"}</Field>
+          <Field label="对方">{info.summary.opponents.join("、") || "—"}</Field>
+        </>}
         <Field label="系统收案">{formatDate(info.intakeDate)}</Field>
         <Field label="当前状态">{matterStatusLabel[info.status]}</Field>
         <Field label="案由/类型">{causeOrCategory}</Field>

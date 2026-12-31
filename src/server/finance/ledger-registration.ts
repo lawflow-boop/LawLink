@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { billingRegistrationInput, receiptRegistrationInput, billingSignInput, conditionInput, type BillingRegistration, type ReceiptRegistration } from "@/lib/finance/registration";
 import type { MoneyKind } from "@/lib/finance/ledger-labels";
-import { requireFinanceLedger } from "./ledger-storage";
+import { readIssuedInvoices, requireFinanceLedger } from "./ledger-storage";
 import { assertLedgerWrite } from "./ledger-access";
 import { auditTx } from "@/server/audit";
 import { assertMatterReviewCurrent } from "@/server/conflicts/matter-review";
@@ -51,14 +51,24 @@ export async function registerReceiptTx(db:Prisma.TransactionClient,userId:strin
   const data=receiptRegistrationInput.parse(input);
   await requireFinanceLedger(db);
   await assertLedgerWrite(db,userId,data.matterId,"finance.write");
+  let invoiceNo: string | null = null;
+  if (data.invoiceId) {
+    if (data.moneyKind !== "LAWYER_FEE") throw new ActionError("仅律师费实收可参考发票");
+    const [invoice] = await readIssuedInvoices(db, [data.matterId], data.invoiceId);
+    if (!invoice?.invoiceNo?.trim() || !invoice.amount.gt(invoice.linked)) {
+      throw new ActionError("请选择本案已开具且尚有未关联金额的发票");
+    }
+    // 只留登记参考号，财务确认到账后仍须独立核对并分配票款。
+    invoiceNo = invoice.invoiceNo;
+  }
   if(data.billingId) {
     const [billing]=await db.$queryRaw<{matterId:string;moneyKind:string}[]>`SELECT "matterId","moneyKind"::text FROM "Billing" WHERE id=${data.billingId} FOR SHARE`;
     if(!billing || billing.matterId!==data.matterId || billing.moneyKind!==data.moneyKind)throw new ActionError("来源合同须属于本案且款项性质相同");
   }
   const id=randomUUID();
-  await db.$executeRaw`INSERT INTO "FeeEntry" (id,"matterId","billingId",type,amount,"moneyKind","occurredAt","payerOrPayee",note,"recordedById","confirmState","updatedAt") VALUES
-    (${id},${data.matterId},${data.billingId??null},'RECEIVED',${new Prisma.Decimal(data.amount)},${data.moneyKind}::"MoneyKind",${data.occurredAt},${data.payerOrPayee??null},${data.note??null},${userId},'PENDING',NOW())`;
-  await auditTx(db,{userId,action:"FEE_ENTRY_SUBMIT",targetType:"FeeEntry",targetId:id,detail:{matterId:data.matterId,amount:String(data.amount),moneyKind:data.moneyKind,pendingConfirm:true}});
+  await db.$executeRaw`INSERT INTO "FeeEntry" (id,"matterId","billingId","invoiceNo",type,amount,"moneyKind","occurredAt","payerOrPayee",note,"recordedById","confirmState","updatedAt") VALUES
+    (${id},${data.matterId},${data.billingId??null},${invoiceNo},'RECEIVED',${new Prisma.Decimal(data.amount)},${data.moneyKind}::"MoneyKind",${data.occurredAt},${data.payerOrPayee??null},${data.note??null},${userId},'PENDING',NOW())`;
+  await auditTx(db,{userId,action:"FEE_ENTRY_SUBMIT",targetType:"FeeEntry",targetId:id,detail:{matterId:data.matterId,amount:String(data.amount),moneyKind:data.moneyKind,pendingConfirm:true,referenceInvoiceId:data.invoiceId??null}});
   const receivers=await db.user.findMany({where:{active:true,OR:[{role:"FINANCE"},{role:"CUSTOM",roleDefinition:{active:true,permissions:{some:{permissionKey:"finance.confirm",scope:"ALL"}}}}]},select:{id:true}});
   if(receivers.length)await db.notification.createMany({data:receivers.map(r=>({userId:r.id,type:"SYSTEM" as const,title:"有实收待确认",content:`新登记实收 ¥${data.amount}，请核对到账后确认`,href:`/finance/reconciliation?matterId=${data.matterId}`,refType:"FeeEntry",refId:id}))});
   return {id,matterId:data.matterId};
@@ -120,6 +130,7 @@ export async function confirmDueConditionTx(db:Prisma.TransactionClient,userId:s
 export async function registerExpenseTx(db:Prisma.TransactionClient,userId:string,input:ReceiptRegistration) {
   const data=receiptRegistrationInput.parse(input);
   await requireFinanceLedger(db);await assertLedgerWrite(db,userId,data.matterId,"finance.write");
+  if(data.invoiceId)throw new ActionError("支出不能参考收款发票");
   if(data.billingId)throw new ActionError("支出请按案件登记，不关联收费合同");
   const id=randomUUID();
   await db.$executeRaw`INSERT INTO "FeeEntry" (id,"matterId",type,amount,"moneyKind","occurredAt","payerOrPayee",note,"recordedById","confirmState","updatedAt") VALUES (${id},${data.matterId},'COST',${new Prisma.Decimal(data.amount)},${data.moneyKind}::"MoneyKind",${data.occurredAt},${data.payerOrPayee??null},${data.note??null},${userId},'CONFIRMED',NOW())`;

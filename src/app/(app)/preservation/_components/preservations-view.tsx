@@ -91,10 +91,10 @@ export function PreservationsView({
   useTopbarAction({ label: "新建保全", onClick: () => setCreateOpen(true) }, []);
 
   return (
-    <div className="space-y-5">
+    <div className="oa-preservations space-y-4">
       <PageHeader className="!mb-0" title="财产保全" sub="按被保全人及财产跟踪保全期限，到期前持续提醒" />
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="card oa-kpis">
         <KpiCard label="生效保全" value={activeCount} />
         <KpiCard label="累计保全金额" value={formatCurrency(totalAmount)} />
         <KpiCard label="30天内到期" value={expiring30} tone="warn" />
@@ -129,8 +129,8 @@ export function PreservationsView({
 
 function KpiCard({ label, value, tone }: { label: string; value: string | number; tone?: "warn" | "danger" }) {
   return (
-    <div className="ll-surface p-3">
-      <div className="text-[11px] text-muted-foreground">{label}</div>
+    <div className="card p-3">
+      <div className="text-xs text-muted-foreground">{label}</div>
       <div className={cn("mt-1 text-lg font-semibold tabular", tone === "danger" && "text-destructive", tone === "warn" && "text-[var(--amber)]")}>{value}</div>
     </div>
   );
@@ -150,12 +150,12 @@ function CaseCard({ caseData: cs, expanded, onToggle, matters, users }: { caseDa
   return (
     <div className="ll-surface">
       <div className="flex items-center gap-3 px-4 py-3">
-        <button type="button" onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+        <button type="button" onClick={onToggle} aria-expanded={expanded} className="flex min-w-0 flex-1 items-center gap-3 text-left">
           {expanded ? <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />}
           <Shield className="h-4 w-4 shrink-0 text-primary" strokeWidth={1.8} />
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-medium truncate">{cs.matter ? cs.matter.title : "未关联案件"}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium break-words">{cs.matter ? cs.matter.title : "未关联案件"}</span>
               <span className="shrink-0 rounded border px-1.5 py-0.5 text-[10px] text-primary border-primary/30 bg-primary/5">{PRES_TYPE_CN[cs.type]}</span>
               {expiryInfo && <span className={cn("shrink-0 text-[10px] font-medium", expiryInfo.tone === "danger" ? "text-destructive" : expiryInfo.tone === "warn" ? "text-[var(--amber)]" : "text-muted-foreground")}>{expiryInfo.label}</span>}
             </div>

@@ -4,6 +4,7 @@ const { db } = vi.hoisted(() => ({ db: {
   user: { findUnique: vi.fn(), findMany: vi.fn() }, systemSetting: { findUnique: vi.fn() },
   sealTypeConfig: { findUnique: vi.fn() }, sealPurposeConfig: { findUnique: vi.fn() },
   approvalPermissionRule: { findMany: vi.fn() }, intake: { findUniqueOrThrow: vi.fn() },
+  team: { findMany: vi.fn() },
   $queryRaw: vi.fn(), $transaction: vi.fn(), auditLog: { create: vi.fn() }
 } }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -20,6 +21,7 @@ beforeEach(() => {
   db.sealTypeConfig.findUnique.mockResolvedValue({ enabled: true, requiresLegalRep: true, approverRoles: ["LAWYER"] });
   db.sealPurposeConfig.findUnique.mockResolvedValue({ active: true, allowedSealTypes: ["LEGAL_REP_SEAL"] });
   db.intake.findUniqueOrThrow.mockResolvedValue({ category: "CRIMINAL", createdById: "applicant" });
+  db.team.findMany.mockResolvedValue([]);
   db.$transaction.mockImplementation(fn => fn(db));
 });
 describe("审批鉴权服务", () => {
@@ -99,14 +101,17 @@ describe("审批鉴权服务", () => {
   it("从数据库读取案件类别，不接受客户端伪造范围", async () => {
     expect(await canApproveItem("reviewer", "INTAKE_APPROVE", "intake-id")).toBe(false);
   });
-  it.each(["LAWYER", "PRINCIPAL_LAWYER"])("%s 不能越过法定代表人章限制", async role => {
+  it.each(["LAWYER", "PRINCIPAL_LAWYER"])("律所主任章不再硬锁法定代表人，获授权限组规则的 %s 均可审批（停用章种仍拒）", async role => {
     db.user.findUnique.mockResolvedValue({ active: true, role });
     const seal: ApprovalContext = { ...context, action: "SEAL_APPROVE", sealType: "LEGAL_REP_SEAL", purposeId: "p" };
     db.approvalPermissionRule.findMany.mockResolvedValue([{ ...rule, action: "SEAL_APPROVE", allSealPurposes: true, sealTypes: ["LEGAL_REP_SEAL"] }]);
-    expect(await canApproveContext("reviewer", seal)).toBe(false);
+    expect(await canApproveContext("reviewer", seal)).toBe(true);
     expect(await canApproveContext("legal-rep", seal)).toBe(true);
+    db.approvalPermissionRule.findMany.mockResolvedValue([]);
+    expect(await canApproveContext("reviewer", seal)).toBe(false);
+    db.approvalPermissionRule.findMany.mockResolvedValue([{ ...rule, action: "SEAL_APPROVE", allSealPurposes: true, sealTypes: ["LEGAL_REP_SEAL"] }]);
     db.sealTypeConfig.findUnique.mockResolvedValue({ enabled: false });
-    expect(await canApproveContext("legal-rep", seal)).toBe(false);
+    expect(await canApproveContext("reviewer", seal)).toBe(false);
   });
   it("未分类或事项停用的用章申请拒绝授权", async () => {
     const seal: ApprovalContext = { ...context, action: "SEAL_APPROVE", sealType: "LEGAL_REP_SEAL", purposeId: "p" };

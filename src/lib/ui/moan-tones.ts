@@ -4,7 +4,7 @@
  * red 只表达风险或阻断；amber 临期/待办；bronze 归档金线。
  * 页面只取语义色调，不自行判断颜色。
  */
-import type { DocumentSourceOrigin, MatterStatus } from "@prisma/client";
+import type { DocumentSourceOrigin, MatterCategory, MatterStatus } from "@prisma/client";
 
 export type MoanTone = "teal" | "blue" | "green" | "amber" | "red" | "violet" | "slate" | "bronze";
 
@@ -83,4 +83,25 @@ export function approvalActionTone(action: string): MoanTone {
   if (action.includes("ARCHIVE")) return "slate";
   if (action.includes("DOCUMENT")) return "violet";
   return "slate";
+}
+
+/** 案件列表案类方印：无详情可见权（null/undefined）统一回落石板灰，不越界透露案类 */
+export function matterCategoryTone(category: MatterCategory | null | undefined): MoanTone {
+  switch (category) {
+    case "CIVIL_COMMERCIAL":
+      return "blue";
+    case "LABOR_ARBITRATION":
+    case "COMMERCIAL_ARBITRATION":
+      return "teal";
+    case "CRIMINAL":
+      return "amber";
+    case "ADMINISTRATIVE":
+      return "bronze";
+    case "LEGAL_COUNSEL":
+    case "SPECIAL_PROJECT":
+      return "violet";
+    case "NON_LITIGATION":
+    default:
+      return "slate";
+  }
 }

@@ -217,7 +217,7 @@ export function DeadlineRulesCard({ rules, rail, headerActions }: { rules: Admin
             </div>
           </div>
           <div className="mo-scroll-x">
-            <table className="table rtable" style={{ minWidth: 760, tableLayout: "fixed" }}>
+            <table data-stack="" className="table rtable" style={{ minWidth: 760, tableLayout: "fixed" }}>
               <thead>
                 <tr>
                   <th style={{ width: "27%" }}>规则名称</th>
@@ -239,21 +239,21 @@ export function DeadlineRulesCard({ rules, rail, headerActions }: { rules: Admin
                     onClick={() => setSelectedId(rule.id)}
                     aria-selected={rule.id === selectedId}
                   >
-                    <td>
+                    <td data-label="规则名称">
                       <div className="rule-name">{rule.name}</div>
                       <div className="rule-meta truncate" title={`${rule.code} · ${rule.legalBasis}`}>
                         {rule.isBuiltIn ? "内置" : "自定义"} · {CATEGORY_CN[rule.category] ?? rule.category}
                         {rule.verifiedAt ? <span style={{ color: "var(--green)", fontWeight: 600 }}> · 法条已核验</span> : <span> · 法条未核验</span>}
                       </div>
                     </td>
-                    <td><span className="badge b-white max-w-full truncate" title={procedureScope(rule)}>{procedureScope(rule)}</span></td>
-                    <td className="t-sm">{rule.triggerLabel}</td>
-                    <td>
+                    <td data-label="适用程序"><span className="badge b-white max-w-full truncate" title={procedureScope(rule)}>{procedureScope(rule)}</span></td>
+                    <td data-label="起算事件" className="t-sm">{rule.triggerLabel}</td>
+                    <td data-label="期限">
                       <div className="num-md whitespace-nowrap">{rule.periodValue} {UNIT_CN[rule.periodUnit]}</div>
                       <span className="offset-chip" style={{ marginTop: 3, display: "inline-block" }}>{rule.periodUnit === "DAYS" ? "自然日" : "对应日"}</span>
                     </td>
-                    <td><OffsetChips remindDays={rule.remindDays} /></td>
-                    <td onClick={(e) => e.stopPropagation()}>
+                    <td data-label="预警阶梯"><OffsetChips remindDays={rule.remindDays} /></td>
+                    <td data-label="状态" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-0.5">
                         <Switch checked={rule.enabled} disabled={pending} onCheckedChange={(v) => toggle(rule, v)} aria-label={rule.enabled ? `停用 ${rule.name}` : `启用 ${rule.name}`} />
                         <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => openEdit(rule)} aria-label={`编辑 ${rule.name}`}><Pencil /></button>

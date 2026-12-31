@@ -1,3 +1,4 @@
+import { currentContract } from "./contract-scope";
 /** 合同版本链与应收调整，调用方使用 Serializable。 */
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -119,6 +120,8 @@ export async function bindContractScopeTx(db:Prisma.TransactionClient,userId:str
  await auditTx(db,{userId,action:'BILLING_SCOPE_CONFIRM',targetType:'Billing',targetId:d.billingId,detail:{matterId:b.matterId,procedureId:d.procedureId,state:d.state,note:d.note,previousRevision:d.revision}});return {matterId:b.matterId};
 }
 export async function assertProcedureCovered(db:Prisma.TransactionClient,procedureId:string){
- const [r]=await db.$queryRaw<{count:bigint}[]>`SELECT COUNT(*) AS count FROM "BillingProcedureScope" s JOIN "Billing" b ON b.id=s."billingId" WHERE s."procedureId"=${procedureId} AND s.state='COVERED' AND b.status='ACTIVE' AND b."signedAt" IS NOT NULL AND b."amendmentType"<>'TERMINATION' AND NOT EXISTS(SELECT 1 FROM "Billing" newer WHERE newer."sourceBillingId"=b.id AND newer.status='ACTIVE')`;
- if(!Number(r.count))throw new ActionError('本程序尚无有效委托覆盖，请在财务的合同范围中确认条款或零收费依据');
+ const covered = await db.billingProcedureScope.count({
+   where: { procedureId, state:"COVERED", billing:currentContract }
+ });
+ if (!covered)throw new ActionError('本程序尚无有效委托覆盖，请在财务的合同范围中确认条款或零收费依据');
 }

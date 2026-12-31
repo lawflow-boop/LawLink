@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Archive, ArrowDownUp, ChevronDown, Columns3, Download, Search } from "lucide-react";
+import { Archive, ArrowDownUp, ListFilter, Columns3, Download, Search } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,7 +23,7 @@ import { cn } from "@/lib/utils";
 import { useTopbarAction } from "@/components/layout/topbar-action";
 
 type Tab = "intake" | "active" | "archived" | "revision" | "all";
-type SortBy = "hearing" | "intakeDate" | "claimAmount" | "archivedAt";
+type SortBy = "intakeDate";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "all", label: "全部" },
@@ -35,16 +35,8 @@ const TABS: { key: Tab; label: string }[] = [
 
 const CATEGORIES: (MatterCategory | "ALL")[] = ["ALL", "CIVIL_COMMERCIAL", "LABOR_ARBITRATION", "COMMERCIAL_ARBITRATION", "CRIMINAL", "ADMINISTRATIVE", "NON_LITIGATION", "LEGAL_COUNSEL", "SPECIAL_PROJECT"];
 
-const SORTS: { value: SortBy; label: string }[] = [
-  { value: "intakeDate", label: "按收案时间" },
-  { value: "hearing", label: "按开庭时间" },
-  { value: "claimAmount", label: "按标的金额" },
-  { value: "archivedAt", label: "按归档时间" }
-];
-
-
 export function MattersViewV4({
-  tab,
+  tab, canIntake, canCreate,
   matterData,
   intakeData,
   clientOptions,
@@ -55,7 +47,7 @@ export function MattersViewV4({
   autoOpenIntake,
   initialClientId
 }: {
-  tab: Tab;
+  tab: Tab; canIntake: boolean; canCreate: boolean;
   matterData?: { items: MatterRow[]; total: number; page: number; pageSize: number };
   intakeData?: { items: IntakeRow[]; total: number; page: number; pageSize: number };
   clientOptions: { id: string; name: string; type: "INDIVIDUAL" | "COMPANY" | "ORGANIZATION" }[];
@@ -81,7 +73,7 @@ export function MattersViewV4({
   const [, startTransition] = useTransition();
   const [wizardOpen, setWizardOpen] = useState(Boolean(autoOpenIntake));
   const [searchInput, setSearchInput] = useState(initialFilters.search);
-  useTopbarAction({ label: "新建收案", onClick: () => setWizardOpen(true) }, []);
+  useTopbarAction(canCreate ? { label: "新建收案", onClick: () => setWizardOpen(true) } : "none", [canCreate]);
 
   const f = initialFilters;
   const data = tab === "intake" || tab === "revision" ? intakeData : matterData;
@@ -100,14 +92,14 @@ export function MattersViewV4({
     const search = o.search !== undefined ? String(o.search) : searchInput;
     if (search) p.set("search", search);
     const cat = o.category !== undefined ? String(o.category) : f.category;
-    if (cat && cat !== "ALL") p.set("category", cat);
+    if ((t === "intake" || t === "revision") && cat && cat !== "ALL") p.set("category", cat);
     const st = o.status !== undefined ? String(o.status) : f.status;
     if (st && st !== "ALL" && t === "all") p.set("status", st);
     const from = o.from !== undefined ? String(o.from) : f.from;
     const to = o.to !== undefined ? String(o.to) : f.to;
     if (from) p.set("from", from);
     if (to) p.set("to", to);
-    const sb = (o.sortBy as SortBy) ?? f.sortBy ?? (t === "archived" ? "archivedAt" : t === "active" ? "hearing" : "intakeDate");
+    const sb = "intakeDate";
     p.set("sortBy", sb);
     p.set("sortDir", (o.sortDir as "asc" | "desc") ?? f.sortDir ?? "desc");
     const pg = o.page ?? 1;
@@ -147,7 +139,10 @@ export function MattersViewV4({
   useEffect(() => {
     try {
       const saved = JSON.parse(window.localStorage.getItem("ll:matters:columns") ?? "null");
-      if (Array.isArray(saved)) setColumns(saved.filter((k) => MATTER_COLUMNS.some((c) => c.key === k)));
+      if (Array.isArray(saved)) {
+        const filtered = saved.filter((k) => MATTER_COLUMNS.some((c) => c.key === k));
+        if (filtered.length > 0 || saved.length === 0) setColumns(filtered);
+      }
     } catch {
       /* 本地偏好不可用时使用默认列 */
     }
@@ -163,12 +158,15 @@ export function MattersViewV4({
       return next;
     });
   }
-  const currentSort = f.sortBy ?? (tab === "archived" ? "archivedAt" : tab === "active" ? "hearing" : "intakeDate");
-  const sortOptions = SORTS.filter((o) => (o.value === "archivedAt" ? tab === "archived" : o.value === "hearing" ? tab === "active" || tab === "all" : !(o.value === "claimAmount" && tab === "archived")));
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [dateError, setDateError] = useState("");
+  useEffect(() => { setSearchInput(initialFilters.search); }, [initialFilters.search]);
+  const selectedOwner = colleagues.find(c => c.id === f.ownerId);
+  const filterCount = [f.from, f.to, f.ownerId].filter(Boolean).length;
   const scopeLabel: Record<string, string> = { all: "全部可见", mine: "我经办", team: "按团队" };
 
   return (
-    <div className="mo-list">
+    <div className="mo-list oa-matter-index">
       <PageHeader
         title="案件"
         sub={<>共 <b>{tabCounts?.all ?? total}</b> 件 · 当前范围「{TABS.find((t) => t.key === tab)?.label}」<b>{total}</b> 件 · 每页 {pageSize} 条</>}
@@ -192,7 +190,7 @@ export function MattersViewV4({
 
       <Segmented
         className="mb-3"
-        items={TABS.map((t) => ({ key: t.key, label: t.label, count: typeof tabCounts?.[t.key] === "number" ? tabCounts[t.key] : null }))}
+        items={TABS.filter(t => canIntake || !["revision", "intake"].includes(t.key)).map((t) => ({ key: t.key, label: t.label, count: typeof tabCounts?.[t.key] === "number" ? tabCounts[t.key] : null }))}
         value={tab}
         onChange={(key) => go({ tab: key, page: 1 })}
       />
@@ -200,52 +198,54 @@ export function MattersViewV4({
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <form className="mo-toolbar-input" onSubmit={(e) => { e.preventDefault(); go({ search: searchInput, page: 1 }); }}>
           <Search aria-hidden />
-          <input value={searchInput} onChange={(e) => setSearchInput(e.target.value)} placeholder="按名称、案号、当事人搜索" aria-label="搜索案件" />
+          <input value={searchInput} onChange={(e) => setSearchInput(e.target.value)} placeholder="搜索案号、案件、当事人、法院或电话" aria-label="搜索案件" />
         </form>
-        <FilterSelect label="案件类别" value={f.category !== "ALL" ? f.category : undefined} options={CATEGORIES.filter((c) => c !== "ALL").map((c) => ({ value: c, label: matterCategoryLabel[c as MatterCategory] }))} onChange={(v) => go({ category: v ?? "ALL", page: 1 })} />
+        {isIntakeTab && <FilterSelect label="案件类别" value={f.category !== "ALL" ? f.category : undefined} options={CATEGORIES.filter((c) => c !== "ALL").map((c) => ({ value: c, label: matterCategoryLabel[c as MatterCategory] }))} onChange={(v) => go({ category: v ?? "ALL", page: 1 })} />}
         {f.scope === "team" && readableTeams.length > 0 ? (
-          <FilterSelect label="团队" value={f.teamId} allLabel="全部获权团队" options={readableTeams.map((t) => ({ value: t.id, label: t.name }))} onChange={(v) => go({ teamId: v ?? "", page: 1 })} />
+          <FilterSelect label="团队" value={f.teamId} allLabel="当前所在团队" options={readableTeams.map((t) => ({ value: t.id, label: t.name }))} onChange={(v) => go({ teamId: v ?? "", ownerId: "", page: 1 })} />
         ) : null}
-        <FilterSelect label="主办" value={f.ownerId} options={colleagues.map((u) => ({ value: u.id, label: u.name }))} onChange={(v) => go({ ownerId: v ?? "", page: 1 })} />
-        <FilterSelect label="范围" clearable={false} value={f.scope ?? "all"} options={Object.entries(scopeLabel).map(([value, label]) => ({ value, label }))} onChange={(v) => go({ scope: v ?? "all", teamId: "", page: 1 })} />
+
+        <FilterSelect label="范围" clearable={false} value={f.scope ?? "all"} options={Object.entries(scopeLabel).map(([value, label]) => ({ value, label }))} onChange={(v) => go({ scope: v ?? "all", teamId: "", ownerId: "", page: 1 })} />
         {showStatus ? (
           <FilterSelect label="状态" value={f.status && f.status !== "ALL" ? f.status : undefined} options={[{ value: "active", label: "办理中" }, { value: "closed", label: "已结案" }, { value: "archived", label: "已归档" }]} onChange={(v) => go({ status: v ?? "ALL", page: 1 })} />
         ) : null}
-        <Popover>
+        <Popover open={filtersOpen} onOpenChange={v => { setDateError(""); setFiltersOpen(v); }}>
           <PopoverTrigger asChild>
-            <button type="button" className={cn("mo-filter-btn", (f.from || f.to) && "on")}>
-              收案日期
-              {f.from || f.to ? <span className="fv font-mono">{f.from ?? "…"} ~ {f.to ?? "…"}</span> : <ChevronDown aria-hidden />}
+            <button type="button" className={cn("mo-filter-btn", filterCount > 0 && "on")}>
+              <ListFilter aria-hidden />筛选{filterCount > 0 && ` · ${filterCount}`}
             </button>
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-72">
-            <div className="space-y-2.5">
-              <label className="block text-[12px] text-[var(--t-secondary)]">
-                起
-                <Input type="date" defaultValue={f.from ?? ""} onChange={(e) => go({ from: e.target.value, page: 1 })} className="mt-1" />
-              </label>
-              <label className="block text-[12px] text-[var(--t-secondary)]">
-                止
-                <Input type="date" defaultValue={f.to ?? ""} onChange={(e) => go({ to: e.target.value, page: 1 })} className="mt-1" />
-              </label>
-              {f.from || f.to ? (
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => go({ from: "", to: "", page: 1 })}>清除日期</button>
-              ) : null}
-            </div>
+          <PopoverContent align="start" className="w-[min(360px,calc(100vw-32px))]">
+            <form className="oa-filters" onSubmit={event => {
+              event.preventDefault();
+              const values = new FormData(event.currentTarget);
+              const from = String(values.get("from") || "");
+              const to = String(values.get("to") || "");
+              if (from && to && from > to) { setDateError("收案截止日不能早于起始日"); return; }
+              go({ ownerId: String(values.get("ownerId") || ""), from, to, page: 1 });
+              setFiltersOpen(false);
+            }}>
+              <h2>筛选案件</h2>
+              <label>主办律师<select name="ownerId" defaultValue={f.ownerId ?? ""}>
+                <option value="">全部主办</option>
+                {f.ownerId && !selectedOwner && <option value={f.ownerId}>当前所选主办</option>}
+                {colleagues.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select></label>
+              <div className="grid grid-cols-2 gap-2">
+                <label>收案起始日<Input name="from" type="date" defaultValue={f.from ?? ""} /></label>
+                <label>收案截止日<Input name="to" type="date" defaultValue={f.to ?? ""} /></label>
+              </div>
+              {dateError && <p role="alert" className="t-red">{dateError}</p>}
+              <div className="flex justify-end gap-2">
+                <button className="btn btn-secondary" type="button" onClick={() => setFiltersOpen(false)}>取消</button>
+                <button className="btn btn-primary" type="submit">应用筛选</button>
+              </div>
+            </form>
           </PopoverContent>
         </Popover>
-
         <div className="ml-auto flex items-center gap-2">
-          <FilterSelect
-            label="排序："
-            clearable={false}
-            icon={<ArrowDownUp aria-hidden />}
-            value={currentSort}
-            options={sortOptions.map((o) => ({ value: o.value, label: o.label.replace("按", "") }))}
-            onChange={(v) => go({ sortBy: v, page: 1 })}
-          />
-          <button type="button" className="mo-filter-btn" onClick={() => go({ sortDir: f.sortDir === "asc" ? "desc" : "asc", page: 1 })} title="切换升序 / 降序" aria-label="切换排序方向">
-            {f.sortDir === "asc" ? "升序" : "降序"}
+          <button type="button" className="mo-filter-btn" onClick={() => go({ sortDir: f.sortDir === "asc" ? "desc" : "asc", page: 1 })} aria-label="切换排序方向">
+            <ArrowDownUp aria-hidden />收案日 · {f.sortDir === "asc" ? "升序" : "降序"}
           </button>
           {!isIntakeTab ? (
             <Popover>
@@ -269,6 +269,12 @@ export function MattersViewV4({
         </div>
       </div>
 
+      {filterCount > 0 && <div className="oa-chips">
+        {f.ownerId && <button onClick={() => go({ownerId:""})}>主办 · {selectedOwner?.name ?? "已选"} ×</button>}
+        {f.from && <button onClick={() => go({from:""})}>自 {f.from} ×</button>}
+        {f.to && <button onClick={() => go({to:""})}>至 {f.to} ×</button>}
+        <button onClick={() => go({from:"",to:"",ownerId:""})}>清空筛选</button>
+      </div>}
       <div className="card overflow-hidden">
         {isIntakeTab ? (
           <IntakesTable items={intakeData?.items ?? []} kind={tab === "revision" ? "revision" : "intake"} />

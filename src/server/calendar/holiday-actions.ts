@@ -3,6 +3,7 @@
  * 法定放假安排管理（F-5）：仅超级管理员；每年按国务院通知录入一批，
  * 期限引擎据此顺延届满日（src/lib/calendar/holidays.ts）。
  */
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
@@ -13,7 +14,7 @@ import { ActionError } from "@/lib/action-error";
 
 const batchSchema = z.object({
   entries: z.array(z.object({
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式应为 YYYY-MM-DD"),
+    date: z.string().date("请填写有效日期"),
     name: z.string().min(1, "名称必填").max(40),
     kind: z.enum(["HOLIDAY", "WORKDAY"])
   })).min(1, "至少一条").max(200, "单批最多 200 条")
@@ -62,6 +63,7 @@ export async function saveHolidayBatch(input: z.input<typeof batchSchema>) {
     targetId: "holiday-calendar",
     detail: { count: upserted }
   });
+  revalidatePath("/admin/reminders");
   return { ok: true, count: upserted };
 }
 

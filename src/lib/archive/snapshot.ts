@@ -1,3 +1,4 @@
+import { supplementSchema } from "@/server/archive/schemas";
 import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 
@@ -17,6 +18,9 @@ export const archiveDocumentSnapshotSchema = z.object({
   name: z.string(),
   category: z.string(),
   workflowStatus: z.string(),
+  archiveCategory: z.string().optional(),
+  uploadedAt: z.string().optional(),
+  pages: z.number().int().positive().nullable().optional(),
   version: z.number().int().positive(),
   isLatest: z.boolean(),
   folderName: z.string().nullable(),
@@ -45,6 +49,9 @@ export const archiveManualCheckSchema = z.object({
 });
 
 export const archiveSnapshotSchema = z.object({
+  reasonDetail:z.string().optional(),
+  originals:z.string().optional(),
+  supplement: supplementSchema.extend({targetLabel:z.string()}).optional(),
   schemaVersion: z.literal(ARCHIVE_SNAPSHOT_VERSION),
   policy: z.object({
     configured: z.literal(true),

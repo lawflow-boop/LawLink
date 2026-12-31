@@ -29,7 +29,7 @@ export type SmsRow = Prisma.SmsMessageGetPayload<{
       select: { id: true; kind: true; fieldKey: true; currentValue: true; suggestedValue: true; sourcePage: true; sourceExcerpt: true; status: true; fileId: true; payload: true };
     };
   };
-}>;
+}> & {progress?: import("@/server/events/source-progress").SourceProgress};
 
 export type MatterOption = {
   id: string;

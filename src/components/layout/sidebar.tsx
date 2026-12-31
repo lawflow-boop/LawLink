@@ -2,7 +2,7 @@
 
 /**
  * 墨案侧栏（docs/mockup/v4 02–10 页 .sidebar）：
- * 品牌（律所名 + LawLink）/ 工作区·业务·知识·资料 四段导航（带计数）/ 底部用户卡。
+ * 品牌（律所名 + LawLink）/ 单列导航（带计数）/ 底部用户卡。
  * 计数经 getNavCounts 按当前账号权限异步获取，失败不显示；路由切换后刷新。
  */
 import { useEffect, useState } from "react";
@@ -32,7 +32,6 @@ export type FirmBrand = {
 };
 
 const PERMISSION_BY_HREF: Record<string, PermissionKey> = {
-  "/matters": "matters.read",
   "/intakes": "matters.read",
   "/clients": "clients.read",
   "/finance": "finance.read",
@@ -41,7 +40,7 @@ const PERMISSION_BY_HREF: Record<string, PermissionKey> = {
   "/inbox": "matters.read"
 };
 
-/** 桌面侧边栏（md 以上显示） */
+/** 桌面侧边栏（md 以上显示，恒定 228px 墨案 v4 标准侧栏） */
 export function Sidebar({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools?: () => void }) {
   return (
     <aside className="sidebar fixed left-0 top-0 z-30 hidden w-[228px] md:flex">
@@ -87,8 +86,8 @@ export function NavContent({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools
   const visible = (item: NavItem) => {
     if (!PERMISSION_BY_HREF[item.href]) return true;
     if (!user) return false;
-    // 报表页按页面同口径判定（内置岗位仅主任律师可进入），避免入口可见但点进去被重定向回工作台
-    if (item.href === "/reports") return customOrLegacy(user, "reports.read", user.role === "PRINCIPAL_LAWYER" || user.managerAuthorized === true);
+    // 报表页按页面同口径判定（内置岗位仅具备行政职务人员可进入），避免入口可见但点进去被重定向回工作台
+    if (item.href === "/reports") return customOrLegacy(user, "reports.read", user.managerAuthorized === true);
     return hasCustomPermission(user, PERMISSION_BY_HREF[item.href]);
   };
   const countOf = (item: NavItem): { n: number; alert?: boolean } | null => {

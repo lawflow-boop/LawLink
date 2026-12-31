@@ -7,9 +7,9 @@
  *
  * 页面职责是「全面展示」：按检索主体分组，逐个列出命中的历史案件与在办收案、命中方式
  * （名称相同 / 名称相似 / 证件一致）、对方在该案中的角色与风险提示；未命中主体单列并声明不等于无冲突。
- * 最小披露：案件只显示编号、名称、主办、状态、角色；在办收案只显示名称、登记人、状态、角色。
+ * 最小披露：案件只显示编号、名称、主办、状态、角色；在办收案只显示名称、原主办、送审时间、状态、角色。
  */
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -19,15 +19,18 @@ import { runCheckAndSave } from "@/server/conflicts/actions";
 import { matterHref } from "@/lib/matters/route";
 import { intakeStatusLabel, litigationStandingLabel, matterCategoryLabel, matterStatusLabel } from "@/lib/enums";
 import { PageHeader } from "@/components/patterns/moan";
-import { cn, formatDate } from "@/lib/utils";
-import { useTopbarAction } from "@/components/layout/topbar-action";
+import { cn, formatDate, formatDateTime } from "@/lib/utils";
 import { shMonthDayTime } from "@/lib/ui/sh-time";
 import { actionErrorMessage } from "@/lib/action-error";
+import { CONFLICT_SELF_CHECK_NOTICE } from "@/lib/conflicts/self-check";
 
 type QueryRole = PartyRole;
-type QueryRow = { key: string; role: QueryRole; name: string; idNumber: string; editing: boolean };
+type QueryRow = { key: string; role: QueryRole; name: string; idNumber: string; formerNamesText: string; editing: boolean };
 
 type HitResult = {
+  queryIndex: number;
+  targetRef: number;
+  coordinationRequired?: boolean;
   id: string;
   hitType: string;
   targetType: string;
@@ -39,8 +42,9 @@ type HitResult = {
   severity: ConflictSeverity;
   reason: string;
   matterInfo: {
-    matterId: string | null;
-    canViewMatter: boolean;
+    matterId?: string;
+    summary?: Omit<import("@/server/matters/summary").MatterSummary, "id">;
+    restricted?: boolean; canViewMatter: boolean;
     internalCode: string;
     title: string;
     category: MatterCategory;
@@ -55,6 +59,7 @@ type HitResult = {
     title: string;
     status: keyof typeof intakeStatusLabel;
     receivedAt: string;
+    submittedAt?: string | null;
     registrantName: string | null;
     partyRole: PartyRole;
     partyStanding: LitigationStanding | null;
@@ -84,18 +89,25 @@ const SEVERITY_META: Record<ConflictSeverity, { label: string; badge: string; ra
 const matchKind = (h: HitResult) => (h.matchedField === "idNumber" ? "证件一致" : h.matchedRatio !== null && h.matchedRatio < 1 ? "名称相似" : "名称相同");
 let seq = 0;
 const newKey = () => `q${++seq}`;
-const emptyRow = (role: QueryRole, name = ""): QueryRow => ({ key: newKey(), role, name, idNumber: "", editing: true });
+const emptyRow = (role: QueryRole, name = ""): QueryRow => ({ key: newKey(), role, name, idNumber: "", formerNamesText: "", editing: true });
+const splitFormerNames = (raw: string, currentName: string): string[] => {
+  const cur = currentName.trim();
+  return [...new Set(raw.split(/[、，,;；/\n]+/).map((s) => s.trim()).filter((s) => s.length > 0 && s !== cur))];
+};
 
 type TargetGroup = { key: string; hits: HitResult[]; top: HitResult };
 type SubjectResult = { query: QueryRow; targets: TargetGroup[] };
 
-/** 命中不记录来自哪条检索条件：名称命中以 matchedValue=检索名称、证件命中以 matchedValue=检索证件 反推所属主体 */
+type ClientOwnershipNote = { pending?:boolean; clientName: string; matchedField: "name" | "idNumber"; ownerNames: string[]; note: string };
+type FirmMemberNote = { memberName: string; matchedField: "name" | "idNumber"; queryRole: string; note: string };
+
+/** 查询行和目标编号仅在本次预检内有效，姓名、曾用名和标题都可能重复。 */
 function groupBySubject(queries: QueryRow[], hits: HitResult[]): SubjectResult[] {
-  return queries.map((q) => {
-    const own = hits.filter((h) => (h.matchedField === "idNumber" ? Boolean(q.idNumber.trim()) && h.matchedValue === q.idNumber.trim() : h.matchedValue === q.name.trim()));
+  return queries.map((q, index) => {
+    const own = hits.filter(h=>h.queryIndex===index);
     const byTarget = new Map<string, HitResult[]>();
     for (const h of own) {
-      const key = `${h.targetType}:${h.matterInfo?.internalCode ?? h.intakeInfo?.title ?? h.reason}:${h.matchedName}`;
+      const key = `${h.targetType}:${h.targetRef}:${h.matchedName}`;
       byTarget.set(key, [...(byTarget.get(key) ?? []), h]);
     }
     const targets = [...byTarget.entries()]
@@ -107,8 +119,10 @@ function groupBySubject(queries: QueryRow[], hits: HitResult[]): SubjectResult[]
 
 export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) {
   const router = useRouter();
-  const [queries, setQueries] = useState<QueryRow[]>(() => [emptyRow("CLIENT_PARTY", prefillName)]);
+  const [queries, setQueries] = useState<QueryRow[]>(() => [emptyRow("CLIENT_PARTY", prefillName), emptyRow("OPPOSING_PARTY")]);
   const [results, setResults] = useState<HitResult[] | null>(null);
+  const [ownershipNotes, setOwnershipNotes] = useState<ClientOwnershipNote[]>([]);
+  const [memberNotes, setMemberNotes] = useState<FirmMemberNote[]>([]);
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [searchedQueries, setSearchedQueries] = useState<QueryRow[]>([]);
   const [pending, startTransition] = useTransition();
@@ -117,41 +131,70 @@ export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) 
   const subjects = useMemo(() => groupBySubject(searchedQueries, hits), [searchedQueries, hits]);
   const hitSubjects = subjects.filter((s) => s.targets.length > 0);
   const noHitSubjects = subjects.filter((s) => s.targets.length === 0);
-  const matterCount = new Set(hits.filter((h) => h.targetType === "Matter").map((h) => h.matterInfo?.internalCode)).size;
-  const intakeCount = new Set(hits.filter((h) => h.targetType === "Intake").map((h) => h.intakeInfo?.title)).size;
-  const attention = hits.filter((h) => h.severity === "BLOCKING" || h.severity === "HIGH").length;
+  const matterCount = new Set(hits.filter((h) => h.targetType === "Matter").map((h) => h.targetRef)).size;
+  const intakeCount = new Set(hits.filter((h) => h.targetType === "Intake").map((h) => h.targetRef)).size;
+  const attention = hits.filter((h) => h.coordinationRequired || h.severity === "BLOCKING" || h.severity === "HIGH").length;
 
+  const version = useRef(0);
+  const [changed,setChanged] = useState(false);
+  function invalidate(){
+    version.current++;
+    if (results !== null || pending) setChanged(true);
+    setResults(null);
+    setOwnershipNotes([]);
+    setMemberNotes([]);
+    setSearchedQueries([]);
+    setCheckedAt(null);
+  }
   function update(key: string, patch: Partial<QueryRow>) {
+    if (patch.name!==undefined || patch.role!==undefined || patch.idNumber!==undefined || patch.formerNamesText!==undefined) invalidate();
     setQueries((qs) => qs.map((q) => (q.key === key ? { ...q, ...patch } : q)));
   }
 
   function reset() {
-    setQueries([emptyRow("CLIENT_PARTY")]);
+    version.current++;
+    setChanged(false);
+    setQueries([emptyRow("CLIENT_PARTY"), emptyRow("OPPOSING_PARTY")]);
     setResults(null);
+    setOwnershipNotes([]);
+    setMemberNotes([]);
     setSearchedQueries([]);
     setCheckedAt(null);
   }
-  useTopbarAction({ label: "新建预检", onClick: () => reset() }, []);
 
   function run() {
-    const valid = queries.filter((q) => q.name.trim() || q.idNumber.trim());
+    const valid = queries.filter((q) => q.name.trim() || q.idNumber.trim() || splitFormerNames(q.formerNamesText, q.name).length > 0);
     if (valid.length === 0) {
       toast.warning("请至少填写一个主体的名称或证件号");
       return;
     }
+    const submitted=++version.current;
     startTransition(async () => {
       try {
         const res = await runCheckAndSave({
-          queries: valid.map((q) => ({ role: q.role, name: q.name.trim(), idNumber: q.idNumber.trim() || undefined }))
+          queries: valid.map((q) => {
+            const formerNames = splitFormerNames(q.formerNamesText, q.name);
+            return {
+              role: q.role,
+              name: q.name.trim() || formerNames[0] || "",
+              idNumber: q.idNumber.trim() || undefined,
+              ...(formerNames.length > 0 ? { formerNames } : {})
+            };
+          })
         });
+        if (submitted!==version.current) return;
+        setChanged(false);
         const list = (res?.hits ?? []) as unknown as HitResult[];
         setResults(list);
+        setOwnershipNotes((res?.clientOwnershipNotes ?? []) as ClientOwnershipNote[]);
+        setMemberNotes((res?.firmMemberNotes ?? []) as FirmMemberNote[]);
         setCheckedAt(new Date());
         setSearchedQueries(valid.map((q) => ({ ...q, editing: false })));
         setQueries((qs) => qs.map((q) => ({ ...q, editing: false })));
         toast.success(list.length ? `预检完成，共 ${list.length} 条相关记录` : "预检完成，系统中未发现相关记录");
         router.refresh();
       } catch (err) {
+        if (submitted!==version.current) return;
         toast.error("检索失败", { description: actionErrorMessage(err) });
       }
     });
@@ -187,16 +230,19 @@ export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) 
               <div className="sub-logo" style={{ background: meta.logo }}>{(q.name || "?").trim().charAt(0) || "?"}</div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 {q.editing ? (
-                  <div className="grid gap-2.5 md:grid-cols-[auto_1fr_1fr]">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {ROLE_OPTS.map((o) => (
-                        <button key={o.value} type="button" aria-pressed={q.role === o.value} onClick={() => update(q.key, { role: o.value })} className={cn("badge cursor-pointer", q.role === o.value ? o.badge : "b-white")} style={{ height: 26, padding: "0 10px" }}>
-                          {o.label}
-                        </button>
-                      ))}
+                  <div className="space-y-2">
+                    <div className="grid gap-2.5 md:grid-cols-[auto_1fr_1fr]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {ROLE_OPTS.map((o) => (
+                          <button key={o.value} type="button" aria-pressed={q.role === o.value} onClick={() => update(q.key, { role: o.value })} className={cn("badge cursor-pointer", q.role === o.value ? o.badge : "b-white")} style={{ height: 26, padding: "0 10px" }}>
+                            {o.label}
+                          </button>
+                        ))}
+                      </div>
+                      <input value={q.name} onChange={(e) => update(q.key, { name: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") run(); }} placeholder={q.role === "CLIENT_PARTY" ? "拟委托方姓名 / 单位现名" : "对方或相关方姓名 / 单位现名"} aria-label="主体名称" className="input" style={{ height: 32 }} />
+                      <input value={q.idNumber} onChange={(e) => update(q.key, { idNumber: e.target.value.toUpperCase().replace(/\s+/g, "") })} onKeyDown={(e) => { if (e.key === "Enter") run(); }} placeholder="身份证 / 统一社会信用代码（选填，同码自动串联更名记录）" aria-label="证件号码" className="input font-mono" style={{ height: 32 }} />
                     </div>
-                    <input autoFocus={!q.name} value={q.name} onChange={(e) => update(q.key, { name: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") run(); }} placeholder="姓名 / 名称，如：华东置业集团有限公司" aria-label="主体名称" className="input" style={{ height: 32 }} />
-                    <input value={q.idNumber} onChange={(e) => update(q.key, { idNumber: e.target.value.toUpperCase().replace(/\s+/g, "") })} onKeyDown={(e) => { if (e.key === "Enter") run(); }} placeholder="身份证 / 统一社会信用代码（选填，精确匹配）" aria-label="证件号码" className="input font-mono" style={{ height: 32 }} />
+                    <input value={q.formerNamesText} onChange={(e) => update(q.key, { formerNamesText: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") run(); }} placeholder="企业曾用名（选填，多个曾用名用顿号「、」或逗号分隔）" aria-label="企业曾用名" className="input text-xs" style={{ height: 30 }} />
                   </div>
                 ) : (
                   <>
@@ -213,6 +259,12 @@ export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) 
                           <span className="t-xs t-faint">未填写 · 仅按名称检索，补充证件可精确比对</span>
                         )}
                       </div>
+                      {splitFormerNames(q.formerNamesText, q.name).length > 0 ? (
+                        <div className="sub-field">
+                          <span className="k">曾用名</span>
+                          <span className="v">{splitFormerNames(q.formerNamesText, q.name).join("、")}</span>
+                        </div>
+                      ) : null}
                     </div>
                   </>
                 )}
@@ -222,7 +274,7 @@ export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) 
                   {q.editing ? "完成" : "修改"}
                 </button>
                 {queries.length > 1 ? (
-                  <button type="button" className="btn btn-ghost btn-sm btn-icon" aria-label="移除该主体" onClick={() => setQueries((qs) => qs.filter((x) => x.key !== q.key))}>
+                  <button type="button" className="btn btn-ghost btn-sm btn-icon" aria-label="移除该主体" onClick={() => {invalidate();setQueries((qs) => qs.filter((x) => x.key !== q.key));}}>
                     <X />
                   </button>
                 ) : null}
@@ -232,7 +284,7 @@ export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) 
         })}
 
         <div className="subject" style={{ borderTop: "1px dashed var(--bd-subtle)" }}>
-          <button type="button" className="btn btn-ghost btn-sm" style={{ border: "1px dashed var(--bd-default)", width: "100%", justifyContent: "center", height: 38 }} onClick={() => setQueries((qs) => [...qs, emptyRow("OPPOSING_PARTY")])}>
+          <button type="button" className="btn btn-ghost btn-sm" style={{ border: "1px dashed var(--bd-default)", width: "100%", justifyContent: "center", height: 38 }} onClick={() => {invalidate();setQueries((qs) => [...qs, emptyRow("OPPOSING_PARTY")]);}}>
             <Plus />
             添加检索主体（自然人 / 机构）
           </button>
@@ -243,9 +295,10 @@ export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) 
             {pending ? <Loader2 className="animate-spin" /> : <Search />}
             {hasRun ? "重新预检" : "开始预检"}
           </button>
+          <button type="button" className="btn btn-secondary" onClick={reset}>清空重填</button>
           <span className="run-note">
             <Info className="h-3.5 w-3.5" />
-            检索范围：历史案件当事人 · 客户档案关联案件 · 尚未转为案件的在办收案
+            检索范围：历史案件当事人 · 客户档案关联案件 · 已送审且仍待审批的收案
           </span>
         </div>
       </div>
@@ -256,7 +309,7 @@ export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) 
             <div className="card">
               <div className="empty">
                 <div className="empty-ic"><ShieldCheck /></div>
-                <div className="mo-empty-title">填写主体后开始预检</div>
+                <div className="mo-empty-title">{changed?"检索条件已变化，请重新预检":"填写主体后开始预检"}</div>
                 <div className="mo-empty-desc">按名称与证件号码比对本所的历史案件、客户档案和在办收案，按主体逐个列出相关记录，方便在收案前掌握情况。</div>
               </div>
             </div>
@@ -273,13 +326,56 @@ export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) 
                 </div>
                 <div className="card risk-cell">
                   <div className="risk-ic" style={{ background: "var(--amber-bg)", color: "var(--amber)" }}><FileClock /></div>
-                  <div><div className="rn" style={{ color: intakeCount ? "var(--amber)" : "var(--t-faint)" }}>{intakeCount}</div><div className="rl">涉及在办收案</div></div>
+                  <div><div className="rn" style={{ color: intakeCount ? "var(--amber)" : "var(--t-faint)" }}>{intakeCount}</div><div className="rl">涉及待审批收案</div></div>
                 </div>
                 <div className="card risk-cell" style={attention ? { borderColor: "var(--red-line)" } : undefined}>
                   <div className="risk-ic" style={{ background: "var(--red-bg)", color: "var(--red)" }}><TriangleAlert /></div>
-                  <div><div className="rn" style={{ color: attention ? "var(--red)" : "var(--t-faint)" }}>{attention}</div><div className="rl">重点关注 / 高风险</div></div>
+                  <div><div className="rn" style={{ color: attention ? "var(--red)" : "var(--t-faint)" }}>{attention}</div><div className="rl">需协调或重点复核</div></div>
                 </div>
               </div>
+
+              {hasRun && (
+                <div className="card" style={{ marginBottom: 16 }}>
+                  <div className="panel-head">
+                    <div className="panel-title" style={{ fontSize: 13 }}>
+                      <ShieldAlert className="ic" />
+                      所内提示 <span className="t-xs t-mute" style={{ fontWeight: 500 }}>按拟主办及双方立场核对</span>
+                    </div>
+                  </div>
+                  <div className="panel-body space-y-2" style={{ paddingTop: 10 }}>
+                    <p className="text-[11.5px] text-[var(--t-secondary)]">{CONFLICT_SELF_CHECK_NOTICE}</p>
+                    {memberNotes.length > 0 && (
+                      <div className="rounded-md border border-[var(--amber-line)] bg-[var(--amber-bg)] p-2.5 text-[12px]">
+                        <div className="flex items-center gap-1.5 font-medium text-[var(--amber)]">
+                          <TriangleAlert className="h-3.5 w-3.5" />
+                          检索主体疑似本所成员本人（{memberNotes.length} 项），须核对是否本人利害关系
+                        </div>
+                        <div className="mt-1.5 space-y-1">
+                          {memberNotes.map((n, i) => (
+                            <p key={i} className="text-[11.5px] text-[var(--t-secondary)]">
+                              {n.note}
+                              <span className="ml-1 t-faint">（{n.matchedField === "idNumber" ? "证件号一致" : "同名，需核对"}）</span>
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {ownershipNotes.length > 0 && (
+                      <div className={cn("rounded-md border p-3 text-sm",ownershipNotes.some(n=>n.pending)?"border-[var(--amber-line)] bg-[var(--amber-bg)]":"border-border")}>
+                        <div className="flex items-center gap-1.5 font-medium text-foreground">
+                          <Users className="h-3.5 w-3.5" />
+                          承办关系 · {ownershipNotes.filter(n=>n.pending).length} 项需协调
+                        </div>
+                        <div className="mt-1.5 space-y-1">
+                          {ownershipNotes.map((n, i) => (
+                            <p key={i} className="text-[13px] text-foreground">{n.note}</p>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {hitSubjects.map((s) => (
                 <SubjectCard key={s.query.key} subject={s} />
@@ -332,7 +428,7 @@ export function ConflictsViewV4({ prefillName = "" }: { prefillName?: string }) 
           <div className="side-note">
             <ShieldAlert />
             <span>
-              预检最小披露：案件只显示<b>编号、名称、主办、状态、角色</b>；在办收案只显示<b>名称、登记人、状态、角色</b>。案件正文与材料不因预检开放。每次预检写入审计日志。
+              预检最小披露：案件只显示<b>编号、名称、主办、状态、角色</b>；在办收案只显示<b>名称、原主办、送审时间、状态、角色</b>。案件正文与材料不因预检开放。每次预检写入审计日志。
             </span>
           </div>
         </div>
@@ -366,7 +462,23 @@ function SubjectCard({ subject }: { subject: SubjectResult }) {
 
 function TargetRow({ target }: { target: TargetGroup }) {
   const { top, hits } = target;
-  const sev = SEVERITY_META[top.severity];
+  const sev = hits.some(h=>h.coordinationRequired) && top.severity==="LOW" ? {label:"所内业务冲突",badge:"b-amber"} : SEVERITY_META[top.severity];
+  // 本所成员证件级命中（targetType=User）：正式 BLOCKING 冲突，无案件/收案档案可展示
+  if (top.targetType === "User") {
+    return (
+      <div className="hit-match" style={{ borderBottom: "none", display: "block" }}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="badge shrink-0 b-red">本所成员</span>
+          <span className="min-w-0 truncate text-[13px] font-semibold">{top.matchedName}</span>
+          <span className={cn("badge ml-auto shrink-0", sev.badge)}><span className="bdot" />{sev.label}</span>
+        </div>
+        <div className="mt-1.5 text-[12px]">{top.reason}</div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] t-faint">
+          <span className="inline-flex items-center gap-1"><Info className="h-3 w-3" />本所成员为当事人构成不能代理冲突，须人工复核决定，未排除冲突前不能转正式案件</span>
+        </div>
+      </div>
+    );
+  }
   const m = top.matterInfo;
   const it = top.intakeInfo;
   const role = m ?? it;
@@ -377,6 +489,7 @@ function TargetRow({ target }: { target: TargetGroup }) {
     <div className="hit-match" style={{ borderBottom: "none", display: "block" }}>
       <div className="flex flex-wrap items-center gap-1.5">
         <span className={cn("badge shrink-0", m ? "b-white" : "b-amber")}>{m ? "历史案件" : "在办收案"}</span>
+        {m?.restricted && <span className="badge b-slate">受限</span>}
         <span className="min-w-0 truncate text-[13px] font-semibold">{m ? `${m.internalCode} · ${m.title}` : it?.title ?? top.matchedName}</span>
         <span className={cn("badge ml-auto shrink-0", sev.badge)}><span className="bdot" />{sev.label}</span>
       </div>
@@ -385,14 +498,19 @@ function TargetRow({ target }: { target: TargetGroup }) {
         <div><span className="t-mute">命中主体　</span>「{top.matchedName}」在该{m ? "案" : "收案"}中为 <b>{roleText}</b></div>
         {m ? (
           <>
+            {m.summary && <>
+              <div>所案号　{m.summary.firmCaseNo}</div><div>法院案号　{m.summary.caseNumbers.join("、") || "—"}</div>
+              <div>经办律师　{m.summary.lawyers.join("、") || "—"}</div><div>团队　{m.summary.teams.join("、") || "—"}</div>
+              <div>客户　{m.summary.clients.join("、") || "—"}</div><div>对方　{m.summary.opponents.join("、") || "—"}</div>
+            </>}
             <div><span className="t-mute">主办律师　</span>{m.ownerName ?? "—"}</div>
             <div><span className="t-mute">案件状态　</span>{matterStatusLabel[m.status]}{m.intakeDate ? ` · 收案 ${formatDate(m.intakeDate)}` : ""}</div>
             <div className="sm:col-span-2"><span className="t-mute">案由 / 类别　</span>{m.causeText ?? matterCategoryLabel[m.category]}</div>
           </>
         ) : it ? (
           <>
-            <div><span className="t-mute">登记人　　</span>{it.registrantName ?? "—"}</div>
-            <div><span className="t-mute">收案状态　</span>{intakeStatusLabel[it.status]} · 登记 {formatDate(it.receivedAt)}</div>
+            <div><span className="t-mute">原主办　　</span>{it.registrantName ?? "—"}</div>
+            <div><span className="t-mute">收案状态　</span>{intakeStatusLabel[it.status]} · {it.submittedAt ? formatDateTime(it.submittedAt)+" 送审" : "送审时间未记录"}</div>
           </>
         ) : null}
       </div>

@@ -1,0 +1,239 @@
+/* 本机版式预览。沿用案头、字号、色彩、按钮及表单，只调整区块编排。 */
+.mo-dossier.dos-preview .dos-main,
+.mo-dossier.dos-preview .dos-rail { min-width: 0; }
+/* 两栏共用相同的标题基线、线性图标和内容起点。 */
+.mo-dossier.dos-preview .dos-main { container: matter-main / inline-size; }
+.mo-dossier.dos-preview .dos-rail { container: matter-rail / inline-size; }
+@media (min-width: 1181px) {
+  .mo-dossier.dos-preview .dos-work { grid-template-columns: minmax(0, 1fr) clamp(350px, 26vw, 382px); }
+}
+.mo-dossier.dos-preview :is(.dos-main, .dos-rail) > .card {
+  border: 1px solid var(--bd-subtle);
+  border-radius: 12px;
+  min-width: 0;
+}
+.dos-preview .dos-head .dos-proc-strip { padding-block: 8px; }
+.dos-preview .dos-head .dos-title { margin-top: 5px; }
+.dos-preview .dos-head .dos-parties-bar { margin-top: 6px; }
+.mo-dossier.dos-preview .dos-main .panel-head { padding: 9px 16px; }
+.mo-dossier.dos-preview .dos-rail .rail-sec-head { padding: 9px 15px; font-size: 14px; }
+.mo-dossier.dos-preview .dos-rail .rail-sec-head > svg {
+  width: 26px; height: 26px; padding: 5px; border-radius: 7px;
+  color: var(--teal-deep); background: var(--teal-soft);
+}
+.dos-preview .preview-notice { color: var(--t-secondary); font-size: 12px; }
+.dos-preview .preview-notice summary { cursor: pointer; color: var(--teal-deep); }
+.dos-preview .preview-notice p { margin-top: 6px; line-height: 1.65; }
+.dos-preview .dos-rail .member { padding: 8px 15px; }
+.dos-preview .dos-rail .member > div.min-w-0 { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.dos-preview .dos-rail .member .r { font-size: 12px; color: var(--t-secondary); }
+.dos-preview :is(button, a, summary):focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+
+.dos-preview .dos-main .rail-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 16px;
+  font-size: 15px;
+  font-weight: 650;
+  border-bottom: 1px solid var(--bd-hair);
+}
+.dos-preview .dos-main .rail-sec-head { flex-wrap: wrap; }
+.preview-edit { display: flex; gap: 12px; align-items: center; margin-left: auto; }
+.dos-preview .preview-edit .btn { height: auto; padding: 0; border: none; font-size: 12px; font-weight: 500; color: var(--teal-deep); }
+.dos-preview .preview-edit .btn svg { display: none; }
+.dos-preview .preview-edit .btn:hover { background: transparent; text-decoration: underline; }
+.dos-preview .dos-main .rail-sec-head > svg {
+  width: 28px;
+  height: 28px;
+  padding: 6px;
+  background: var(--teal-soft);
+  color: var(--teal-deep);
+  border-radius: 8px;
+}
+.dos-preview .dos-main .dos-kv-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 24px;
+  padding: 2px 16px;
+}
+.dos-preview .dos-kv-list .dos-kv { padding: 7px 0; }
+.dos-preview .dos-kv-list .dos-kv-k { color: var(--t-secondary); }
+.dos-preview .dos-kv-list .dos-kv-v { font-size: 13px; }
+.dos-preview .dos-kv:nth-child(2) { border-top: 0; }
+/* 主体信息按阵营聚在一起，身份不再被推到整行末尾。 */
+.dos-preview .dos-main .dos-vs { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-columns: minmax(0, 1fr); }
+.dos-preview .dos-main .dos-vs .rail-sec-head { grid-row: 1; grid-column: 1 / -1; }
+.dos-preview .dos-main .dos-vs .dos-vs-body { display: contents; }
+.dos-preview .dos-vs :is(.dos-vs-side, .dos-vs-others) {
+  padding: 10px 16px 12px; min-width: 0; gap: 6px;
+  border-top: 0;
+}
+.dos-preview .dos-vs .dos-vs-h { font-size: 12px; color: var(--t-secondary); letter-spacing: 0; }
+.dos-preview .dos-vs .dos-vs-h.ours { color: var(--teal-deep); }
+.dos-preview .dos-vs .dos-pb { min-width: 0; overflow-wrap: anywhere; padding: 0; gap: 6px; align-items: flex-start; }
+.dos-preview .dos-vs .dos-pb + .dos-pb { padding-top: 7px; border-top: 1px solid var(--bd-hair); }
+.dos-preview .preview-party-icon { flex-shrink: 0; width: 16px; height: 16px; color: var(--t-muted); margin-top: 2px; }
+.dos-preview .dos-vs .dos-pb-top { gap: 4px 6px; }
+.dos-preview .dos-vs .dos-pb-standing { flex-shrink: 1; justify-content: flex-start; }
+.dos-preview .dos-vs .dos-pb-st { min-height: 20px; padding: 0 6px; font-weight: 550; border-radius: 5px; border: 0; }
+.dos-preview .dos-vs .dos-pb-chip { color: var(--t-secondary); border: 0; background: transparent; padding: 0; font-size: 11.5px; }
+.dos-preview .dos-vs .dos-pb-name { white-space: normal; font-size: 13px; }
+.dos-preview .dos-vs .dos-pb-sub { white-space: normal; color: var(--t-secondary); font-size: 12px; line-height: 18px; }
+.dos-preview .dos-vs .dos-vs-side + .dos-vs-side, .dos-preview .dos-vs .dos-vs-others { border-top: 1px solid var(--bd-hair); }
+@container matter-main (min-width: 740px) {
+  .dos-preview .dos-main .dos-vs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dos-preview .dos-main .dos-vs:has(.dos-vs-others) { grid-template-columns: 1fr 1.22fr .85fr; }
+  .dos-preview .dos-main .dos-vs:not(:has(.dos-vs-side + .dos-vs-side)) { grid-template-columns: minmax(0, 1fr); }
+  .dos-preview .dos-vs .dos-vs-side + .dos-vs-side, .dos-preview .dos-vs .dos-vs-others { border: 0; border-left: 1px solid var(--bd-hair); }
+}
+@container matter-main (width < 740px) {
+  .dos-preview .dos-vs :is(.dos-vs-side, .dos-vs-others) { display: grid; grid-template-columns: 64px minmax(0, 1fr); padding-block: 8px; }
+  .dos-preview .dos-vs .dos-vs-h { grid-row: 1; line-height: 20px; }
+  .dos-preview .dos-vs .dos-vs-side > .dos-pb { grid-column: 2; }
+}
+@container matter-main (530px <= width < 740px) {
+  .dos-preview .dos-vs .dos-pb > div.min-w-0 {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px;
+  }
+  .dos-preview .dos-vs .dos-pb-top { grid-row: 1 / 4; align-content: start; }
+  .dos-preview .dos-vs .dos-pb-sub { grid-column: 2; margin: 0; }
+}
+@container matter-main (width < 530px) {
+  .dos-preview .dos-vs :is(.dos-vs-side, .dos-vs-others) { grid-template-columns: 44px minmax(0, 1fr); padding-inline: 12px; }
+  .dos-preview .dos-main .panel-head:has(.preview-views) { row-gap: 14px; }
+  .dos-preview .dos-main .rail-sec-head { gap: 6px; padding-inline: 12px; }
+}
+@media (max-width: 540px) {
+  .dos-preview .dos-head-actions .btn { padding-inline: 7px; }
+  .dos-preview .dos-head .dos-head-actions { gap: 4px; }
+}
+.dos-preview .panel-head { flex-wrap: wrap; gap: 8px; }
+.preview-views { display: flex; align-items: center; gap: 18px; }
+.preview-views button { display: inline-flex; align-items: center; gap: 6px; color: var(--t-muted); cursor: pointer; }
+.preview-views [aria-pressed="true"] { color: var(--t-primary); position: relative; }
+.preview-views [aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  background: var(--teal);
+  inset: auto 0 -9px;
+  height: 2px;
+  border-radius: 2px;
+}
+.preview-views [aria-pressed="true"] .mo-count { color: var(--teal-deep); background: var(--teal-soft); }
+.dos-preview .dos-main .nd-row { padding: 10px 16px; align-items: center; }
+.dos-preview .dos-main .nd-row:hover { background: color-mix(in srgb, var(--bg-hover) 55%, transparent); }
+.dos-preview .dos-main .nd-body .m { color: var(--t-secondary); margin-top: 2px; }
+.dos-preview .dos-main .nd-when .l.red { display: inline-block; margin-top: 2px; padding: 0 5px; border-radius: 4px; background: var(--red-bg); }
+@container matter-main (min-width: 690px) {
+  .dos-preview .nd-row .nd-acts { min-width: 93px; }
+}
+@container matter-main (min-width: 740px) {
+  .dos-preview .nd-row .nd-body:has(.nd-comps) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; }
+  .dos-preview .nd-row .nd-comps { grid-column: 2; grid-row: 1 / 3; align-self: center; gap: 4px 10px; max-width: 277px; }
+  .dos-preview .nd-row .nd-comp { gap: 4px; font-size: 11.5px; }
+}
+.dos-preview .nd-comps { margin-top: 3px; }
+.preview-attachments > summary, .preview-receipts > summary {
+  cursor: pointer;
+  padding: 11px 16px;
+  font-weight: 550;
+  font-size: 12.5px;
+}
+.preview-attachments > summary svg { display: inline-block; vertical-align: text-bottom; margin: 0 5px; }
+.mo-dossier .preview-attachments > section, .mo-dossier .preview-mandate > section {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.mo-dossier .dos-rail .rail-sec-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.mo-dossier .dos-rail .rail-sec-head .link { font-size: 12px; font-weight: 500; color: var(--teal-deep); }
+.mo-dossier .dos-rail .nd-line { flex-wrap: wrap; gap: 3px 8px; padding: 8px 16px; }
+.mo-dossier .dos-rail .nd-line .k { width: auto; }
+.mo-dossier .dos-rail .nd-line .v { white-space: normal; overflow-wrap: anywhere; }
+.mo-dossier .dos-rail .nd-line .r { flex-wrap: wrap; width: 100%; gap: 4px 8px; overflow-wrap: anywhere; }
+.mo-dossier .dos-rail .nd-line .r > :last-child { margin-left: auto; }
+.mo-dossier .preview-mandate .panel-head { padding: 8px 16px; border-block: 1px solid var(--bd-hair); }
+.mo-dossier .preview-mandate .panel-title { font-size: 12px; font-weight: 550; }
+.mo-dossier .preview-mandate .panel-title svg { display: none; }
+.mo-dossier .preview-mandate .btn { padding-inline: 6px; }
+.mo-dossier .preview-mandate .nd-empty, .mo-dossier .dos-rail .nd-empty { padding: 12px 16px; font-size: 12px; }
+.dos-fin-contracts { border-top: 1px solid var(--bd-hair); padding: 10px 16px 0; font-size: 12.5px; }
+.dos-contract-heading, .dos-signed { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.dos-contract-heading { font-weight: 600; margin-bottom: 6px; }
+.dos-contract-heading .link { font-size: 12px; }
+.dos-contract-file { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 0; }
+.dos-contract-file strong { display: block; font-weight: 550; overflow-wrap: anywhere; }
+.dos-contract-file > span:last-child { color: var(--teal-deep); font-size: 12px; }
+.dos-contract-file:hover strong { color: var(--teal-deep); text-decoration: underline; }
+.dos-contract-file small, .dos-signed { font-size: 11.5px; color: var(--t-secondary); overflow-wrap: anywhere; }
+.dos-signed { padding-block: 4px 8px; }
+.dos-signed time { color: var(--t-muted); }
+.dos-file-icon { position: relative; color: var(--teal-deep); }
+.dos-file-icon[data-pdf=true] { color: var(--red); }
+.dos-file-icon b { position: absolute; bottom: -2px; left: 0; font: bold 8px/11px var(--font-sans); padding-inline: 2px; border-radius: 2px; color: white; background: var(--red); }
+.dos-fin-contracts > details { margin-inline: -16px; }
+.dos-fin-contracts > .dos-terms { border-top: 1px solid var(--bd-hair); padding: 8px 16px; }
+.dos-fin-contracts > details > summary, .preview-receipts > summary {
+  display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12.5px; font-weight: 550;
+}
+.dos-fin-contracts > details > summary::after, .preview-receipts > summary::after {
+  content: ""; width: 7px; height: 7px; margin-left: auto; margin-right: 3px;
+  border-right: 1.5px solid var(--t-secondary); border-bottom: 1.5px solid var(--t-secondary);
+  transform: rotate(45deg);
+}
+.dos-fin-contracts > details[open] > summary::after, .preview-receipts[open] > summary::after { transform: rotate(225deg); }
+.dos-fin-contracts > details[data-pending=true] > summary span {
+  color: var(--amber); background: var(--amber-bg); font-size: 11.5px; padding: 1px 6px; border-radius: 5px;
+}
+.dos-fin-contracts > details a { color: var(--teal-deep); text-underline-offset: 3px; }
+.preview-finance { container-type: inline-size; }
+.preview-collection { display: flex; gap: 16px; align-items: center; padding: 14px 15px; }
+.preview-ring {
+  display: flex; position: relative; flex-direction: column; align-items: center; justify-content: center;
+  width: 78px; height: 78px; flex: none; font-size: 11.5px; color: var(--t-secondary);
+}
+.preview-ring svg { width: 100%; height: 100%; position: absolute; inset: 0; }
+.preview-ring strong { font-size: 17px; line-height: 1.25; font-weight: 650; color: var(--teal-deep); }
+.preview-money {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 12px;
+  margin: 0;
+  min-width: 0; flex: 1; padding: 0;
+  font-size: 12px;
+  color: var(--t-secondary);
+}
+.preview-money dd { font-size: 13px; font-weight: 600; color: var(--t-primary); overflow-wrap: anywhere; }
+.preview-money .green dd { color: var(--green); }
+.preview-money .amber dd { color: var(--amber); }
+.preview-money .blue dd { color: var(--t-primary); }
+.preview-money .red dd { color: var(--red); }
+.preview-actions { padding: 10px 16px 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.mo-dossier .preview-actions .btn { flex: 1; padding-inline: 6px; gap: 5px; }
+.mo-dossier .preview-actions .btn svg { width: 14px; height: 14px; color: var(--teal-deep); }
+@container (max-width: 345px) {
+  .preview-collection { gap: 10px; padding: 10px 12px; }
+  .preview-ring { width: 64px; height: 64px; }
+  .preview-ring strong { font-size: 14px; }
+  .preview-money { column-gap: 8px; }
+  .preview-money dd { font-size: 12px; }
+}
+.preview-receipts { border-block: 1px solid var(--bd-hair); }
+.preview-receipts > summary { padding-block: 7px; color: var(--teal-deep); font-size: 12px; }
+.preview-seals { display: grid; gap: 7px; padding: 10px 16px; font-size: 12px; }
+.preview-seal { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 8px; border-top: 1px solid var(--bd-hair); }
+.preview-seal > a:first-child { min-width: 110px; flex: 1; overflow-wrap: anywhere; }
+.preview-seal > a:first-child span { display: block; margin-top: 3px; font-size: 11.5px; }
+.preview-seal b { font-size: 12.5px; font-weight: 550; }
+.preview-seal > a:hover { text-decoration: underline; }
+.preview-approvals .preview-seals + div:has(h3) { border-top: 1px solid var(--bd-hair); }
+.preview-approvals .preview-seals + div h3 { margin-bottom: 7px; }
+.preview-approvals .preview-no-requests:not(:nth-child(2)) { display: none; }
+@container (max-width: 630px) {
+  .dos-preview .dos-main .dos-kv-list { grid-template-columns: minmax(0, 1fr); }
+  .dos-preview .dos-kv:nth-child(2) { border-top: 1px solid var(--bd-hair); }
+
+  .preview-views { gap: 12px; }
+}

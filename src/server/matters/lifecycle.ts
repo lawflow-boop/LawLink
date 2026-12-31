@@ -1,6 +1,9 @@
 "use server";
 import {closureReady,closureFacts} from "@/server/archive/closure";
+import { isUnifiedApprovalEnabled, resolveApprovalPlan } from "@/lib/approvals/engine";
+import { approvalRecipients } from "@/lib/approvals/service";
 import { checkRoleMutation } from "@/lib/roles/service";
+import { createHash } from "node:crypto";
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -8,14 +11,17 @@ import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { audit } from "@/server/audit";
 import { assertMatterWritable } from "@/lib/archive/guard";
-import { assertCanLeadMatter } from "@/lib/permissions";
+import { assertCanLeadMatter, enabledUserWhere } from "@/lib/permissions";
 import { revalidateMatter } from "@/server/matters/route";
 import { recordTimelineEvent } from "@/server/timeline/record";
+import { shDayKey } from "@/lib/ui/sh-time";
+import { hasCustomPermission } from "@/lib/roles/catalog";
 import { ActionError } from "@/lib/action-error";
 
 const closeMatterSchema = z.object({
   id: z.string().cuid(),
-  summary: z.string().min(1, "结案小结必填").max(2000)
+  proofDocumentId: z.string().cuid("请上传或选择本案结案证明"),
+  summary: z.string().trim().min(1, "结案小结必填").max(2000)
 });
 
 const holdMatterSchema = z.object({
@@ -36,31 +42,114 @@ export async function closeMatter(input: CloseMatterInput) {
   await assertMatterWritable(data.id);
   await assertCanLeadMatter(session.user.id, data.id, "仅案件主办/协办可以结案");
 
-  await prisma.$transaction(async (tx) => {
+  const closedMatter = await prisma.$transaction(async (tx) => {
     await checkRoleMutation(tx, session.user, "matters.write");
+    const proof = await tx.document.findFirst({
+      where: {
+        id: data.proofDocumentId, matterId: data.id, deletedAt: null, isLatest: true,
+        path: { not: "" }, size: { gt: 0 },
+        ...(!hasCustomPermission(session.user, "documents.read") ? { uploadedById: session.user.id } : {})
+      },
+      select: { id: true }
+    });
+    if (!proof) throw new ActionError("请选择本案有效的结案证明文件");
     if(await closureReady(tx)){const f=await closureFacts(tx,data.id);if(f.snapshot.procedures.length||f.snapshot.work.length||f.snapshot.preservations.length||f.snapshot.handovers.length)throw new ActionError("结案前须处理开放程序、事项、保全及未承接交接；移交到新案件的须记明处置结果");}
-    await tx.matter.update({
-      where: { id: data.id },
+    const updated = await tx.matter.update({
+      where: { id: data.id, deletedAt: null, status: { notIn: ["CLOSED", "ARCHIVED"] } },
       data: {
         status: "CLOSED",
         closedAt: new Date()
+      },
+      select: {
+        id: true,
+        internalCode: true,
+        firmCaseNo: true,
+        title: true,
+        category: true,
+        teamAccessRestricted: true
       }
     });
     await recordTimelineEvent(tx, {
         matterId: data.id,
         eventType: "MATTER_CLOSED",
         title: "案件已结案",
+        refType: "Document", refId: proof.id,
         content: data.summary,
         occurredAt: new Date()
       });
-  });
+    return updated;
+  }, { isolationLevel: "Serializable" });
+
+  // 第4步（阶段三）：结案提示归档岗验收（仅含概要层编号与标题；受限案件不跨经办广播；不自动发起归档审批）
+  if (closedMatter && !closedMatter.teamAccessRestricted) {
+    try {
+      const resolveArchiveApprovers = async (): Promise<string[]> => {
+        if (await isUnifiedApprovalEnabled("ARCHIVE_APPROVE")) {
+          try {
+            const plan = await resolveApprovalPlan(prisma, {
+              requesterId: session.user.id,
+              matterId: closedMatter.id,
+              items: [
+                {
+                  key: "archive",
+                  action: "ARCHIVE_APPROVE",
+                  label: "归档审批",
+                  matterCategory: closedMatter.category
+                }
+              ]
+            });
+            return plan.steps.filter((s) => s.status !== "SKIPPED").flatMap((s) => s.userIds);
+          } catch {
+            return [];
+          }
+        }
+        return approvalRecipients({
+          action: "ARCHIVE_APPROVE",
+          category: closedMatter.category,
+          requesterId: session.user.id
+        });
+      };
+      const [approvers, archiveReaders] = await Promise.all([
+        resolveArchiveApprovers(),
+        prisma.user.findMany({
+          where: {
+            ...enabledUserWhere,
+            role: "CUSTOM",
+            roleDefinition: { active: true, permissions: { some: { permissionKey: "archive.read", scope: "ALL" } } }
+          },
+          select: { id: true }
+        })
+      ]);
+      const targets = [...new Set([...approvers, ...archiveReaders.map((u) => u.id)])].filter((uid) => uid !== session.user.id);
+      if (targets.length) {
+        const dayKey = shDayKey(new Date());
+        const caseNo = closedMatter.firmCaseNo?.trim() || closedMatter.internalCode;
+        await prisma.notification.createMany({
+          skipDuplicates: true,
+          data: targets.map((uid) => ({
+            id: `archive_accept_${createHash("sha256").update(JSON.stringify([closedMatter.id, dayKey, uid])).digest("hex")}`,
+            userId: uid,
+            type: "SYSTEM" as const,
+            priority: "NORMAL" as const,
+            title: "案件已结案，待归档验收",
+            content: `${caseNo} · ${closedMatter.title} 已结案，请关注归档材料移交与验收。`,
+            href: "/archive",
+            refType: "MatterCloseArchivePrompt",
+            refId: closedMatter.id
+          }))
+        });
+      }
+    } catch (err) {
+      console.warn("[closeMatter] 归档岗结案验收提示发送失败", err);
+    }
+  }
 
   await audit({
     userId: session.user.id,
     action: "MATTER_CLOSE",
     targetType: "Matter",
     targetId: data.id,
-    detail: { summaryLen: data.summary.length }
+    detail: { summaryLen: data.summary.length, proofDocumentId: data.proofDocumentId }
   });
 
   await revalidateMatter(data.id);

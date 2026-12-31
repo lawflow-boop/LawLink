@@ -4,7 +4,7 @@ import { authOptions } from "./options";
 import { resolveRoleUser } from "@/lib/roles/service";
 import { hasCustomPermission, type PermissionKey } from "@/lib/roles/catalog";
 import { prisma } from "@/lib/prisma";
-import { isSystemAdmin } from "./system-role";
+import { canEnterAdminWorkspace, isSystemAdmin } from "./system-role";
 import { ActionError } from "@/lib/action-error";
 
 /**
@@ -48,6 +48,15 @@ export async function requireSystemAdmin() {
   const session = await requireSession("personal");
   if (!isSystemAdmin(session.user)) {
     throw new ActionError("仅系统超级管理员可执行");
+  }
+  return session;
+}
+
+/** 页面和布局可能并行取数。专属页面在加载设置前先分流，操作仍用 requireSystemAdmin。 */
+export async function requireSystemAdminPage() {
+  const session = await requireSession("personal");
+  if (!isSystemAdmin(session.user)) {
+    redirect(canEnterAdminWorkspace(session.user) ? "/admin" : "/settings/profile");
   }
   return session;
 }

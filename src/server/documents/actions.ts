@@ -1,10 +1,13 @@
 "use server";
 import {assertIntakeDocumentChange,intakeWorkflowReady} from "@/server/intakes/workflow";
+import {assertMatterReviewCurrent} from "@/server/conflicts/matter-review";
 import type {RoleUser} from "@/lib/roles/catalog";
-import { roleMutation } from "@/lib/roles/service";
+import { roleMutation, checkRoleMutation } from "@/lib/roles/service";
 
 import { notifyRoleApprovers } from "@/server/notifications/approval";
 import { approvalTransaction, approvalAudit, assertApprovalItem, approvalContextFor, requireApprovalRoute } from "@/lib/approvals/service";
+import { isUnifiedApprovalEnabled } from "@/lib/approvals/engine";
+import { cancelApprovalRequestTx, createApprovalRequestTx, decideApprovalStepTx, notifyApprovalUsersTx } from "@/server/approvals/runtime";
 import { selfConfirmEligible } from "@/lib/approvals/self-confirm";
 
 
@@ -16,12 +19,13 @@ import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { audit } from "@/server/audit";
 import { assertDocumentWritable } from "@/lib/archive/guard";
-import { matterVisibilityFilter, matterAssociationFilter, assertCanHandleMatter, assertCanLeadMatter } from "@/lib/permissions";
+import { isManager, matterReadVisibilityFilter, assertCanHandleMatter, assertCanLeadMatter } from "@/lib/permissions";
 import { storage } from "@/lib/storage";
 import { validateUploadedFile } from "@/lib/storage/file-validator";
 import { encryptBuffer, sha256 } from "@/lib/storage/crypto";
 import { extractDocumentTextLayer, ocrStatusFor } from "@/lib/documents/text-extraction";
 import { revalidateMatter } from "@/server/matters/route";
+import { canReadDocument } from "@/lib/approvals/documents";
 import { assertDocumentNotInPendingArchive } from "@/server/archive/verification";
 import { recordTimelineEvent } from "@/server/timeline/record";
 import { ActionError } from "@/lib/action-error";
@@ -41,13 +45,27 @@ const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20MB
  * 上传材料。前端通过 Server Action 传 FormData，含 file（File）、metadata。
  * 加密分支：encrypted=true 时把文件用 AES-256-GCM 加密后写盘。
  */
-async function documentMutation<T>(user:RoleUser&{id:string},subject:{intakeId:string|null;matterId:string|null;id?:string},write:(db:Prisma.TransactionClient)=>Promise<T>){
- if(subject.intakeId&&await intakeWorkflowReady(prisma))return approvalTransaction(async db=>{
-   if(!subject.matterId)await assertIntakeDocumentChange(db,user.id,subject.intakeId!,subject.id);
-   else if(subject.id){const [used]=await db.$queryRaw<{count:bigint}[]>`SELECT COUNT(*) AS count FROM "IntakeRevision" WHERE "intakeId"=${subject.intakeId} AND snapshot->'documents' @> ${JSON.stringify([{id:subject.id}])}::jsonb`;if(Number(used.count))throw new ActionError('已送审材料原件须保留，请另传补充材料');}
-   return write(db);
- });
- return roleMutation(user,'documents.write',write);
+async function documentMutation<T>(
+  user: RoleUser & { id: string },
+  subject: { intakeId: string | null; matterId: string | null; id?: string },
+  write: (db: Prisma.TransactionClient) => Promise<T>,
+  opts?: { forceApprovalTx?: boolean }
+) {
+  const checkIntake = Boolean(subject.intakeId && (await intakeWorkflowReady(prisma)));
+  if (checkIntake || opts?.forceApprovalTx) {
+    return approvalTransaction(async (db) => {
+      await checkRoleMutation(db, user, "documents.write");
+      if (checkIntake) {
+        if (!subject.matterId) await assertIntakeDocumentChange(db, user.id, subject.intakeId!, subject.id);
+        else if (subject.id) {
+          const [used] = await db.$queryRaw<{ count: bigint }[]>`SELECT COUNT(*) AS count FROM "IntakeRevision" WHERE "intakeId"=${subject.intakeId} AND snapshot->'documents' @> ${JSON.stringify([{ id: subject.id }])}::jsonb`;
+          if (Number(used.count)) throw new ActionError("已送审材料原件须保留，请另传补充材料");
+        }
+      }
+      return write(db);
+    });
+  }
+  return roleMutation(user, "documents.write", write);
 }
 
 export async function uploadDocument(formData: FormData) {
@@ -62,7 +80,6 @@ export async function uploadDocument(formData: FormData) {
   const encrypted = formData.get("encrypted") === "true";
   const tagsRaw = formData.get("tags");
   const archiveChecklistItemIdRaw = formData.get("archiveChecklistItemId");
-  const stageIdRaw = formData.get("stageId");
   const sourcePartyRaw = formData.get("sourceParty");
   const sourceOriginRaw = formData.get("sourceOrigin");
   const SOURCE_ORIGINS = ["CLIENT_PROVIDED", "COURT_SERVED", "AI_EXTRACTED", "SELF_COLLECTED", "TEAM_PRODUCED"] as const;
@@ -88,7 +105,6 @@ export async function uploadDocument(formData: FormData) {
   const validated = validateUploadedFile(file, { purpose: "document", maxBytes: MAX_FILE_SIZE });
 
   const folderId = typeof folderIdRaw === "string" && folderIdRaw ? folderIdRaw : null;
-  const stageId = typeof stageIdRaw === "string" && stageIdRaw ? stageIdRaw : null;
 
   // 校验归属对象存在
   let folderName: string | null = null;
@@ -113,20 +129,6 @@ export async function uploadDocument(formData: FormData) {
       folderName = folder.name;
     }
 
-    // v0.48: 归属环节必须属于本案件（且与 procedureId 一致时才可信）
-    if (stageId) {
-      const stage = await prisma.matterStage.findUnique({
-        where: { id: stageId },
-        select: { procedureId: true, procedure: { select: { matterId: true } } }
-      });
-      if (!stage || stage.procedure.matterId !== matterId) {
-        throw new ActionError("归属环节与案件不匹配");
-      }
-      if (typeof procedureId === "string" && procedureId && stage.procedureId !== procedureId) {
-        throw new ActionError("归属环节与程序不匹配");
-      }
-    }
-
     // 归档后仅允许补传到 ARCHIVE 卷宗（结案 / 归档），由 guard 判定
     await assertDocumentWritable(matterId, { kind: "upload", folderName });
   }
@@ -140,7 +142,7 @@ export async function uploadDocument(formData: FormData) {
     if (intake.status === "DECLINED") throw new ActionError("已拒绝的收案不可上传材料");
     const uid = session.user.id;
     if (
-      session.user.role !== "PRINCIPAL_LAWYER" &&
+      !isManager(session.user) &&
       intake.createdById !== uid &&
       intake.ownerUserId !== uid &&
       !intake.coUserIds.includes(uid)
@@ -151,6 +153,19 @@ export async function uploadDocument(formData: FormData) {
 
   const raw = Buffer.from(await file.arrayBuffer());
   const hash = sha256(raw);
+
+  if (matterId && formData.get("archiveReuse") === "true") {
+    const {draftAccess}=await import("@/server/archive/drafts");
+    await draftAccess(prisma,session.user,matterId);
+    const copies = await prisma.document.findMany({
+      where: { matterId, deletedAt: null, isLatest: true, sha256: hash,
+        NOT: [{ tags: { has: "卷宗封皮" } }, { tags: { has: "卷宗目录" } }] },
+      select: { id:true, matterId:true, intakeId:true, uploadedById:true, sha256:true }
+    });
+    for (const copy of copies) {
+      if (await canReadDocument(session.user.id, copy, "preview")) return { ok: true, id: copy.id, reused: true };
+    }
+  }
 
   const storageBucket = matterId ? `m_${matterId}` : `i_${intakeId}`;
 
@@ -179,7 +194,6 @@ export async function uploadDocument(formData: FormData) {
       matterId,
       intakeId,
       procedureId: typeof procedureId === "string" && procedureId ? procedureId : null,
-      stageId: matterId ? stageId : null,
       folderId,
       name,
       category: parsedCategory,
@@ -269,16 +283,45 @@ export async function deleteDocument(id: string) {
     }
   } else if (
     doc.uploadedById !== session.user.id &&
-    session.user.role !== "PRINCIPAL_LAWYER"
+    !isManager(session.user)
   ) {
     throw new ActionError("只能删除自己上传的材料");
   }
 
-  // 软删除（保留文件以备审计），如需物理删除走单独脚本
-  await documentMutation(session.user,doc, async roleDb => roleDb.document.update({
-    where: { id },
-    data: { deletedAt: new Date() }
-  }));
+  // 软删除（保留文件以备审计），如需物理删除走单独脚本；若文书处于待审且挂有统一审批单，同步取消在途审批单
+  await documentMutation(session.user,doc, async roleDb => {
+    if (doc.matterId && await roleDb.timelineEvent.findFirst({
+      where: { matterId: doc.matterId, eventType: "MATTER_CLOSED", refType: "Document", refId: id },
+      select: { id: true }
+    })) throw new ActionError("该文件已作为结案证明留存，不能删除");
+    await roleDb.document.update({
+      where: { id },
+      data: { deletedAt: new Date() }
+    });
+    if(doc.matterId)await (await import("@/server/tasks/companion-links")).reviewProof(roleDb,session.user.id,"document:"+id,"凭证文件已移除");
+    if (doc.status === "PENDING_REVIEW") {
+      const approvalRequestId = await activeDocumentApprovalRequestId(roleDb, id);
+      if (approvalRequestId) {
+        const res = await cancelApprovalRequestTx(roleDb, {
+          approvalRequestId,
+          userId: session.user.id,
+          reason: "文书已删除，自动取消审批"
+        });
+        if (res.cancelledAssigneeIds.length) {
+          await notifyApprovalUsersTx(roleDb, {
+            userIds: res.cancelledAssigneeIds,
+            excludeUserId: session.user.id,
+            title: "文书审批待办已取消",
+            content: `${doc.name}（文书已删除）`,
+            href: `/approvals?type=DOCUMENT_APPROVE&id=${id}`,
+            refType: "Document",
+            refId: id,
+            priority: "NORMAL"
+          });
+        }
+      }
+    }
+  }, { forceApprovalTx: !!doc.matterId||doc.status === "PENDING_REVIEW" });
 
   await audit({
     userId: session.user.id,
@@ -296,8 +339,8 @@ export async function deleteDocument(id: string) {
 
 export async function hardDeleteDocument(id: string) {
   const session = await requireSession("documents.write");
-  if (session.user.role !== "PRINCIPAL_LAWYER") {
-    throw new ActionError("仅主任律师可彻底删除材料");
+  if (!isManager(session.user)) {
+    throw new ActionError("仅具备行政职务人员可彻底删除材料");
   }
   const doc = await prisma.document.findUnique({ where: { id } });
   if (!doc) return { ok: false };
@@ -305,21 +348,32 @@ export async function hardDeleteDocument(id: string) {
   await assertDocumentWritable(doc.matterId, { kind: "modify" });
 
   await documentMutation(session.user,doc, async roleDb => {
-    await storage.deleteFile(doc.path);
-    return roleDb.document.delete({ where: { id } });
-  });
+    const deleted = await roleDb.document.delete({ where: { id, path: doc.path, matterId: doc.matterId, intakeId: doc.intakeId } });
+    if (doc.matterId) {
+      await (await import("@/server/tasks/companion-links")).reviewProof(roleDb, session.user.id, "document:" + id, "凭证文件已彻底删除");
+    }
+    return deleted;
+  }, doc.matterId ? { forceApprovalTx: true } : undefined);
 
+  // 存储删除无法随数据库事务回滚，凭证复核和事务提交均成功后才能移除原件。
+  let cleanupFailed = false;
+  try {
+    await storage.deleteFile(doc.path);
+  } catch {
+    cleanupFailed = true;
+  }
   await audit({
     userId: session.user.id,
-    action: "DOCUMENT_HARD_DELETE",
+    action: cleanupFailed ? "DOCUMENT_STORAGE_DELETE_FAILED" : "DOCUMENT_HARD_DELETE",
     targetType: "Document",
     targetId: id,
-    detail: { matterId: doc.matterId, intakeId: doc.intakeId, name: doc.name }
+    detail: { matterId: doc.matterId, intakeId: doc.intakeId, name: doc.name, ...(cleanupFailed ? { storagePath: doc.path } : {}) }
   });
 
   if (doc.matterId) await revalidateMatter(doc.matterId);
   revalidatePath("/approvals");
   if (doc.intakeId) revalidatePath(`/intakes/${doc.intakeId}`);
+  if (cleanupFailed) throw new ActionError("材料记录已删除，存储文件清理失败，请联系管理员核对审计记录");
   return { ok: true };
 }
 
@@ -334,7 +388,7 @@ export async function listAllDocuments(input: Partial<z.infer<typeof docListQuer
   const session = await requireSession("documents.read");
   const query = docListQuerySchema.parse(input);
 
-  const visFilter = session.user.role === "FINANCE" ? matterAssociationFilter(session.user.id) : matterVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions);
+  const visFilter = matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions);
   const where: Prisma.DocumentWhereInput = {
     deletedAt: null,
     matter: { deletedAt: null, ...visFilter },
@@ -354,7 +408,8 @@ export async function listAllDocuments(input: Partial<z.infer<typeof docListQuer
     where,
     orderBy: { createdAt: "desc" },
     take: query.limit,
-    include: {
+    select: {
+      id: true, name: true, category: true, size: true, tags: true, createdAt: true, mimeType: true, status: true,
       matter: { select: { id: true, internalCode: true, title: true } },
       uploadedBy: { select: { id: true, name: true } }
     }
@@ -383,6 +438,9 @@ export async function submitDocumentForReview(id: string) {
   if (await selfConfirmEligible(docContext, prisma)) {
     if (doc.status !== "DRAFT") throw new ActionError("只有草稿状态的材料才能提交审核");
     await approvalTransaction(async db => {
+      if (doc.matterId && await intakeWorkflowReady(db)) {
+        await assertMatterReviewCurrent(db, doc.matterId);
+      }
       await db.document.update({
         where: { id, status: "DRAFT", updatedAt: doc.updatedAt },
         data: {
@@ -404,13 +462,69 @@ export async function submitDocumentForReview(id: string) {
     return { ok: true, selfConfirmed: true };
   }
 
-  await requireApprovalRoute(docContext);
   if (doc.status !== "DRAFT") throw new ActionError("只有草稿状态的材料才能提交审核");
+  const unified = await isUnifiedApprovalEnabled("DOCUMENT_APPROVE");
+  if (unified) {
+    let activeAssigneeIds: string[] = [];
+    await approvalTransaction(async (tx) => {
+      await checkRoleMutation(tx, session.user, "documents.write");
+      if (doc.matterId && await intakeWorkflowReady(tx)) {
+        await assertMatterReviewCurrent(tx, doc.matterId);
+      }
+      if (doc.intakeId && await intakeWorkflowReady(tx)) {
+        if (!doc.matterId) {
+          await assertIntakeDocumentChange(tx, session.user.id, doc.intakeId, id);
+        } else {
+          const [used] = await tx.$queryRaw<{ count: bigint }[]>`SELECT COUNT(*) AS count FROM "IntakeRevision" WHERE "intakeId"=${doc.intakeId} AND snapshot->'documents' @> ${JSON.stringify([{ id }])}::jsonb`;
+          if (Number(used.count)) throw new ActionError("已送审材料原件须保留，请另传补充材料");
+        }
+      }
+      await tx.document.update({
+        where: { id, status: "DRAFT", updatedAt: doc.updatedAt },
+        data: { status: "PENDING_REVIEW" }
+      });
+      const created = await createApprovalRequestTx(tx, {
+        title: `文书审批 · ${doc.name}`,
+        requesterId: session.user.id,
+        matterId: doc.matterId,
+        intakeId: doc.intakeId,
+        bizType: "DOCUMENT",
+        bizId: id,
+        items: [{ key: "document", action: "DOCUMENT_APPROVE", label: "文书审批", matterCategory: docContext.category }]
+      });
+      activeAssigneeIds = created.activeAssigneeIds;
+      await approvalAudit(tx, session.user.id, "DOCUMENT_SUBMIT_REVIEW", id, {
+        matterId: doc.matterId,
+        name: doc.name,
+        approvalRequestId: created.requestId
+      });
+      await notifyApprovalUsersTx(tx, {
+        userIds: activeAssigneeIds,
+        excludeUserId: session.user.id,
+        title: "新的文书待审批",
+        content: doc.name,
+        href: `/approvals?type=DOCUMENT_APPROVE&id=${id}`,
+        refType: "Document",
+        refId: id,
+        priority: "HIGH"
+      });
+    });
+    if (doc.matterId) await revalidateMatter(doc.matterId);
+    revalidatePath("/approvals");
+    return { ok: true };
+  }
 
-  await documentMutation(session.user,doc, async roleDb => roleDb.document.update({
-    where: { id, status: "DRAFT", updatedAt: doc.updatedAt },
-    data: { status: "PENDING_REVIEW" },
-  }));
+  await requireApprovalRoute(docContext);
+
+  await documentMutation(session.user,doc, async roleDb => {
+    if (doc.matterId && await intakeWorkflowReady(roleDb)) {
+      await assertMatterReviewCurrent(roleDb, doc.matterId);
+    }
+    return roleDb.document.update({
+      where: { id, status: "DRAFT", updatedAt: doc.updatedAt },
+      data: { status: "PENDING_REVIEW" },
+    });
+  });
 
   await audit({
     userId: session.user.id,
@@ -426,29 +540,84 @@ export async function submitDocumentForReview(id: string) {
   return { ok: true };
 }
 
+async function activeDocumentApprovalRequestId(db: typeof prisma | Parameters<Parameters<typeof approvalTransaction>[0]>[0], docId: string): Promise<string | null> {
+  if (!(db as unknown as { approvalItem?: { findFirst?: unknown } }).approvalItem?.findFirst) return null;
+  const item = await db.approvalItem.findFirst({
+    where: { bizType: "DOCUMENT", bizId: docId, action: "DOCUMENT_APPROVE", status: "PENDING" },
+    select: { requestId: true }
+  });
+  return item?.requestId ?? null;
+}
+
 export async function approveDocument(id: string, note?: string) {
   const session = await requireSession("approval");
   const doc = await prisma.document.findUnique({ where: { id, deletedAt: null } });
   if (!doc) throw new ActionError("材料不存在");
   if (doc.status !== "PENDING_REVIEW") throw new ActionError("材料不在待审核状态");
 
+  let pendingNextStep = false;
   await approvalTransaction(async tx => {
+    const approvalRequestId = await activeDocumentApprovalRequestId(tx, id);
+    if (approvalRequestId) {
+      const res = await decideApprovalStepTx(tx, {
+        approvalRequestId,
+        userId: session.user.id,
+        decision: "APPROVE",
+        note
+      });
+      if (res.outcome === "STEP_PARTIAL" || res.outcome === "STEP_ADVANCED") {
+        pendingNextStep = true;
+        await approvalAudit(tx, session.user.id, "DOCUMENT_APPROVE", id, {
+          note: note?.trim().slice(0, 500) ?? "", stepOrder: res.stepOrder, pendingNextStep: true, attachmentIds: [id]
+        });
+        if (res.nextAssigneeIds.length) {
+          await notifyApprovalUsersTx(tx, {
+            userIds: res.nextAssigneeIds,
+            excludeUserId: session.user.id,
+            title: "文书审批已流转至您处理",
+            content: doc.name,
+            href: `/approvals?type=DOCUMENT_APPROVE&id=${id}`,
+            refType: "Document",
+            refId: id,
+            priority: "HIGH"
+          });
+        }
+        return;
+      }
+      await tx.document.update({
+        where: { id, status: "PENDING_REVIEW", updatedAt: doc.updatedAt },
+        data: { status: "APPROVED", approvedById: session.user.id, approvedAt: new Date() }
+      });
+      await approvalAudit(tx, session.user.id, "DOCUMENT_APPROVE", id, { note: note?.trim().slice(0, 500) ?? "", attachmentIds: [id] });
+      await notifyApprovalUsersTx(tx, {
+        userIds: [doc.uploadedById],
+        excludeUserId: session.user.id,
+        title: "文书审批已通过",
+        content: doc.name,
+        href: `/approvals?type=DOCUMENT_APPROVE&id=${id}`,
+        refType: "Document",
+        refId: id,
+        priority: "NORMAL"
+      });
+      return;
+    }
+
     await assertApprovalItem(session.user.id, "DOCUMENT_APPROVE", id, tx);
-  await tx.document.update({
-    where: { id, status: "PENDING_REVIEW", updatedAt: doc.updatedAt },
-    data: {
-      status: "APPROVED",
-      approvedById: session.user.id,
-      approvedAt: new Date(),
-    },
-  });
+    await tx.document.update({
+      where: { id, status: "PENDING_REVIEW", updatedAt: doc.updatedAt },
+      data: {
+        status: "APPROVED",
+        approvedById: session.user.id,
+        approvedAt: new Date(),
+      },
+    });
     await approvalAudit(tx, session.user.id, "DOCUMENT_APPROVE", id, { note: note?.trim().slice(0, 500) ?? "", attachmentIds: [id] });
   });
 
 
   if (doc.matterId) await revalidateMatter(doc.matterId);
   revalidatePath("/approvals");
-  return { ok: true };
+  return pendingNextStep ? { ok: true, pendingNextStep: true } : { ok: true };
 }
 
 export async function rejectDocument(id: string, reason?: string) {
@@ -458,15 +627,41 @@ export async function rejectDocument(id: string, reason?: string) {
   if (doc.status !== "PENDING_REVIEW") throw new ActionError("材料不在待审核状态");
 
   await approvalTransaction(async tx => {
+    const approvalRequestId = await activeDocumentApprovalRequestId(tx, id);
+    if (approvalRequestId) {
+      const res = await decideApprovalStepTx(tx, {
+        approvalRequestId,
+        userId: session.user.id,
+        decision: "REJECT",
+        note: reason
+      });
+      await tx.document.update({
+        where: { id, status: "PENDING_REVIEW", updatedAt: doc.updatedAt },
+        data: { status: "DRAFT", reviewedById: session.user.id, reviewedAt: new Date() }
+      });
+      await approvalAudit(tx, session.user.id, "DOCUMENT_REJECT", id, { reason: reason?.trim() ?? "", attachmentIds: [id] });
+      await notifyApprovalUsersTx(tx, {
+        userIds: [doc.uploadedById, ...res.cancelledAssigneeIds],
+        excludeUserId: session.user.id,
+        title: "文书审批已驳回",
+        content: `${doc.name}${reason?.trim() ? ` · 原因：${reason.trim()}` : ""}`,
+        href: `/approvals?type=DOCUMENT_APPROVE&id=${id}`,
+        refType: "Document",
+        refId: id,
+        priority: "HIGH"
+      });
+      return;
+    }
+
     await assertApprovalItem(session.user.id, "DOCUMENT_APPROVE", id, tx);
-  await tx.document.update({
-    where: { id, status: "PENDING_REVIEW", updatedAt: doc.updatedAt },
-    data: {
-      status: "DRAFT",
-      reviewedById: session.user.id,
-      reviewedAt: new Date(),
-    },
-  });
+    await tx.document.update({
+      where: { id, status: "PENDING_REVIEW", updatedAt: doc.updatedAt },
+      data: {
+        status: "DRAFT",
+        reviewedById: session.user.id,
+        reviewedAt: new Date(),
+      },
+    });
     await approvalAudit(tx, session.user.id, "DOCUMENT_REJECT", id, { reason: reason?.trim() ?? "", attachmentIds: [id] });
   });
 
@@ -554,6 +749,7 @@ export async function uploadNewVersion(input: {
   const path = await storage.writeFile(prior.matterId ? `m_${prior.matterId}` : `i_${prior.intakeId}`, enc ? enc.ciphertext : raw);
 
   const created = await documentMutation(session.user,prior,async tx => {
+    if(prior.matterId)await (await import("@/server/tasks/companion-links")).reviewProof(tx,session.user.id,"document:"+prior.id,"凭证文件已有新版本");
     await tx.document.updateMany({
       where: { familyId: prior.familyId ?? prior.id, isLatest: true },
       data: { isLatest: false }
@@ -563,7 +759,6 @@ export async function uploadNewVersion(input: {
         matterId: prior.matterId,
         intakeId: prior.intakeId,
         procedureId: prior.procedureId,
-        stageId: prior.stageId,
         folderId: prior.folderId,
         name: input.file.name || prior.name,
         category: (input.category as never) ?? prior.category,
@@ -584,7 +779,7 @@ export async function uploadNewVersion(input: {
       },
       select: { id: true, version: true }
     });
-  });
+  },{forceApprovalTx:!!prior.matterId});
 
   await audit({
     userId: session.user.id,

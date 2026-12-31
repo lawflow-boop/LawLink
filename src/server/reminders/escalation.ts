@@ -9,7 +9,7 @@
 import { prisma } from "@/lib/prisma";
 import { createNotification } from "@/server/notifications/create";
 import { audit } from "@/server/audit";
-import { matterReadVisibilityFilter } from "@/lib/permissions";
+import { scheduleMatterFilter } from "@/lib/permissions";
 import { resolveRoleUser } from "@/lib/roles/service";
 import { matterHref } from "@/lib/matters/route";
 
@@ -104,13 +104,14 @@ async function escalateToTeamLeaders(params: EscalationCoreParams): Promise<Esca
       let grants: import("@/lib/roles/catalog").RoleGrant[] | undefined = undefined;
       if (leader.role === "CUSTOM") {
         const resolved = await resolveRoleUser(leader.id, leader.role);
+        if (!resolved.enabled) { outcomes.push("SKIP_INACTIVE"); continue; }
         grants = resolved.rolePermissions;
       }
       const qualified = await prisma.matter.count({
         where: {
           id: params.matterId,
           deletedAt: null,
-          ...matterReadVisibilityFilter(leader.id, leader.role, grants)
+          ...scheduleMatterFilter({ id: leader.id, role: leader.role, rolePermissions: grants })
         }
       });
       if (qualified !== 1) {

@@ -2,6 +2,8 @@
 import {assertExecutionOpen,terminationReady} from "@/server/approval-permissions/termination";
 
 import { approvalTransaction, approvalAudit, assertApprovalItem, canExecuteInvoice } from "@/lib/approvals/service";
+import { canUserActOnApprovalRequest } from "@/lib/approvals/engine";
+import { decideApprovalStepTx, notifyApprovalUsersTx } from "@/server/approvals/runtime";
 
 
 import { scopeFor, type RoleGrant } from "@/lib/roles/catalog";
@@ -17,7 +19,6 @@ import {
   assertCanAccessMatterFinance,
   assertCanAssociateMatter,
   assertCanLeadMatter,
-  isManager,
   matterVisibilityFilter
 } from "@/lib/permissions";
 import { storage } from "@/lib/storage";
@@ -30,24 +31,17 @@ import { ActionError } from "@/lib/action-error";
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
 
-function canReviewInvoiceRequests(role: string) {
-  return isManager(role) || role === "FINANCE";
-}
-
 function invoiceRequestVisibilityWhere(
   userId: string,
   role: string,
-  grants?: RoleGrant[]
+  grants?: RoleGrant[],
+  managerAuthorized = false
 ): Prisma.InvoiceRequestWhereInput {
   if (role === "CUSTOM") {
     if (scopeFor({ role, rolePermissions: grants }, "finance.read") === "ALL") return {};
     return { OR: [{ requestedById: userId }, { matter: { deletedAt: null, ...matterFinanceVisibilityFilter(userId, role, grants) } }] };
   }
-  if (canReviewInvoiceRequests(role)) return {};
-  // 业务管理权含 finance.read:ALL（P2-9）：开票申请列表与「全所财务可见」契约对齐，
-  // 此前对 managerAuthorized 用户回落旧版过滤器且不带 grants，只看到本人经办案件的开票。
-  // 只放大读取；开票执行资格（canExecuteInvoice）不受影响。
-  if (hasAllScope(grants, "finance.read")) return {};
+  if (role === "FINANCE" || managerAuthorized || hasAllScope(grants, "finance.read")) return {};
   return {
     OR: [
       { requestedById: userId },
@@ -87,7 +81,7 @@ export async function createInvoiceRequest(input: z.infer<typeof createSchema>) 
 export async function listInvoiceRequests(filter?: { status?: "PENDING" | "ISSUED" | "REJECTED" | "APPROVED" }) {
   const session = await requireSession("approval");
   const where: Prisma.InvoiceRequestWhereInput = {
-    ...invoiceRequestVisibilityWhere(session.user.id, session.user.role, session.user.rolePermissions),
+    ...invoiceRequestVisibilityWhere(session.user.id, session.user.role, session.user.rolePermissions, session.user.managerAuthorized === true),
     ...(filter?.status ? { status: filter.status } : {})
   };
   const allRows = await prisma.invoiceRequest.findMany({
@@ -130,7 +124,7 @@ export async function listInvoiceRequests(filter?: { status?: "PENDING" | "ISSUE
 
 export async function listInvoiceRequestsByMatter(matterId: string) {
   const session = await requireSession("approval");
-  await assertCanAccessMatterFinance(session.user.id, session.user.role, matterId, session.user.rolePermissions);
+  await assertCanAccessMatterFinance(session.user.id, session.user.role, matterId, session.user.rolePermissions, session.user.managerAuthorized === true);
   const rows = await prisma.invoiceRequest.findMany({
     where: { matterId },
     orderBy: { requestedAt: "desc" },
@@ -160,7 +154,7 @@ export async function approveInvoiceRequest(formData: FormData) {
 
   const existing = await prisma.invoiceRequest.findUnique({
     where: { id: requestId },
-    select: { id: true, matterId: true, status: true, updatedAt: true, evidenceDocIds: true, contractScanId: true, invoiceFileId: true }
+    select: { id: true, matterId: true, status: true, updatedAt: true, evidenceDocIds: true, contractScanId: true, invoiceFileId: true, approvalRequestId: true, requestedById: true, buyerName: true, amount: true }
   });
   if (!existing) throw new ActionError("申请不存在");
   if (existing.status === "ISSUED") throw new ActionError("此申请已开具");
@@ -169,6 +163,10 @@ export async function approveInvoiceRequest(formData: FormData) {
   if (existing.status === "APPROVED") {
     await assertExecutionOpen(prisma,"INVOICE",requestId);
     if (!await canExecuteInvoice(session.user.id, requestId)) throw new ActionError("没有此申请的开票执行权限");
+  } else if (existing.approvalRequestId) {
+    if (!(await canUserActOnApprovalRequest(session.user.id, existing.approvalRequestId))) {
+      throw new ActionError("当前未轮到你审批，或你已处理此步骤");
+    }
   } else {
     await assertApprovalItem(session.user.id, "INVOICE_APPROVE", requestId);
   }
@@ -225,10 +223,43 @@ export async function approveInvoiceRequest(formData: FormData) {
 
   let contractScanDocId: string | undefined;
   let invoiceFileDocId: string | undefined;
+  let actualStatus: "PENDING" | "APPROVED" | "ISSUED" = finalStatus;
+  try {
   await approvalTransaction(async tx => {
     await assertExecutionOpen(tx,"INVOICE",requestId);
     if (existing.status === "APPROVED") {
       if (!await canExecuteInvoice(session.user.id, requestId, tx)) throw new ActionError("开票执行权限已失效");
+    } else if (existing.approvalRequestId) {
+      const res = await decideApprovalStepTx(tx, {
+        approvalRequestId: existing.approvalRequestId,
+        userId: session.user.id,
+        decision: "APPROVE",
+        note: typeof processNote === "string" ? processNote : ""
+      });
+      if (res.outcome === "STEP_PARTIAL" || res.outcome === "STEP_ADVANCED") {
+        if (invoiceFilePrep) throw new ActionError("尚有后续审批步骤，待全部审批通过后再上传电子发票");
+        actualStatus = "PENDING";
+        const attachmentIds = [...existing.evidenceDocIds, ...[existing.contractScanId, existing.invoiceFileId].filter((id): id is string => !!id)];
+        await approvalAudit(tx, session.user.id, "INVOICE_APPROVED", requestId, {
+          note: typeof processNote === "string" ? processNote.trim() : "",
+          stepOrder: res.stepOrder,
+          pendingNextStep: true,
+          attachmentIds
+        });
+        if (res.nextAssigneeIds.length) {
+          await notifyApprovalUsersTx(tx, {
+            userIds: res.nextAssigneeIds,
+            excludeUserId: session.user.id,
+            title: "开票审批已流转至您处理",
+            content: `${existing.buyerName ?? "开票申请"} ¥${Number(existing.amount).toLocaleString("zh-CN")}`,
+            href: `/approvals?type=INVOICE_APPROVE&id=${requestId}`,
+            refType: "InvoiceRequest",
+            refId: requestId,
+            priority: "HIGH"
+          });
+        }
+        return;
+      }
     } else await assertApprovalItem(session.user.id, "INVOICE_APPROVE", requestId, tx);
     if (contractScanPrep) {
       const doc = await tx.document.create({
@@ -270,31 +301,49 @@ export async function approveInvoiceRequest(formData: FormData) {
       });
       invoiceFileDocId = doc.id;
     }
-  await tx.invoiceRequest.update({
-    where: { id: requestId, status: existing.status, updatedAt: existing.updatedAt },
-    data: {
-      status: finalStatus,
-      processNote: typeof processNote === "string" ? processNote.trim() || null : null,
-      processedById: session.user.id,
-      processedAt: new Date(),
-      ...(contractScanDocId ? { contractScanId: contractScanDocId } : {}),
-      ...(invoiceFileDocId ? { invoiceFileId: invoiceFileDocId } : {}),
-      // v0.14: 开票完成（ISSUED）时回填真实发票号 + 时间
-      ...(finalStatus === "ISSUED"
-        ? { invoiceNo: invoiceNoStr, issuedAt: new Date() }
-        : {})
-    }
-  });
+    await tx.invoiceRequest.update({
+      where: { id: requestId, status: existing.status, updatedAt: existing.updatedAt },
+      data: {
+        status: finalStatus,
+        processNote: typeof processNote === "string" ? processNote.trim() || null : null,
+        processedById: session.user.id,
+        processedAt: new Date(),
+        ...(contractScanDocId ? { contractScanId: contractScanDocId } : {}),
+        ...(invoiceFileDocId ? { invoiceFileId: invoiceFileDocId } : {}),
+        // v0.14: 开票完成（ISSUED）时回填真实发票号 + 时间
+        ...(finalStatus === "ISSUED"
+          ? { invoiceNo: invoiceNoStr, issuedAt: new Date() }
+          : {})
+      }
+    });
     const attachmentIds = [...existing.evidenceDocIds, ...[contractScanDocId ?? existing.contractScanId, invoiceFileDocId ?? existing.invoiceFileId].filter((id): id is string => !!id)];
     if (existing.status === "PENDING") await approvalAudit(tx, session.user.id, "INVOICE_APPROVED", requestId, { note: typeof processNote === "string" ? processNote.trim() : "", attachmentIds });
     if (finalStatus === "ISSUED") await approvalAudit(tx, session.user.id, "INVOICE_ISSUED", requestId, { note: typeof processNote === "string" ? processNote.trim() : "", attachmentIds });
+    if (existing.approvalRequestId) {
+      await notifyApprovalUsersTx(tx, {
+        userIds: [existing.requestedById],
+        excludeUserId: session.user.id,
+        title: finalStatus === "ISSUED" ? "开票申请已开具" : "开票申请已审批通过",
+        content: `${existing.buyerName ?? "开票申请"} ¥${Number(existing.amount).toLocaleString("zh-CN")}`,
+        href: `/approvals?type=INVOICE_APPROVE&id=${requestId}`,
+        refType: "InvoiceRequest",
+        refId: requestId,
+        priority: "NORMAL"
+      });
+    }
   });
+  } catch (err) {
+    // 事务失败时清理此前已落盘的临时密文文件，避免孤儿文件滞留磁盘
+    const orphanPaths = [contractScanPrep?.path, invoiceFilePrep?.path].filter((p): p is string => Boolean(p));
+    await Promise.all(orphanPaths.map((p) => storage.deleteFile(p).catch(() => undefined)));
+    throw err;
+  }
 
 
   if (existing.matterId) await revalidateMatter(existing.matterId);
   revalidatePath("/finance");
   revalidatePath("/approvals");
-  return { ok: true, status: finalStatus };
+  return { ok: true, status: actualStatus as "PENDING" | "APPROVED" | "ISSUED" };
 }
 
 function storageScope(matterId: string | null, requestId: string) {
@@ -312,22 +361,41 @@ export async function rejectInvoiceRequest(input: z.infer<typeof rejectSchema>) 
 
   const existing = await prisma.invoiceRequest.findUnique({
     where: { id: data.requestId },
-    select: { matterId: true, status: true, evidenceDocIds: true, contractScanId: true, invoiceFileId: true }
+    select: { matterId: true, status: true, evidenceDocIds: true, contractScanId: true, invoiceFileId: true, approvalRequestId: true, requestedById: true, buyerName: true }
   });
   if (!existing) throw new ActionError("申请不存在");
   if (existing.status === "ISSUED") throw new ActionError("已开具的申请不可驳回");
 
   await approvalTransaction(async tx => {
-    await assertApprovalItem(session.user.id, "INVOICE_APPROVE", data.requestId, tx);
-  await tx.invoiceRequest.update({
-    where: { id: data.requestId, status: "PENDING" },
-    data: {
-      status: "REJECTED",
-      processNote: data.reason,
-      processedById: session.user.id,
-      processedAt: new Date()
+    if (existing.approvalRequestId) {
+      const res = await decideApprovalStepTx(tx, {
+        approvalRequestId: existing.approvalRequestId,
+        userId: session.user.id,
+        decision: "REJECT",
+        note: data.reason
+      });
+      await notifyApprovalUsersTx(tx, {
+        userIds: [existing.requestedById, ...res.cancelledAssigneeIds],
+        excludeUserId: session.user.id,
+        title: "开票申请已驳回",
+        content: `${existing.buyerName ?? "开票申请"} · 原因：${data.reason}`,
+        href: `/approvals?type=INVOICE_APPROVE&id=${data.requestId}`,
+        refType: "InvoiceRequest",
+        refId: data.requestId,
+        priority: "HIGH"
+      });
+    } else {
+      await assertApprovalItem(session.user.id, "INVOICE_APPROVE", data.requestId, tx);
     }
-  });
+    await tx.invoiceRequest.update({
+      where: { id: data.requestId, status: "PENDING" },
+      data: {
+        status: "REJECTED",
+        processNote: data.reason,
+        processedById: session.user.id,
+        processedAt: new Date()
+      }
+    });
     await approvalAudit(tx, session.user.id, "INVOICE_REJECTED", data.requestId, { reason: data.reason, attachmentIds: [...existing.evidenceDocIds, ...[existing.contractScanId, existing.invoiceFileId].filter((id): id is string => !!id)] });
   });
 
@@ -343,7 +411,7 @@ export async function getInvoiceStats() {
   const session = await requireSession("approval");
   // 上海月界：服务器本地时区（如 UTC 容器）会把月初 0-8 点的数据归错月
   const monthStart = shMonthStart();
-  const visibilityWhere = invoiceRequestVisibilityWhere(session.user.id, session.user.role, session.user.rolePermissions);
+  const visibilityWhere = invoiceRequestVisibilityWhere(session.user.id, session.user.role, session.user.rolePermissions, session.user.managerAuthorized === true);
   const issuedWhere: Prisma.InvoiceRequestWhereInput = {
     ...visibilityWhere,
     status: "ISSUED",

@@ -4,7 +4,7 @@ vi.mock("@/server/finance/ledger-storage", () => ({ financeLedgerReady: vi.fn().
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { Prisma } from "@prisma/client";
 const { db, notify, webhook, session, writeFile, auditMock } = vi.hoisted(() => {
-  const tables = ["client", "matter", "matterStage", "task", "timelineEvent", "billing", "feeEntry", "commissionPlan", "deadline", "hearing", "notification", "preservationProperty", "auditLog", "document", "invoiceRequest", "systemSetting", "jobQueue", "payment", "receivable", "team", "user", "reminderDelivery"] as const;
+  const tables = ["client", "matterClient", "matter", "task", "timelineEvent", "billing", "feeEntry", "commissionPlan", "deadline", "hearing", "notification", "preservationProperty", "auditLog", "document", "invoiceRequest", "systemSetting", "jobQueue", "payment", "receivable", "team", "user", "reminderDelivery"] as const;
   const methods = ["findMany", "findFirst", "findUnique", "findUniqueOrThrow", "count", "create", "update", "updateMany", "upsert", "createMany", "delete", "deleteMany"] as const;
   const models = Object.fromEntries(tables.map(table => [table,
     Object.fromEntries(methods.map(method => [method, vi.fn()]))
@@ -37,6 +37,7 @@ vi.mock("@/lib/approvals/documents", () => ({ canReadDocument: vi.fn(async () =>
 vi.mock("@/lib/storage", () => ({ storage: { writeFile } }));
 vi.mock("@/lib/storage/crypto", () => ({ encryptBuffer: vi.fn(() => ({ ciphertext: Buffer.from("mock"), iv: Buffer.from("mock"), authTag: Buffer.from("mock"), algorithm: "mock" })), sha256: vi.fn(() => "mock") }));
 
+import { checkClientDuplicate, mergeClients } from "@/server/clients/dedup";
 import { listClients, getClientById, getClientFinanceSummary } from "@/server/clients/actions";
 import { createTask, updateTask } from "@/server/tasks/actions";
 import { scanDueReminders } from "@/server/cron/jobs/scan-due-reminders";
@@ -45,12 +46,11 @@ import { approveInvoiceRequest, createInvoiceRequest as createLegacyInvoice } fr
 import { createInvoiceRequest, createFeeEntry, confirmFeeEntry, rejectFeeEntry, deleteFeeEntry, setCommissionPlan } from "@/server/finance/actions";
 import { commissionPlanSetSchema } from "@/server/finance/schemas";
 import { allocateCommissions } from "@/server/finance/commissions";
-import { clientVisibilityFilter, intakeVisibilityFilter, matterReadVisibilityFilter, matterVisibilityFilter } from "@/lib/permissions";
+import { clientVisibilityFilter, intakeVisibilityFilter, matterSummaryFilter, matterVisibilityFilter } from "@/lib/permissions";
 
 const mine = "cmatter000000000000000001";
 const foreign = "cmatter000000000000000002";
 const taskId = "ctask0000000000000000001";
-const stageId = "cstage000000000000000001";
 const user1 = "cuser00000000000000000001";
 const user2 = "cuser00000000000000000002";
 const invoiceInput = { matterId: mine, amount: 100, invoiceType: "PLAIN" as const, invoiceItem: "LAWYER_FEE" as const, buyerName: "测试客户", evidenceDocIds: ["evidence-example"] };
@@ -61,7 +61,6 @@ beforeEach(() => {
   db.matter.findUniqueOrThrow.mockResolvedValue({ category: "CIVIL_COMMERCIAL" });
   db.task.findUnique.mockResolvedValue({ matterId: mine });
   db.task.create.mockResolvedValue({ id: taskId, title: "测试事项" });
-  db.matterStage.findFirst.mockResolvedValue({ id: stageId });
   db.client.findMany.mockResolvedValue([]); db.client.count.mockResolvedValue(0);
   db.client.findFirst.mockResolvedValue({ id: "shared-client" });
   db.billing.findMany.mockResolvedValue([]); db.feeEntry.findMany.mockResolvedValue([]); db.matter.count.mockResolvedValue(0);
@@ -89,19 +88,57 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe("客户查询授权回归", () => {
+  it("同名且同类证件不一致，不允许合并档案", async () => {
+    const actor = { ...session.user, managerAuthorized:true };
+    const { requireSession } = await import("@/lib/auth/session");
+    vi.mocked(requireSession).mockResolvedValueOnce({user:actor} as never);
+    const row = {type:"COMPANY",name:"同名机构",idType:"USCC",deletedAt:null};
+    db.client.findFirst.mockResolvedValueOnce({...row,id:mine,idNumberBlind:"a"})
+      .mockResolvedValueOnce({...row,id:foreign,idNumberBlind:"b"});
+    await expect(mergeClients({keepId:mine,mergeId:foreign,basis:"名称相同"})).rejects.toThrow("同类证件号码不同");
+    expect(db.matter.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("证件命中不可见客户，不返回档案标识和名称，同名候选仍按权限过滤", async () => {
+    db.client.findFirst.mockResolvedValueOnce({ id: "hidden", deletedAt: null }).mockResolvedValueOnce(null);
+    const result = await checkClientDuplicate({ idNumber:"ABC123", idType:"USCC", name:"测试" });
+    expect(result).toEqual({idNumberDuplicate:null, unavailable:true, nameDuplicates:[]});
+    const visibility = clientVisibilityFilter(session.user.id, "LAWYER");
+    expect(db.client.findFirst.mock.calls[1][0].where.AND).toEqual([visibility]);
+    expect(db.client.findMany.mock.calls[0][0].where.AND).toContainEqual(visibility);
+  });
+
+  it("共同委托按概要权限补计，与主客户重叠的关联只计算一次", async () => {
+    db.client.findMany.mockResolvedValue([{id:"a",_count:{matters:2,intakes:0}}]);
+    db.matterClient.findMany.mockResolvedValue([
+      {clientId:"a",matter:{primaryClientId:"a"}},
+      {clientId:"a",matter:{primaryClientId:"b"}}
+    ]);
+    const { items } = await listClients();
+    expect(items[0]._count.matters).toBe(3);
+    expect(db.matterClient.findMany.mock.calls[0][0].where.matter).toEqual(matterSummaryFilter(session.user.id));
+  });
+
   it.each([undefined, "Example"])("搜索 %s 保留可见性，列表与总数使用相同条件", async search => {
     await listClients({ search });
     const args = db.client.findMany.mock.calls[0][0];
     expect(args.where.AND).toEqual([clientVisibilityFilter(session.user.id, "LAWYER")]);
     expect(db.client.count).toHaveBeenCalledWith({ where: args.where });
-    if (search) expect(args.where.OR).toHaveLength(4);
-    expect(args.include._count.select.matters.where).toEqual({ deletedAt: null, ...matterReadVisibilityFilter(session.user.id, "LAWYER") });
+    if (search) {
+      expect(args.where.OR).toHaveLength(5);
+      expect(args.where.OR).toContainEqual({ formerNames: { has: "Example" } });
+    }
+    expect(args.include._count.select.matters.where).toEqual({ deletedAt: null, ...matterSummaryFilter(session.user.id) });
     expect(args.include._count.select.intakes.where).toEqual(intakeVisibilityFilter(session.user.id, "LAWYER"));
   });
-  it.each(["LAWYER", "ASSISTANT", "FINANCE"])("共享客户的关联案件仍按正文权限筛选：%s", async role => {
-    session.user.role = role; await getClientById("shared-client");
+  it.each(["LAWYER", "ASSISTANT", "FINANCE"])("共享客户的关联案件按概要权限筛选：%s", async role => {
+    session.user.role = role;
+    db.client.findFirst.mockResolvedValue({ id: "shared-client", matters: [] });
+    const client = await getClientById("shared-client");
+    expect(client?.matters).toEqual([]);
     const args = db.client.findFirst.mock.calls.at(-1)![0];
-    expect(args.include.matters.where).toEqual({ deletedAt: null, ...matterReadVisibilityFilter(session.user.id, role) });
+    expect(args.include.matters.select).not.toHaveProperty("claimAmount");
+    expect(args.include.matters.where).toEqual({ deletedAt: null, ...matterSummaryFilter(session.user.id) });
   });
   it.each(["LAWYER", "ASSISTANT", "FINANCE"])("共享客户的合同、收款及数量按财务权限筛选：%s", async role => {
     session.user.role = role; await getClientFinanceSummary("shared-client");
@@ -118,7 +155,16 @@ describe("客户查询授权回归", () => {
   });
 });
 
-describe("事项必须绑定真实案件及阶段", () => {
+describe("事项与案件关联及配套手续", () => {
+  it("普通任务入口不能创建或改写配套手续", async () => {
+    const description = "[配套待办:APPEAL_FEE|gate=FINANCE_PAYMENT|source=DEADLINE:deadline1]";
+    const input = { matterId: mine, title: "缴费", priority: 0 };
+    await expect(createTask({ ...input, description })).rejects.toThrow("所属节点");
+    db.task.findUnique.mockResolvedValue({ matterId: mine, description });
+    await expect(updateTask({ ...input, id:taskId })).rejects.toThrow("配套手续");
+    expect(db.task.update).not.toHaveBeenCalled();
+    expect(db.task.create).not.toHaveBeenCalled();
+  });
   it("不能用自己的案件 ID 修改其他案件的事项", async () => {
     db.task.findUnique.mockResolvedValue({ matterId: foreign });
     await expect(updateTask({ id: taskId, matterId: mine, title: "修改", priority: 0 })).rejects.toThrow("不属于当前案件");
@@ -134,23 +180,18 @@ describe("事项必须绑定真实案件及阶段", () => {
     await expect(updateTask({ id: taskId, matterId: mine, title: "修改", priority: 0 })).rejects.toThrow("已归档");
     expect(db.task.update).not.toHaveBeenCalled();
   });
-  it.each([createTask, updateTask])("创建及修改均拒绝其他案件的阶段", async action => {
-    db.matterStage.findFirst.mockResolvedValue(null);
-    await expect(action({ id: taskId, matterId: mine, title: "修改", priority: 0, stageId })).rejects.toThrow("阶段不存在");
-    expect(db.matterStage.findFirst).toHaveBeenCalledWith({ where: { id: stageId, procedure: { matterId: mine } }, select: { id: true } });
-    expect(db.task.create).not.toHaveBeenCalled(); expect(db.task.update).not.toHaveBeenCalled();
-  });
-  it("同案阶段可以更新，写入条件包含真实案件", async () => {
-    await updateTask({ id: taskId, matterId: mine, title: "修改", priority: 0, stageId });
+  it("同案事项可以更新，写入条件包含真实案件", async () => {
+    await updateTask({ id: taskId, matterId: mine, title: "修改", priority: 0 });
     expect(db.task.update.mock.calls[0][0].where).toEqual({ id: taskId, matterId: mine });
   });
-  it("未绑定阶段的事项仍可创建", async () => {
+  it("事项属于案件，创建时不写入环节", async () => {
     await expect(createTask({ matterId: mine, title: "新增", priority: 0 })).resolves.toEqual({ ok: true, id: taskId });
-    expect(db.matterStage.findFirst).not.toHaveBeenCalled();
+    expect(db.task.create.mock.calls[0][0].data).not.toHaveProperty("stageId");
   });
 });
 
 describe("提醒与审计保留", () => {
+  beforeEach(() => { db.matter.count.mockResolvedValue(1); });
   it("提前三天、一天、当天、逾期一天的查询和文案对应，开庭不扫描昨天", async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-09-06T09:00:00+08:00"));
     const matter = { id: mine, internalCode: "TEST", title: "测试案件", ownerId: session.user.id, owner: { id: session.user.id, active: true, role: "LAWYER" } };

@@ -2,13 +2,20 @@
 
 import { useState, useMemo, useTransition } from "react";
 import Link from "next/link";
-import { Package, Search, RefreshCw, Trash2, Briefcase, ArrowDownToLine, ArrowUpFromLine, ExternalLink, AlertTriangle } from "lucide-react";
-import type { Prisma, ExpressDirection } from "@prisma/client";
+import { Package, Search, RefreshCw, Trash2, Briefcase, ArrowDownToLine, ArrowUpFromLine, ExternalLink, AlertTriangle, FileCheck2 } from "lucide-react";
+import type { Prisma, ExpressDirection, ProcedureType } from "@prisma/client";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -23,17 +30,28 @@ import { cn, formatDateTime } from "@/lib/utils";
 import { createExpress, refreshExpress, deleteExpress } from "@/server/express/actions";
 import { SUPPORTED_COMPANIES, detectCompany } from "@/lib/express/companies";
 import { matterHref } from "@/lib/matters/route";
-import { PageHeader, Segmented } from "@/components/patterns/moan";
+import { MetricCard, PageHeader, Segmented } from "@/components/patterns/moan";
 import { confirmDialog } from "@/components/patterns/confirm-dialog";
 import { useTopbarAction } from "@/components/layout/topbar-action";
 import { actionErrorMessage } from "@/lib/action-error";
+import { SourceServiceEventDialog, type SourceServiceEventTarget } from "@/components/matters/source-service-event-dialog";
+import { SourceProgressLine } from "@/components/matters/source-progress";
+import { normalizeExpressTraces, extractExpressClue } from "@/lib/service-events/express-traces";
 
-type Row = Prisma.ExpressTrackingGetPayload<{
+type BaseRow = Prisma.ExpressTrackingGetPayload<{
   include: {
     matter: { select: { id: true; internalCode: true; title: true } };
     createdBy: { select: { id: true; name: true } };
   };
 }>;
+type Row = Omit<BaseRow, "matter"> & {
+  progress?: import("@/server/events/source-progress").SourceProgress;
+  matter:
+    | (NonNullable<BaseRow["matter"]> & {
+        procedures?: { id: string; type: ProcedureType; customLabel: string | null; caseNumber: string | null }[];
+      })
+    | null;
+};
 type MatterOption = { id: string; internalCode: string; title: string };
 type DirectionFilter = ExpressDirection | "ALL";
 
@@ -65,13 +83,16 @@ export function ExpressView({
   hideHeader?: boolean;
 }) {
   const [direction, setDirection] = useState<DirectionFilter>("ALL");
+  const [state, setState] = useState("");
   const [search, setSearch] = useState("");
   const [newOpen, setNewOpen] = useState(false);
+  const [eventTarget, setEventTarget] = useState<SourceServiceEventTarget | null>(null);
 
   const filtered = useMemo(() => {
     const kw = search.trim().toLowerCase();
     return items.filter((e) => {
       if (direction !== "ALL" && e.direction !== direction) return false;
+      if (state && (e.lastState || "待跟踪") !== state) return false;
       if (!kw) return true;
       return (
         e.trackingNo.toLowerCase().includes(kw) ||
@@ -81,7 +102,7 @@ export function ExpressView({
         (e.matter?.internalCode ?? "").toLowerCase().includes(kw)
       );
     });
-  }, [items, direction, search]);
+  }, [items, direction, search, state]);
 
   useTopbarAction({ label: "新建追踪", onClick: () => setNewOpen(true) }, []);
 
@@ -107,7 +128,17 @@ export function ExpressView({
         </div>
       )}
 
+      {!hideHeader && <div className="card oa-kpis">
+        <MetricCard label="寄出" value={String(items.filter(e=>e.direction==="OUTBOUND").length)} />
+        <MetricCard label="收到" value={String(items.filter(e=>e.direction==="INBOUND").length)} />
+        <MetricCard label="已签收" value={String(items.filter(e=>e.lastState==="已签收").length)} />
+        <MetricCard label="物流异常" value={String(items.filter(e=>e.lastState && STATE_TONE[e.lastState]==="danger").length)} />
+      </div>}
       <div className="flex flex-wrap items-center gap-2">
+        <select aria-label="物流状态" value={state} onChange={e=>setState(e.target.value)}>
+          <option value="">全部状态</option>
+          {Array.from(new Set(items.map(e=>e.lastState || "待跟踪"))).map(v=><option key={v}>{v}</option>)}
+        </select>
         <div className="relative min-w-0 sm:min-w-64 flex-1">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
@@ -142,7 +173,26 @@ export function ExpressView({
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {filtered.map((e) => (
-              <Card key={e.id} e={e} />
+              <Card
+                key={e.id}
+                e={e}
+                onRegisterEvent={
+                  e.matter
+                    ? () =>
+                        setEventTarget({
+                          sourceType: "EXPRESS",
+                          expressId: e.id,
+                          trackingNo: e.trackingNo,
+                          direction: e.direction,
+                          recipient: e.recipient,
+                          purpose: e.purpose,
+                          lastState: e.lastState,
+                          matterTitle: `${e.matter!.internalCode} ${e.matter!.title}`,
+                          procedures: e.matter!.procedures ?? []
+                        })
+                    : undefined
+                }
+              />
             ))}
           </div>
         )}
@@ -154,21 +204,26 @@ export function ExpressView({
         matters={matters}
         configured={configured}
       />
+
+      <SourceServiceEventDialog target={eventTarget} onClose={() => setEventTarget(null)} />
     </div>
   );
 }
 
-function Card({ e }: { e: Row }) {
+function Card({ e, onRegisterEvent }: { e: Row; onRegisterEvent?: () => void }) {
   const [pending, startTransition] = useTransition();
   const [tracesOpen, setTracesOpen] = useState(false);
-  const traces = (e.tracesJson as { time?: string; desc?: string }[] | null) ?? [];
+  const traces = normalizeExpressTraces(e.tracesJson);
+  const clue = extractExpressClue(e);
+  const at = clue.signedAt ?? clue.submittedAt;
   const tone = e.lastState ? STATE_TONE[e.lastState] ?? "muted" : "muted";
 
   const onRefresh = () =>
     startTransition(async () => {
       try {
         const r = await refreshExpress({ id: e.id });
-        toast.success(`已更新：${r.state}（${r.provider}）`);
+        if (r.flaggedEventIds.length) toast.warning(`快递退回，请复核 ${r.flaggedEventIds.length} 条送达记录及 ${r.flaggedDeadlineIds.length} 条未办期限`);
+        else toast.success(`已更新：${r.state}（${r.provider}）`);
       } catch (err) {
         toast.error(err instanceof Error ? actionErrorMessage(err) : "刷新失败");
       }
@@ -248,6 +303,10 @@ function Card({ e }: { e: Row }) {
             <span className="truncate">{e.matter.title}</span>
           </Link>
         )}
+        {clue.returned ? <p className="text-xs text-destructive">退回或拒收，请核对回执和关联期限</p>
+          : at ? <p className="text-xs">{clue.signedAt ? "签收线索" : "揽收线索"} · {formatDateTime(at)}{clue.signedBy && ` · 签收人 ${clue.signedBy}`}
+            {e.progress?.registered === 0 && " · 尚未登记"}</p> : null}
+        <SourceProgressLine progress={e.progress} />
         {e.lastUpdateAt && (
           <div className="font-mono text-[10px]">
             上次刷新：{formatDateTime(new Date(e.lastUpdateAt))}
@@ -255,7 +314,19 @@ function Card({ e }: { e: Row }) {
         )}
       </div>
 
-      <div className="mt-auto flex items-center justify-end gap-1 pt-2">
+      <div className="mt-auto flex flex-wrap items-center justify-end gap-1 pt-2">
+        {onRegisterEvent && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={onRegisterEvent}
+            disabled={pending || clue.returned}
+            className="h-7 gap-1 px-2 text-[11px]"
+          >
+            <FileCheck2 className="h-3 w-3" />
+            {e.direction === "OUTBOUND" ? "登记交邮" : "登记送达"}
+          </Button>
+        )}
         {traces.length > 0 && (
           <Button
             size="sm"
@@ -280,16 +351,16 @@ function Card({ e }: { e: Row }) {
         <button
           type="button"
           onClick={onDelete}
-          disabled={pending}
-          className="rounded p-1 text-muted-foreground hover:text-destructive"
-          title="删除"
+          disabled={pending || Boolean(e.progress?.registered)}
+          className="rounded p-1 text-muted-foreground enabled:hover:text-destructive disabled:opacity-40"
+          title={e.progress?.registered ? "已登记送达或交邮，须保留快递凭证" : "删除"}
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
       </div>
 
       <Dialog open={tracesOpen} onOpenChange={setTracesOpen}>
-        <DialogContent className="max-h-[80vh] w-[92vw] max-w-2xl overflow-y-auto">
+        <DialogContent data-oa-drawer="" className="max-h-[80vh] w-[92vw] max-w-2xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               <span className="font-mono">{e.trackingNo}</span> · 物流轨迹
@@ -402,7 +473,7 @@ function NewExpressDialog({
         onOpenChange(o);
       }}
     >
-      <DialogContent className="max-h-[88vh] w-[92vw] max-w-2xl overflow-y-auto">
+      <DialogContent data-oa-drawer="" className="max-h-[88vh] w-[92vw] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>新建快递追踪</DialogTitle>
           <DialogDescription className="text-xs">
@@ -437,18 +508,22 @@ function NewExpressDialog({
             </div>
             <div>
               <Label className="text-[11px]">快递公司</Label>
-              <select
-                value={companyCode}
-                onChange={(e) => setCompanyCode(e.target.value)}
-                className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              <Select
+                value={companyCode || "__AUTO__"}
+                onValueChange={(v) => setCompanyCode(v === "__AUTO__" ? "" : v)}
               >
-                <option value="">自动识别 / 未知</option>
-                {SUPPORTED_COMPANIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger className="mt-1 bg-card">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__AUTO__">自动识别 / 未知</SelectItem>
+                  {SUPPORTED_COMPANIES.map((c) => (
+                    <SelectItem key={c} value={c}>
+                      {c}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           </div>
 

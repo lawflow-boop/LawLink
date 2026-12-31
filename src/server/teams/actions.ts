@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { requireSession, requireSystemAdmin } from "@/lib/auth/session";
+import { assertCurrentAdmin } from "@/server/users/admin-guard";
 import { readableTeamFilter } from "@/lib/permissions";
 import { teamInputSchema, type TeamInput } from "./schemas";
 import { ActionError } from "@/lib/action-error";
@@ -35,10 +36,11 @@ export async function listReadableTeams() {
 export async function saveTeam(input: TeamInput) {
   const session = await requireSystemAdmin();
   const data = teamInputSchema.parse(input);
-  const memberMap = new Map(data.members.map((m) => [m.userId, m.canViewAllMatters]));
-  memberMap.set(data.leaderId, true);
+  const memberMap = new Map(data.members.map((m) => [m.userId, false]));
+  memberMap.set(data.leaderId, false);
   try {
     const id = await prisma.$transaction(async (tx) => {
+      await assertCurrentAdmin(tx, session.user.id);
       const previous = data.id ? await tx.team.findUnique({
         where: { id: data.id }, include: { members: { where: { active: true } } }
       }) : null;
@@ -47,15 +49,15 @@ export async function saveTeam(input: TeamInput) {
       }
       const users = await tx.user.findMany({
         where: { id: { in: [...memberMap.keys()] } },
-        select: { id: true, active: true, role: true }
+        select: { id: true, active: true, role: true, roleDefinition: { select: { active: true } } }
       });
       if (users.length !== memberMap.size) throw new ActionError("部分成员不存在，请刷新后重试");
       // Existing disabled members may remain so their historical cases stay in the team.
-      if (users.some((u) => !u.active && !previous?.members.some((m) => m.userId === u.id))) {
-        throw new ActionError("不能新增已停用的账号为成员");
+      if (users.some((u) => (!u.active || (u.role === "CUSTOM" && !u.roleDefinition?.active)) && !(previous?.members.some(m => m.userId === u.id) && (previous.active || !data.active)))) {
+        throw new ActionError("不能新增已停用的账号或岗位为成员");
       }
       const leader = users.find((u) => u.id === data.leaderId);
-      if (!leader?.active || !["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER"].includes(leader.role)) {
+      if ((data.active || data.leaderId !== previous?.leaderId) && (!leader?.active || !["PRINCIPAL_LAWYER", "INDEPENDENT_LAWYER", "LAWYER"].includes(leader.role))) {
         throw new ActionError("负责人须为有效律师账号");
       }
       const fields = { name: data.name, leaderId: data.leaderId, active: data.active };
@@ -78,12 +80,24 @@ export async function saveTeam(input: TeamInput) {
         action: previous ? "TEAM_UPDATE" : "TEAM_CREATE",
         targetType: "Team", targetId: team.id,
         detail: {
-          before: previous ? { leaderId: previous.leaderId, active: previous.active,
+          before: previous ? { name: previous.name, leaderId: previous.leaderId, active: previous.active,
             members: previous.members.map((m) => ({ userId: m.userId, canViewAllMatters: m.canViewAllMatters })) } : null,
-          after: { leaderId: data.leaderId, active: data.active,
+          after: { name: data.name, leaderId: data.leaderId, active: data.active,
             members: [...memberMap].map(([userId, canViewAllMatters]) => ({ userId, canViewAllMatters })) }
         }
       } });
+      // 团队总账之外，逐人记录实际变动，便于从账号追溯调岗和负责人交接。
+      const previousIds = new Set(previous?.members.map(m => m.userId));
+      for (const userId of new Set([...previousIds, ...memberMap.keys()])) {
+        const before = previousIds.has(userId) && previous?.active
+          ? previous.leaderId === userId ? "LEADER" : "MEMBER" : "NONE";
+        const after = memberMap.has(userId) && data.active
+          ? data.leaderId === userId ? "LEADER" : "MEMBER" : "NONE";
+        if (before !== after) await tx.auditLog.create({ data: {
+          userId: session.user.id, action: "USER_TEAM_UPDATE", targetType: "User", targetId: userId,
+          detail: { teamId: team.id, before, after }
+        } });
+      }
       return team.id;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     revalidatePath("/", "layout");

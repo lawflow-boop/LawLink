@@ -13,18 +13,10 @@ import { decryptBuffer, encryptBuffer, sha256 } from "@/lib/storage/crypto";
 import { buildContext, renderDocxBuffer, type RenderContext } from "@/lib/template-engine";
 import { suggestFolderByTemplateCategory } from "@/lib/default-folders";
 import { CLOSED_REASON_CN } from "./schemas";
-import { shParts, shDayKey } from "@/lib/ui/sh-time";
+import type { CatalogEntry } from "@/lib/archive/catalog";
+import { shParts } from "@/lib/ui/sh-time";
 import type { ArchiveClosedReason } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
-
-const CATEGORY_CN_DOC: Record<string, string> = {
-  EVIDENCE: "证据",
-  PLEADING: "诉讼文书",
-  PROCEDURE: "程序文书",
-  JUDGMENT: "裁判文书",
-  CONTRACT: "合同",
-  OTHER: "其他"
-};
 
 function toCNDate(d: Date): string {
   const cnDigits = "〇一二三四五六七八九";
@@ -42,6 +34,7 @@ function toCNDate(d: Date): string {
 
 interface ArchiveExtras {
   archiveNo: string;
+  reasonDetail?: string;
   closedReason: ArchiveClosedReason;
   completedAt: Date;
   archivedAt: Date;
@@ -58,14 +51,30 @@ async function loadBuiltinTemplate(prisma: PrismaClient, key: "archive_cover" | 
     where: { name: nameMap[key], isBuiltIn: true, enabled: true },
     include: { docxBlob: true }
   });
-  if (!tmpl || !tmpl.docxBlob) {
-    throw new ActionError(`内置模板 ${nameMap[key]} 缺失，请运行 npx prisma db seed`);
+  if (!tmpl?.docxBlob) throw new ActionError(`缺少可用的${nameMap[key]}模板，请联系管理员检查内置模板。`);
+  try {
+    const raw = await storage.readFile(tmpl.docxBlob.path);
+    const buffer = tmpl.docxBlob.encrypted
+      ? decryptBuffer(raw, tmpl.docxBlob.iv ?? "", tmpl.docxBlob.authTag ?? "")
+      : raw;
+    if (tmpl.docxBlob.sha256 && sha256(buffer) !== tmpl.docxBlob.sha256) {
+      throw new ActionError(`${nameMap[key]}模板校验未通过，请联系管理员核对原文件。`);
+    }
+    return { tmpl, templateBuffer: buffer };
+  } catch (error) {
+    if (error instanceof ActionError) throw error;
+    throw new ActionError(`无法读取${nameMap[key]}模板，请联系管理员检查模板文件与存储配置。`);
   }
-  const raw = await storage.readFile(tmpl.docxBlob.path);
-  const buffer = tmpl.docxBlob.encrypted
-    ? decryptBuffer(raw, tmpl.docxBlob.iv ?? "", tmpl.docxBlob.authTag ?? "")
-    : raw;
-  return { tmpl, templateBuffer: buffer };
+}
+
+export async function archiveTemplateIssue(prisma: PrismaClient) {
+  try {
+    await Promise.all([loadBuiltinTemplate(prisma, "archive_cover"), loadBuiltinTemplate(prisma, "archive_catalog")]);
+    return null;
+  } catch (error) {
+    if (error instanceof ActionError) return error.message;
+    throw error;
+  }
 }
 
 async function findOrCreateArchiveFolder(
@@ -109,7 +118,7 @@ export async function renderArchiveCover(
     ...baseCtx,
     archive: {
       archiveNo: opts.extras.archiveNo,
-      closedReasonCN: CLOSED_REASON_CN[opts.extras.closedReason],
+      closedReasonCN: opts.extras.reasonDetail || CLOSED_REASON_CN[opts.extras.closedReason],
       completedAtCN: toCNDate(opts.extras.completedAt),
       archivedAtCN: toCNDate(opts.extras.archivedAt),
       judgmentSummary: opts.extras.judgmentSummary ?? ""
@@ -146,29 +155,14 @@ export async function renderArchiveCover(
   return doc.id;
 }
 
-interface CatalogDocEntry {
-  seq: number;
-  name: string;
-  categoryCN: string;
-  uploadDate: string;
-  pages: string;
-  remark: string;
-}
-
-/**
- * 渲染卷宗目录 → 返回 Document.id
- *
- * documents 数组从案件下所有 Document 取（按 createdAt 升序）；
- * 排除自身（封皮 + 目录尚未生成）+ 已删除（deletedAt）。
- */
+/** 仅使用已核对的目录行，禁止重新按文件夹或上传时间编排。 */
 export async function renderArchiveCatalog(
   prisma: PrismaClient,
   opts: {
     matterId: string;
     userId: string;
     extras: ArchiveExtras;
-    excludeDocIds?: string[]; // 通常传入封皮 doc id
-    documentIds: string[];
+    entries: CatalogEntry[];
   }
 ): Promise<string> {
   const { tmpl, templateBuffer } = await loadBuiltinTemplate(prisma, "archive_catalog");
@@ -180,42 +174,16 @@ export async function renderArchiveCatalog(
   });
   if (!matter) throw new ActionError("案件不存在");
 
-  const docsUnordered = await prisma.document.findMany({
-    where: {
-      matterId: opts.matterId,
-      deletedAt: null,
-      id: { in: opts.documentIds },
-      ...(opts.excludeDocIds && opts.excludeDocIds.length > 0
-        ? { NOT: { id: { in: opts.excludeDocIds } } }
-        : {})
-    },
-    select: { id: true, name: true, category: true, createdAt: true },
-  });
-  const byId = new Map(docsUnordered.map((doc) => [doc.id, doc]));
-  const docs = opts.documentIds.flatMap((id) => {
-    const doc = byId.get(id);
-    return doc ? [doc] : [];
-  });
-
-  const entries: CatalogDocEntry[] = docs.map((d, i) => ({
-    seq: i + 1,
-    name: d.name,
-    categoryCN: CATEGORY_CN_DOC[d.category] ?? d.category,
-    uploadDate: shDayKey(d.createdAt),
-    pages: "",
-    remark: ""
-  }));
-
   const ctx: RenderContext = {
     ...baseCtx,
     archive: {
       archiveNo: opts.extras.archiveNo,
-      closedReasonCN: CLOSED_REASON_CN[opts.extras.closedReason],
+      closedReasonCN: opts.extras.reasonDetail || CLOSED_REASON_CN[opts.extras.closedReason],
       completedAtCN: toCNDate(opts.extras.completedAt),
       archivedAtCN: toCNDate(opts.extras.archivedAt),
       judgmentSummary: opts.extras.judgmentSummary ?? ""
     },
-    documents: entries
+    documents: opts.entries
   };
 
   const buf = renderDocxBuffer(templateBuffer, ctx);

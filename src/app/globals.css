@@ -118,6 +118,7 @@
     letter-spacing: 0;
     font-optical-sizing: auto;
     font-feature-settings: "cv02","cv03","cv04","cv11","ss01";
+    font-variant-numeric: tabular-nums lining-nums;
   }
 
   .tracking-tight,
@@ -579,11 +580,6 @@
   background: var(--ll-spine, #CFD7D3);
 }
 /* 程序链：五段进度轨道（done=teal 实心 / cur=teal 半透明 / risk=amber / 未来=浅灰） */
-.ll-stage-track { display: flex; gap: 2.5px; }
-.ll-stage-track i { width: 16px; height: 3.5px; border-radius: 2px; background: #DDE3E0; }
-.ll-stage-track i.done { background: #007B7F; }
-.ll-stage-track i.cur  { background: #007B7F; opacity: 0.45; }
-.ll-stage-track i.risk { background: #96650B; }
 /* 期限倒计时 chip：红=逾期/阻断，amber=临近，muted=普通 */
 .ll-dl-chip {
   font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums;

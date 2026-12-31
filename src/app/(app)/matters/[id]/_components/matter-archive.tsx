@@ -1,20 +1,28 @@
 "use client";
 
-/**
- * 案卷工作台「案件档案」页签（默认首屏，docs/UI-MATTER-DOSSIER-PLAN.md 第二版）：
- * 基本信息 → 当事人完整卡片 → 本程序信息 → 委托与收费 → 承办团队 → 自定义字段。
- */
+/** 案件信息与当事人随当前程序联动，承办团队常驻侧栏。 */
+import { useState } from "react";
 import Link from "next/link";
-import { FileText, Landmark, Pencil, UserRound, Users, Wallet } from "lucide-react";
+import { toast } from "sonner";
+import { ArrowUpRight, Building2, ChevronDown, Copy, FileText, Pencil, UserRound, Users, Wallet } from "lucide-react";
 import { FieldGrid, FieldItem, InitialAvatar } from "@/components/patterns/moan";
+import { normalizeOrgName } from "@/lib/conflicts/name-normalize";
 import { avatarTone } from "@/lib/ui/moan-tones";
-import { feeTypeLabel, litigationStandingLabel, matterCategoryKind, matterCategoryLabel, partyTypeLabel, procedureTypeLabel } from "@/lib/enums";
+import {
+  barFilingLabel,
+  feeTypeLabel,
+  litigationStandingLabel,
+  matterCategoryKind,
+  matterCategoryLabel,
+  partyTypeLabel,
+  procedureTypeLabel
+} from "@/lib/enums";
 import { clientIdTypeLabel } from "@/lib/clients/person-id";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import { RelatedMattersField } from "./related-matters-field";
 import { ARBITRATION_TYPES, PROCEDURE_OUTCOME_LABEL, contactRoleLabels } from "./info-panel";
-import { CustomFieldsPanel } from "./custom-fields-panel";
-import type { MatterPayload } from "./matter-detail-tabs";
+import type { FieldDef } from "./custom-fields-panel";
+import type { FinancePayload, MatterPayload } from "./matter-detail-tabs";
 
 type Procedure = MatterPayload["procedures"][number];
 type PartyRow = MatterPayload["parties"][number];
@@ -31,25 +39,27 @@ const ROLE_LABEL: Record<string, string> = {
 
 const dash = (v: string | null | undefined) => v?.trim() || null;
 
-/** 案件要素卡内部的分区带：小图标 + 标题 + 右侧操作，字段用自适应网格铺满整行 */
-function Group({ icon: Icon, title, hint, action, children }: { icon: typeof FileText; title: string; hint?: string; action?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <section className="dos-group" aria-label={title}>
-      <div className="dos-group-h">
-        <Icon className="ic" strokeWidth={1.9} />
-        <span className="t">{title}</span>
-        {hint ? <span className="h">{hint}</span> : null}
-        {action ? <span className="a">{action}</span> : null}
-      </div>
-      <div className="dos-group-b">{children}</div>
-    </section>
-  );
-}
+const CLAIMANT_STANDINGS = [
+  "PLAINTIFF",
+  "JOINT_PLAINTIFF",
+  "APPELLANT",
+  "RETRIAL_APPLICANT",
+  "ENFORCEMENT_APPLICANT",
+  "ARBITRATION_CLAIMANT",
+  "ADMIN_RECONSIDERATION_APPLICANT",
+  "ADMIN_PLAINTIFF"
+];
+const RESPONDENT_STANDINGS = [
+  "DEFENDANT",
+  "JOINT_DEFENDANT",
+  "APPELLEE",
+  "RETRIAL_RESPONDENT",
+  "EXECUTED_PERSON",
+  "ARBITRATION_RESPONDENT",
+  "ADMIN_RECONSIDERATION_RESPONDENT",
+  "ADMIN_DEFENDANT"
+];
 
-const CLAIMANT_STANDINGS = ["PLAINTIFF", "JOINT_PLAINTIFF", "APPELLANT", "RETRIAL_APPLICANT", "ENFORCEMENT_APPLICANT", "ARBITRATION_CLAIMANT", "ADMIN_RECONSIDERATION_APPLICANT", "ADMIN_PLAINTIFF"];
-const RESPONDENT_STANDINGS = ["DEFENDANT", "JOINT_DEFENDANT", "APPELLEE", "RETRIAL_RESPONDENT", "EXECUTED_PERSON", "ARBITRATION_RESPONDENT", "ADMIN_RECONSIDERATION_RESPONDENT", "ADMIN_DEFENDANT"];
-
-/** 诉讼地位配色（沿用 v1.3.2）：申请方青、被申请方橙、第三人紫、其他绿、未设置灰 */
 function standingTone(standing: string | null) {
   if (!standing) return "slate";
   if (CLAIMANT_STANDINGS.includes(standing)) return "teal";
@@ -58,98 +68,252 @@ function standingTone(standing: string | null) {
   return "green";
 }
 
-/**
- * 当事人紧凑卡片（沿用 v1.3.2 ProcedurePartyBlock 形式，2026-09-14 用户要求）：
- * 头像 + 名称 + 主体类型 / 证件 / 法定代表人标签，第二行联系人、电话、地址，右侧诉讼地位。
- */
-function PartyBlock({ party, standings, clientHref }: { party: PartyRow; standings: string[]; clientHref: string | null }) {
+function KvRow({
+  label,
+  mono,
+  muted,
+  children
+}: {
+  label: string;
+  mono?: boolean;
+  muted?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="dos-kv">
+      <dt className="dos-kv-k">{label}</dt>
+      <dd className={cn("dos-kv-v", mono && "mono", muted && "t-mute font-normal")}>{children}</dd>
+    </div>
+  );
+}
+
+function ClampText({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const isLong = text.length > 96 || text.split("\n").length > 3;
+  return (
+    <div className="min-w-0">
+      <div className={cn("whitespace-pre-wrap text-[12.5px] leading-[1.55]", !expanded && isLong && "dos-clamp-3")}>
+        {text}
+      </div>
+      {isLong ? (
+        <button type="button" className="link-inline mt-0.5 text-[11.5px]" onClick={() => setExpanded((v) => !v)}>
+          {expanded ? "收起" : "展开全文"}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** 匹配当事人是否对应本案关联客户，命中时提供跳往 /clients/[id] 的详情链接 */
+function resolvePartyClientHref(party: PartyRow, matter: MatterPayload): string | null {
+  if (party.id.startsWith("client:")) return `/clients/${party.id.slice(7)}`;
+  const linked = [
+    ...(matter.primaryClient ? [matter.primaryClient] : []),
+    ...(matter.clientLinks?.map((l) => l.client) ?? [])
+  ];
+  if (!linked.length) return null;
+  const stripDemo = (s: string) => s.replace(/^演示\s*[·•.]\s*/, "").trim();
+  const candidates = [
+    party.name,
+    party.enterpriseName ?? "",
+    ...(party.formerNames ?? [])
+  ]
+    .map((n) => n.trim())
+    .filter(Boolean);
+  const normCandidates = new Set(candidates.flatMap((n) => [normalizeOrgName(n), normalizeOrgName(stripDemo(n))]).filter(Boolean));
+  for (const client of linked) {
+    const clientNames = [client.name, ...(client.formerNames ?? [])].filter(Boolean);
+    for (const cnName of clientNames) {
+      if (
+        normCandidates.has(normalizeOrgName(cnName)) ||
+        normCandidates.has(normalizeOrgName(stripDemo(cnName)))
+      ) {
+        return `/clients/${client.id}`;
+      }
+    }
+  }
+  return null;
+}
+
+/** 当事人行：支持关联客户跳转与默认折叠的「联系人 / 联系方式 / 地址」固定槽位 */
+function PartyBlock({
+  party,
+  standings,
+  clientHref,
+  compact,
+  canEdit,
+  onEdit
+}: {
+  compact: boolean;
+  party: PartyRow;
+  standings: string[];
+  clientHref: string | null;
+  canEdit?: boolean;
+  onEdit?: () => void;
+}) {
+  const [contactOpen, setContactOpen] = useState(false);
   const isOrg = party.partyType !== "NATURAL_PERSON";
   const idValue = isOrg ? party.enterpriseSocialCode : party.idNumber;
   const idLabel = isOrg ? "信用代码" : party.idType && party.idType !== "ID_CARD" ? clientIdTypeLabel[party.idType] : "身份证";
   const primary = standings[0] ?? null;
-  const contact = [
-    party.contactName ? `联系人：${party.contactName}` : "",
-    party.phone ? `电话：${party.phone}` : "",
-    party.address ? `地址：${party.address}` : ""
+  const contactName = dash(party.contactName);
+  const phone = dash(party.phone);
+  const address = dash(party.address);
+  const noteText = dash(party.notes);
+  const hasAnyContact = Boolean(contactName || phone || address || noteText);
+  const contactSummary = [
+    contactName ? `联系人 ${contactName}` : "",
+    phone ?? "",
+    address ?? ""
   ].filter(Boolean);
+  const Icon = isOrg ? Building2 : UserRound;
+  const positions = (
+    <div className="dos-pb-standing">
+      {standings.length ? (
+        standings.map((s) => (
+          <span key={s} className={cn("dos-pb-st", `tone-${standingTone(s)}`)}>
+            {litigationStandingLabel[s as keyof typeof litigationStandingLabel] ?? s}
+          </span>
+        ))
+      ) : (
+        <span className="dos-pb-st tone-slate">未登记</span>
+      )}
+    </div>
+  );
+  const identityParts = [
+    idValue ? `${idLabel} ${idValue}` : null,
+    isOrg && party.legalRep ? `法代 ${party.legalRep}` : null,
+    isOrg && party.enterpriseName && party.enterpriseName !== party.name ? `工商名 ${party.enterpriseName}` : null,
+    isOrg && party.formerNames?.length ? `曾用名 ${party.formerNames.join("、")}` : null
+  ].filter(Boolean);
+
   return (
-    <div className={cn("dos-pb", `line-${standingTone(primary)}`)} title={[party.name, ...contact, party.notes ? `备注：${party.notes}` : ""].filter(Boolean).join("\n")}>
-      <span className={cn("dos-pb-av", `tone-${standingTone(primary)}`)}>{party.name.trim().charAt(0) || "—"}</span>
+    <div className="dos-pb" title={[party.name, ...contactSummary, noteText ? `备注：${noteText}` : ""].filter(Boolean).join("\n")}>
+      {compact ? <Icon className="preview-party-icon" aria-hidden /> : (
+        <span className={cn("dos-pb-av", `tone-${standingTone(primary)}`)}>{party.name.trim().charAt(0) || "—"}</span>
+      )}
       <div className="min-w-0 flex-1">
         <div className="dos-pb-top">
-          <span className="dos-pb-name">{party.name || "—"}</span>
-          <span className="dos-pb-chip">{partyTypeLabel[party.partyType]}</span>
-          {!standings.some((st) => litigationStandingLabel[st as keyof typeof litigationStandingLabel] === ROLE_LABEL[party.role]) ? <span className="dos-pb-chip">{ROLE_LABEL[party.role] ?? "当事人"}</span> : null}
-          {idValue ? (
-            <span className="dos-pb-chip">
-              <span className="k">{idLabel}</span>
-              <span className="min-w-0 truncate font-mono tabular-nums">{idValue}</span>
-            </span>
-          ) : null}
-          {isOrg && party.legalRep ? (
-            <span className="dos-pb-chip">
-              <span className="k">法定代表人</span>
-              <span className="min-w-0 truncate">{party.legalRep}</span>
-            </span>
-          ) : null}
-          {!isOrg || !party.enterpriseName || party.enterpriseName === party.name ? null : (
-            <span className="dos-pb-chip">
-              <span className="k">工商登记</span>
-              <span className="min-w-0 truncate">{party.enterpriseName}</span>
-            </span>
-          )}
           {clientHref ? (
-            <Link href={clientHref} className="link-inline text-[11px]">
-              客户档案
+            <Link href={clientHref} className="dos-pb-name dos-pb-client-link" title="跳转查看客户档案">
+              {party.name || "—"}
+            </Link>
+          ) : (
+            <span className="dos-pb-name">{party.name || "—"}</span>
+          )}
+          {compact && positions}
+          {clientHref ? (
+            <Link href={clientHref} className="dos-pb-client-tag">
+              客户档案<ArrowUpRight className="h-3 w-3" aria-hidden />
             </Link>
           ) : null}
+          <span className="dos-pb-chip">{partyTypeLabel[party.partyType]}</span>
+          {!standings.some((st) => litigationStandingLabel[st as keyof typeof litigationStandingLabel] === ROLE_LABEL[party.role]) ? (
+            <span className="dos-pb-chip">{ROLE_LABEL[party.role] ?? "当事人"}</span>
+          ) : null}
+          {!compact && <span className="ml-auto">{positions}</span>}
         </div>
-        <div className="dos-pb-sub">{contact.length ? contact.join(" · ") : "暂无联系人、电话或地址"}</div>
-        {party.notes?.trim() ? <div className="dos-pb-sub">备注：{party.notes}</div> : null}
-      </div>
-      <div className="dos-pb-standing">
-        {standings.length ? (
-          standings.map((s) => (
-            <span key={s} className={cn("dos-pb-st", `tone-${standingTone(s)}`)}>
-              {litigationStandingLabel[s as keyof typeof litigationStandingLabel] ?? s}
-            </span>
-          ))
+
+        {compact ? (
+          <>
+            {identityParts.length ? <div className="dos-pb-sub">{identityParts.join(" · ")}</div> : null}
+            {contactSummary.length ? <div className="dos-pb-sub">{contactSummary.join(" · ")}</div> : null}
+            {noteText ? <div className="dos-pb-sub">备注：{noteText}</div> : null}
+          </>
         ) : (
-          <span className="dos-pb-st tone-slate">未设置地位</span>
+          <>
+            <div className="dos-pb-meta-row">
+              <span className="dos-pb-sub !mt-0 min-w-0 flex-1">
+                {identityParts.length ? identityParts.join(" · ") : "证件信息未登记"}
+              </span>
+              <button
+                type="button"
+                className={cn("dos-pb-toggle", !hasAnyContact && "is-empty")}
+                aria-expanded={contactOpen}
+                onClick={() => setContactOpen((v) => !v)}
+              >
+                {hasAnyContact ? "联系与地址" : "联系与地址（待补）"} {contactOpen ? "▾" : "▸"}
+              </button>
+            </div>
+            {contactOpen ? (
+              <dl className="dos-pb-drawer">
+                <dt>联系人</dt>
+                <dd className={cn(!contactName && "is-empty")}>{contactName ?? "未登记"}</dd>
+                <dt>联系方式</dt>
+                <dd className={cn(!phone && "is-empty", phone && "font-mono")}>
+                  {phone ? (
+                    <span className="inline-flex items-center gap-1">
+                      {phone}
+                      <CopyValue label={`${party.name}电话`} value={phone} />
+                    </span>
+                  ) : (
+                    "未登记"
+                  )}
+                </dd>
+                <dt>地址</dt>
+                <dd className={cn(!address && "is-empty")}>
+                  {address ? (
+                    <span className="inline-flex items-baseline gap-1">
+                      <span>{address}</span>
+                      <CopyValue label={`${party.name}地址`} value={address} />
+                    </span>
+                  ) : (
+                    "未登记"
+                  )}
+                </dd>
+                {noteText ? (
+                  <>
+                    <dt>备注</dt>
+                    <dd>{noteText}</dd>
+                  </>
+                ) : null}
+                {!hasAnyContact && canEdit && onEdit ? (
+                  <>
+                    <dt />
+                    <dd>
+                      <button type="button" className="link-inline text-[11.5px]" onClick={onEdit}>
+                        编辑补录联系信息 →
+                      </button>
+                    </dd>
+                  </>
+                ) : null}
+              </dl>
+            ) : null}
+          </>
         )}
       </div>
     </div>
   );
 }
 
+function CopyValue({ label, value }: { label: string; value: string }) {
+  return <button type="button" className="ds-copy" aria-label={"复制" + label} title={"复制" + label}
+    onClick={async () => {
+      try { await navigator.clipboard.writeText(value); toast.success("已复制" + label); }
+      catch { toast.error("复制失败，请选中文字手动复制"); }
+    }}><Copy aria-hidden /></button>;
+}
+
 export function MatterArchive({
+  primary = false,
   matter,
   currentProcedure,
   parties,
-  billings,
-  contractDocs,
-  canReadFinance,
-  onOpenFinance,
   customFieldDefs,
   customValues,
   canEdit,
-  canEditCustom,
   canManageRelated,
   onEdit
 }: {
+  primary?: boolean;
+  finance?: FinancePayload;
+  onFinance?: () => void;
   matter: MatterPayload;
   currentProcedure: Procedure | null;
   parties: PartyRow[];
-  /** 合同与补充协议（Billing）；一案一签，追加收费＝新增一条补充协议 */
-  billings: { id: string; title: string; contractAmount: number; schedule: string | null; status: string; signedAt: Date | null }[];
-  /** 委托代理合同等合同类材料 */
-  contractDocs: { id: string; name: string; createdAt: Date; mimeType: string | null }[];
-  canReadFinance: boolean;
-  onOpenFinance: () => void;
-  customFieldDefs: React.ComponentProps<typeof CustomFieldsPanel>["defs"];
+  customFieldDefs: FieldDef[];
   customValues: Record<string, string>;
   canEdit: boolean;
-  canEditCustom: boolean;
   canManageRelated: boolean;
   onEdit: () => void;
 }) {
@@ -162,228 +326,471 @@ export function MatterArchive({
     ...matter.linksTo.map((l) => ({ ...l.matter, relation: l.relation }))
   ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i);
   const money = (v: number | null | undefined) => (v != null && v > 0 ? formatCurrency(v) : null);
-  const standing = currentProcedure?.ourStanding ?? matter.ourStanding;
-  const outcome = currentProcedure?.outcomeNote?.trim() || (currentProcedure?.outcome ? PROCEDURE_OUTCOME_LABEL[currentProcedure.outcome] : "");
+  // 多程序案件的案级地位不能代替当前程序的登记。
+  const useCaseStanding = !currentProcedure || matter.procedures.filter(p => p.engagement === "ENGAGED").length <= 1;
+  const standing = currentProcedure?.ourStanding ?? (useCaseStanding ? matter.ourStanding : null);
+  const outcome =
+    currentProcedure?.outcomeNote?.trim() ||
+    (currentProcedure?.outcome ? PROCEDURE_OUTCOME_LABEL[currentProcedure.outcome] : "");
   const procLabel = currentProcedure ? currentProcedure.customLabel ?? procedureTypeLabel[currentProcedure.type] : null;
+  const causeOrType =
+    kind === "litigation"
+      ? dash(matter.cause?.name ?? matter.causeFreeText)
+      : dash(kind === "counsel" ? matter.counselType : matter.businessType);
+
   const editBtn = canEdit ? (
-    <button type="button" className="btn btn-ghost btn-sm" onClick={onEdit}>
-      <Pencil />
-      编辑
+    <button type="button" className={primary ? "link border-0 bg-transparent p-0" : "btn btn-ghost btn-sm"} onClick={onEdit}>
+      {!primary && <Pencil />}编辑
     </button>
   ) : null;
 
-  // 本程序诉讼地位：一个当事人在同一程序可有多个地位（如被告兼反诉原告）
-  const normalize = (st: string) => (st === "JOINT_PLAINTIFF" ? "PLAINTIFF" : st === "JOINT_DEFENDANT" ? "DEFENDANT" : st);
+  const normalize = (st: string) =>
+    st === "JOINT_PLAINTIFF" ? "PLAINTIFF" : st === "JOINT_DEFENDANT" ? "DEFENDANT" : st;
   const standingsOf = (party: PartyRow) => {
-    const rows = currentProcedure?.procedureParties.filter((pp) => pp.partyId === party.id).sort((a, b) => a.ordinal - b.ordinal).map((pp) => normalize(pp.standing)) ?? [];
+    const rows =
+      currentProcedure?.procedureParties
+        .filter((pp) => pp.partyId === party.id)
+        .sort((a, b) => a.ordinal - b.ordinal)
+        .map((pp) => normalize(pp.standing)) ?? [];
     if (rows.length) return [...new Set(rows)];
-    return party.standing ? [normalize(party.standing)] : [];
+    return useCaseStanding && party.standing ? [normalize(party.standing)] : [];
   };
 
-  const ours = parties.filter((p) => p.role === "CLIENT_PARTY" || p.role === "CO_LITIGANT").sort((a, b) => a.ordinal - b.ordinal);
+  const ours = parties
+    .filter((p) => p.role === "CLIENT_PARTY" || p.role === "CO_LITIGANT")
+    .sort((a, b) => a.ordinal - b.ordinal);
   const opposing = parties.filter((p) => p.role === "OPPOSING_PARTY").sort((a, b) => a.ordinal - b.ordinal);
   const others = parties.filter((p) => !ours.includes(p) && !opposing.includes(p)).sort((a, b) => a.ordinal - b.ordinal);
   const partyCard = (p: PartyRow) => (
-    <PartyBlock key={p.id} party={p} standings={standingsOf(p)} clientHref={p.id.startsWith("client:") ? `/clients/${p.id.slice(7)}` : null} />
+    <PartyBlock
+      key={p.id}
+      party={p}
+      compact={primary}
+      standings={standingsOf(p)}
+      clientHref={resolvePartyClientHref(p, matter)}
+      canEdit={canEdit}
+      onEdit={onEdit}
+    />
   );
 
-  return (
-    <>
-      {/* 一、当事人对阵：这页的主视觉——谁告谁、在哪审（2026-09-16 重排） */}
-      <section className="card dos-vs" aria-label="当事人">
-        <div className="panel-head">
-          <div className="panel-title">
-            <UserRound className="ic" strokeWidth={1.8} />
-            当事人
-            <span className="t-xs t-mute" style={{ fontWeight: 400 }}>
-              共 {parties.length} 方{procLabel ? ` · ${procLabel}` : ""}
-            </span>
-          </div>
-          {editBtn}
-        </div>
-        <div className="dos-vs-body">
-          <div className="dos-vs-side">
-            <div className="dos-vs-h ours">我方</div>
-            {ours.length ? ours.map(partyCard) : <p className="t-xs t-mute">未登记</p>}
-          </div>
-          <div className="dos-vs-side">
-            <div className="dos-vs-h">{isCriminal ? "办案机关" : "对方"}</div>
-            {opposing.length ? (
-              opposing.map(partyCard)
-            ) : isCriminal ? (
-              <p className="t-xs t-mute">{dash(currentProcedure?.handlingAgency) ?? "未登记"}</p>
-            ) : (
-              <p className="t-xs t-mute">未登记</p>
-            )}
-          </div>
-        </div>
-        {others.length ? (
-          <div className="dos-vs-others">
-            <div className="dos-vs-h">第三人及其他参与人</div>
-            <div className="dos-party-list">{others.map(partyCard)}</div>
-          </div>
-        ) : null}
-      </section>
+  const hasCounterclaim = Boolean(
+    matter.intake?.counterclaim ||
+    (matter as { counterclaimAsPlaintiff?: boolean }).counterclaimAsPlaintiff ||
+    (matter as { counterclaimAsDefendant?: boolean }).counterclaimAsDefendant
+  );
 
-      {/* 二、案件要素：一张卡片内按主题分区，字段自适应铺满（2026-09-16 重排，避免两栏高度不齐与留白） */}
-      <div className="card dos-facts">
-          <Group icon={FileText} title={isCriminal ? "指控与请求" : kind === "litigation" ? "案由与请求" : "服务内容"} action={editBtn}>
-            <FieldGrid cols={2} className="mo-field-grid-auto">
-              <FieldItem label="案件类别">{matterCategoryLabel[matter.category]}</FieldItem>
-              <FieldItem label={isCriminal ? "涉嫌罪名" : kind === "litigation" ? "案由" : kind === "counsel" ? "顾问类型" : "业务类型"}>
-                {kind === "litigation" ? dash(matter.cause?.name ?? matter.causeFreeText) : dash(kind === "counsel" ? matter.counselType : matter.businessType)}
-              </FieldItem>
+  const standingTags = [
+    standing ? litigationStandingLabel[standing] : null,
+    hasCounterclaim ? (isArbitration ? "已提反请求" : "已提反诉") : null,
+    matter.barFiling && matter.barFiling !== "NONE" ? barFilingLabel[matter.barFiling] : null
+  ].filter(Boolean);
+
+  const intakeRecorder = [
+    matter.intakeDate ? formatDate(matter.intakeDate) : matter.intake?.receivedAt ? formatDate(matter.intake.receivedAt) : null,
+    matter.intake?.createdBy?.name ?? matter.owner?.name
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const intakeContact = [matter.intake?.contactName, matter.intake?.contactPhone].filter(Boolean).join(" · ");
+
+  const partyRows = (
+    <div className="dos-vs-body">
+      {ours.length > 0 && <div className="dos-vs-side">{ours.map(partyCard)}</div>}
+      {opposing.length > 0 && <div className="dos-vs-side dos-opposing">{opposing.map(partyCard)}</div>}
+      {others.length > 0 && <div className="dos-vs-others">{others.map(partyCard)}</div>}
+      {!parties.length && <p className="nd-empty">暂无当事人</p>}
+    </div>
+  );
+
+  const procedureProgress = currentProcedure && [
+    currentProcedure.acceptedAt ? `开始 ${formatDate(currentProcedure.acceptedAt)}` : null,
+    currentProcedure.concludedAt ? `完成 ${formatDate(currentProcedure.concludedAt)}` : null,
+    outcome
+  ].filter(Boolean).join(" · ");
+
+  if (!primary) {
+    return (
+      <>
+        <section className="card dos-facts dos-facts-highlight" aria-label="案件信息" data-proc={currentProcedure?.id ?? "none"}>
+          <div className="panel-head">
+            <div className="panel-title">
+              <FileText className="ic" />
+              案件档案
+              {procLabel && <span className="badge b-teal">{procLabel}</span>}
+            </div>
+            {editBtn}
+          </div>
+
+          <dl className="dos-kv-list">
+            {kind === "litigation" && currentProcedure ? (
+              <>
+                <KvRow label="案号" mono muted={!dash(currentProcedure.caseNumber)}>
+                  {dash(currentProcedure.caseNumber) ? (
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      <span>{currentProcedure.caseNumber}</span>
+                      <CopyValue label="案号" value={currentProcedure.caseNumber!} />
+                    </span>
+                  ) : (
+                    "未登记"
+                  )}
+                </KvRow>
+                <KvRow
+                  label={isArbitration ? "仲裁机构" : isCriminal ? "办案机关" : "受理机构"}
+                  muted={!dash(currentProcedure.handlingAgency)}
+                >
+                  {dash(currentProcedure.handlingAgency) ?? "未登记"}
+                </KvRow>
+                {dash(currentProcedure.jurisdiction) ? (
+                  <KvRow label="管辖地">{currentProcedure.jurisdiction}</KvRow>
+                ) : null}
+                <KvRow
+                  label={isArbitration ? "受理时间" : "立案时间"}
+                  mono
+                  muted={!currentProcedure.acceptedAt}
+                >
+                  {currentProcedure.acceptedAt ? formatDate(currentProcedure.acceptedAt) : "未登记"}
+                </KvRow>
+                {([
+                  { label: contactLabels.lead, name: dash(currentProcedure.presidingJudge), phone: dash(currentProcedure.presidingJudgeContact) },
+                  { label: contactLabels.assistant, name: dash(currentProcedure.judgeAssistant), phone: dash(currentProcedure.judgeAssistantContact) }
+                ] as const).map(({ label, name, phone }) => (
+                  <KvRow key={label} label={label} muted={!name && !phone}>
+                    {name || phone ? (
+                      <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>{name ?? "姓名待补"}</span>
+                        {phone ? (
+                          <span className="ds-phone-chip">
+                            {phone}
+                            <CopyValue label={label + "电话"} value={phone} />
+                          </span>
+                        ) : (
+                          <span className="t-xs t-mute font-normal">电话未登记</span>
+                        )}
+                      </span>
+                    ) : (
+                      "未登记"
+                    )}
+                  </KvRow>
+                ))}
+                {dash(currentProcedure.panel) ? (
+                  <KvRow label={isArbitration ? "仲裁庭" : "合议庭"}>{currentProcedure.panel}</KvRow>
+                ) : null}
+                {currentProcedure.concludedAt || outcome ? (
+                  <KvRow label={isCriminal ? "处理结果" : "结案结果"}>
+                    {[currentProcedure.concludedAt ? formatDate(currentProcedure.concludedAt) : null, outcome]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </KvRow>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <KvRow label={kind === "counsel" ? "顾问类型" : "业务类型"}>
+                  {[matterCategoryLabel[matter.category], causeOrType].filter(Boolean).join(" · ")}
+                </KvRow>
+                <KvRow
+                  label={kind === "counsel" ? "顾问期限" : "服务期间"}
+                  mono
+                  muted={!matter.serviceStart && !matter.serviceEnd}
+                >
+                  {matter.serviceStart || matter.serviceEnd
+                    ? `${matter.serviceStart ? formatDate(matter.serviceStart) : "—"} ~ ${matter.serviceEnd ? formatDate(matter.serviceEnd) : "—"}`
+                    : "未登记"}
+                </KvRow>
+                {(kind === "project" || money(matter.claimAmount)) ? (
+                  <KvRow label="项目金额" mono muted={!money(matter.claimAmount)}>
+                    {money(matter.claimAmount) ?? "未登记"}
+                  </KvRow>
+                ) : null}
+                {procedureProgress ? <KvRow label={procLabel ?? "程序进度"}>{procedureProgress}</KvRow> : null}
+              </>
+            )}
+          </dl>
+
+          <details className="ds-more">
+            <summary>
+              <span>更多案件信息</span>
+              <ChevronDown className="ds-more-chevron h-3.5 w-3.5" aria-hidden />
+            </summary>
+            <dl className="dos-kv-list !pt-1">
               {kind === "litigation" ? (
                 <>
-                  {!isCriminal ? <FieldItem label="标的额" mono>{money(matter.claimAmount)}</FieldItem> : null}
-                  <FieldItem label="我方地位">{standing ? litigationStandingLabel[standing] : null}</FieldItem>
+                  <KvRow label={isCriminal ? "涉嫌罪名" : "类别/案由"}>
+                    {[matterCategoryLabel[matter.category], causeOrType].filter(Boolean).join(" · ")}
+                  </KvRow>
+                  <KvRow label="我方地位" muted={!standing}>
+                    {standing ? litigationStandingLabel[standing] : "未登记"}
+                  </KvRow>
                   {!isCriminal && matter.category !== "ADMINISTRATIVE" ? (
-                    <FieldItem label={isArbitration ? "是否提出反请求" : "是否反诉"}>{matter.intake ? (matter.intake.counterclaim ? "是" : "否") : null}</FieldItem>
+                    <KvRow label={isArbitration ? "是否反请求" : "是否反诉"}>
+                      {hasCounterclaim ? "是" : "否"}
+                    </KvRow>
                   ) : null}
-                  <FieldItem label="律协备案">{matter.barFiling && matter.barFiling !== "NONE" ? "已备案" : "未备案"}</FieldItem>
-                  {!isCriminal ? (
-                    <FieldItem label={isArbitration ? "仲裁请求" : "诉讼请求"} wide>
-                      {matter.intake?.claimDescription?.trim() ? <span className="whitespace-pre-wrap">{matter.intake.claimDescription}</span> : null}
-                    </FieldItem>
+                  {!isCriminal && money(matter.claimAmount) ? (
+                    <KvRow label="标的额" mono>{money(matter.claimAmount)}</KvRow>
+                  ) : null}
+                  {matter.barFiling ? (
+                    <KvRow label="律协备案">{barFilingLabel[matter.barFiling]}</KvRow>
+                  ) : null}
+                  {!isCriminal && matter.intake?.claimDescription?.trim() ? (
+                    <KvRow label={isArbitration ? "仲裁请求" : "诉讼请求"}>
+                      <ClampText text={matter.intake.claimDescription.trim()} />
+                    </KvRow>
                   ) : null}
                 </>
               ) : (
                 <>
-                  <FieldItem label={kind === "counsel" ? "顾问期限" : "服务期间"} mono>
-                    {matter.serviceStart || matter.serviceEnd ? `${matter.serviceStart ? formatDate(matter.serviceStart) : "—"} ~ ${matter.serviceEnd ? formatDate(matter.serviceEnd) : "—"}` : null}
-                  </FieldItem>
-                  {kind === "project" ? <FieldItem label="项目金额" mono>{money(matter.claimAmount)}</FieldItem> : null}
-                  <FieldItem label="服务范围" wide>{matter.serviceScope?.trim() ? <span className="whitespace-pre-wrap">{matter.serviceScope}</span> : null}</FieldItem>
-                  {kind === "project" ? <FieldItem label="交付成果" wide>{dash(matter.deliverables)}</FieldItem> : null}
+                  {matter.serviceScope?.trim() ? (
+                    <KvRow label="服务范围">
+                      <ClampText text={matter.serviceScope.trim()} />
+                    </KvRow>
+                  ) : null}
+                  {kind === "project" && dash(matter.deliverables) ? (
+                    <KvRow label="交付成果">{matter.deliverables}</KvRow>
+                  ) : null}
                 </>
               )}
-            </FieldGrid>
-          </Group>
+              {matter.intake?.description?.trim() ? (
+                <KvRow label="事实摘要">
+                  <ClampText text={matter.intake.description.trim()} />
+                </KvRow>
+              ) : null}
+              {intakeRecorder ? <KvRow label="收案登记">{intakeRecorder}</KvRow> : null}
+              {intakeContact ? <KvRow label="客户联系">{intakeContact}</KvRow> : null}
+              {customFieldDefs.filter((def) => customValues[def.key]?.trim()).map((def) => (
+                <KvRow key={def.id} label={def.label} mono={def.fieldType === "NUMBER" || def.fieldType === "DATE"}>
+                  {customValues[def.key]}
+                </KvRow>
+              ))}
+              {(related.length > 0 || canManageRelated) ? (
+                <KvRow label="关联案件">
+                  <RelatedMattersField matterId={matter.id} related={related} canManage={canManageRelated} />
+                </KvRow>
+              ) : null}
+            </dl>
+          </details>
+        </section>
+        <section className="card dos-vs dos-party-details" aria-label="当事人">
+          <div className="panel-head">
+            <div className="panel-title">
+              <UserRound className="ic" strokeWidth={1.8} />
+              当事人 <span className="t-xs t-mute">共 {parties.length} 方{procLabel && " · " + procLabel}</span>
+            </div>
+            {editBtn}
+          </div>
+          {partyRows}
+        </section>
 
+      </>
+    );
+  }
+
+  return (
+    <>
+      {/* 案件档案（当前程序 + 案情与登记要素，紧凑键值列表） */}
+      <section className="card" aria-label="案件基本信息" data-proc={currentProcedure?.id ?? "none"}>
+        <div className="rail-sec-head">
+          <FileText className="h-[15px] w-[15px] text-[var(--t-muted)]" strokeWidth={1.8} />
+          <span>案件基本信息</span>
+          {procLabel ? <span className="badge b-white">{procLabel}</span> : null}
+          {editBtn}
+        </div>
+
+        <dl className="dos-kv-list">
           {kind === "litigation" && currentProcedure ? (
-            <Group icon={Landmark} title="管辖与承办" hint={procLabel ?? undefined} action={editBtn}>
-              <FieldGrid cols={2} className="mo-field-grid-auto">
-                <FieldItem label="案号" mono>{dash(currentProcedure.caseNumber)}</FieldItem>
-                <FieldItem label={isArbitration ? "仲裁机构" : isCriminal ? "办案机关" : "受理机构"}>{dash(currentProcedure.handlingAgency)}</FieldItem>
-                <FieldItem label="管辖地">{dash(currentProcedure.jurisdiction)}</FieldItem>
-                <FieldItem label={isArbitration ? "受理时间" : "立案时间"} mono>{currentProcedure.acceptedAt ? formatDate(currentProcedure.acceptedAt) : null}</FieldItem>
-                <FieldItem label={contactLabels.lead}>
-                  {currentProcedure.presidingJudge?.trim() ? (
-                    <span>
-                      {currentProcedure.presidingJudge}
-                      {currentProcedure.presidingJudgeContact ? <span className="ml-2 font-mono text-[12px] font-normal text-[var(--t-secondary)]">{currentProcedure.presidingJudgeContact}</span> : null}
-                    </span>
-                  ) : null}
-                </FieldItem>
-                <FieldItem label={contactLabels.assistant}>
-                  {currentProcedure.judgeAssistant?.trim() ? (
-                    <span>
-                      {currentProcedure.judgeAssistant}
-                      {currentProcedure.judgeAssistantContact ? <span className="ml-2 font-mono text-[12px] font-normal text-[var(--t-secondary)]">{currentProcedure.judgeAssistantContact}</span> : null}
-                    </span>
-                  ) : null}
-                </FieldItem>
-                {currentProcedure.panel?.trim() ? <FieldItem label={isArbitration ? "仲裁庭" : "合议庭"} wide>{currentProcedure.panel}</FieldItem> : null}
-                {currentProcedure.concludedAt || outcome ? (
-                  <>
-                    <FieldItem label="结案时间" mono>{currentProcedure.concludedAt ? formatDate(currentProcedure.concludedAt) : null}</FieldItem>
-                    <FieldItem label={isCriminal ? "处理结果" : "裁判结果"} grow>{outcome || null}</FieldItem>
-                  </>
-                ) : null}
-              </FieldGrid>
-            </Group>
+            <>
+              <KvRow label="案号" mono muted={!dash(currentProcedure.caseNumber)}>
+                {dash(currentProcedure.caseNumber) ?? "未登记"}
+              </KvRow>
+              <KvRow
+                label={isArbitration ? "仲裁机构" : isCriminal ? "办案机关" : "受理机构"}
+                muted={!dash(currentProcedure.handlingAgency)}
+              >
+                {dash(currentProcedure.handlingAgency) ?? "未登记"}
+              </KvRow>
+              {dash(currentProcedure.jurisdiction) ? (
+                <KvRow label="管辖地">{currentProcedure.jurisdiction}</KvRow>
+              ) : null}
+              {currentProcedure.acceptedAt ? (
+                <KvRow label={isArbitration ? "受理日期" : "立案日期"} mono>
+                  {formatDate(currentProcedure.acceptedAt)}
+                </KvRow>
+              ) : null}
+              {currentProcedure.presidingJudge?.trim() || currentProcedure.presidingJudgeContact?.trim() ? (
+                <KvRow label={contactLabels.lead}>
+                  <span>
+                    {currentProcedure.presidingJudge?.trim() || "—"}
+                    {currentProcedure.presidingJudgeContact ? (
+                      <span className="ml-1.5 font-mono text-[12px] font-normal text-[var(--t-secondary)]">
+                        {currentProcedure.presidingJudgeContact}
+                      </span>
+                    ) : null}
+                  </span>
+                </KvRow>
+              ) : null}
+              {currentProcedure.judgeAssistant?.trim() || currentProcedure.judgeAssistantContact?.trim() ? (
+                <KvRow label={contactLabels.assistant}>
+                  <span>
+                    {currentProcedure.judgeAssistant?.trim() || "—"}
+                    {currentProcedure.judgeAssistantContact ? (
+                      <span className="ml-1.5 font-mono text-[12px] font-normal text-[var(--t-secondary)]">
+                        {currentProcedure.judgeAssistantContact}
+                      </span>
+                    ) : null}
+                  </span>
+                </KvRow>
+              ) : null}
+              {currentProcedure.panel?.trim() ? (
+                <KvRow label={isArbitration ? "仲裁庭" : "合议庭"}>{currentProcedure.panel}</KvRow>
+              ) : null}
+              {currentProcedure.concludedAt || outcome ? (
+                <KvRow label={isCriminal ? "处理结果" : "结案结果"}>
+                  {[currentProcedure.concludedAt ? formatDate(currentProcedure.concludedAt) : null, outcome]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </KvRow>
+              ) : null}
+            </>
+          ) : procedureProgress ? (
+            <KvRow label={procLabel ?? "程序进度"}>{procedureProgress}</KvRow>
           ) : null}
 
-          <Group icon={Wallet} title="委托与收费" action={<button type="button" className="btn btn-ghost btn-sm" onClick={onOpenFinance}>收付与开票</button>}>
-            <FieldGrid cols={2} className="mo-field-grid-auto">
-              <FieldItem label="收费方式">{matter.intake?.feeType ? feeTypeLabel[matter.intake.feeType] : null}</FieldItem>
-              {canReadFinance ? (
-                <FieldItem label={matter.intake?.feeType === "CONTINGENCY" ? "基础办案费" : "约定收费"} mono>
-                  {matter.intake?.feeAmount ? formatCurrency(Number(matter.intake.feeAmount)) : null}
-                </FieldItem>
-              ) : null}
-              <FieldItem label="付款节点">{dash(matter.intake?.feeSchedule)}</FieldItem>
-              {matter.intake?.feeType === "CONTINGENCY" ? (
-                <FieldItem label="风险收费" wide>
-                  {matter.intake?.contingencyTerms?.trim() ? <span className="whitespace-pre-wrap">{matter.intake.contingencyTerms}</span> : null}
-                </FieldItem>
-              ) : null}
-              {matter.intake?.feeNote?.trim() ? (
-                <FieldItem label="收费说明" wide>
-                  <span className="whitespace-pre-wrap">{matter.intake.feeNote}</span>
-                </FieldItem>
-              ) : null}
-              {/* 一案一签：合同与补充协议并入本模块，不再单独成框（2026-09-18 用户确认） */}
-              {canReadFinance ? (
-                <FieldItem label="委托合同" wide>
-                  {billings.length ? (
-                    <span className="dos-ct">
-                      {billings.map((b) => (
-                        <span key={b.id} className="it">
-                          <span className="nm">{b.title}</span>
-                          <span className={cn("badge", b.status === "ACTIVE" ? "b-teal" : b.status === "CLOSED" ? "b-slate" : "b-white")}>
-                            {b.status === "ACTIVE" ? "执行中" : b.status === "CLOSED" ? "已结束" : "草稿"}
-                          </span>
-                          <span className="amt">{formatCurrency(b.contractAmount)}</span>
-                          {b.signedAt ? <span className="mt">{formatDate(b.signedAt)} 签署</span> : null}
-                          {b.schedule ? <span className="mt">{b.schedule}</span> : null}
-                        </span>
-                      ))}
-                    </span>
-                  ) : null}
-                </FieldItem>
-              ) : null}
-              <FieldItem label="扫描件" wide>
-                {contractDocs.length ? (
-                  <span className="dos-ct">
-                    {contractDocs.map((d) => (
-                      <a key={d.id} href={`/api/documents/${d.id}/download`} target="_blank" rel="noreferrer">
-                        <FileText className="h-3.5 w-3.5" strokeWidth={1.8} />
-                        <span className="nm">{d.name}</span>
-                        <span className="mt">{formatDate(d.createdAt)}</span>
-                      </a>
-                    ))}
-                  </span>
-                ) : null}
-              </FieldItem>
-            </FieldGrid>
-          </Group>
+          <KvRow label={isCriminal ? "罪名" : kind === "litigation" ? "类别/案由" : "业务类别"}>
+            {[matterCategoryLabel[matter.category], causeOrType].filter(Boolean).join(" · ")}
+          </KvRow>
 
-          <Group
-            icon={FileText}
-            title="收案与登记"
-            action={customFieldDefs.length > 0 && canEditCustom ? <CustomFieldsPanel matterId={matter.id} defs={customFieldDefs} values={customValues} canEdit editOnly /> : null}
-          >
-            <FieldGrid cols={2} className="mo-field-grid-auto">
-              <FieldItem label="收案日期" mono>{matter.intakeDate ? formatDate(matter.intakeDate) : null}</FieldItem>
-              <FieldItem label="登记人">{dash([matter.intake?.receivedAt ? formatDate(matter.intake.receivedAt) : null, matter.intake?.createdBy?.name].filter(Boolean).join(" · "))}</FieldItem>
-              <FieldItem label="联系人">{dash([matter.intake?.contactName, matter.intake?.contactPhone].filter(Boolean).join(" · "))}</FieldItem>
-              {matter.intake?.description?.trim() ? (
-                <FieldItem label="事实摘要" wide>
-                  <span className="whitespace-pre-wrap">{matter.intake.description}</span>
-                </FieldItem>
-              ) : null}
-              {customFieldDefs.map((def) => (
-                <FieldItem key={def.id} label={def.label} mono={def.fieldType === "NUMBER" || def.fieldType === "DATE"}>
-                  {customValues[def.key]?.trim() ? customValues[def.key] : null}
-                </FieldItem>
-              ))}
-              <FieldItem label="关联案件" wide>
-                <RelatedMattersField matterId={matter.id} related={related} canManage={canManageRelated} />
-              </FieldItem>
-            </FieldGrid>
-          </Group>
-      </div>
+          {kind === "litigation" && standingTags.length ? (
+            <KvRow label="我方地位">{standingTags.join(" · ")}</KvRow>
+          ) : null}
+
+          {!isCriminal && money(matter.claimAmount) ? (
+            <KvRow label={kind === "litigation" ? "标的额" : "项目金额"} mono>
+              {money(matter.claimAmount)}
+            </KvRow>
+          ) : null}
+
+          {kind !== "litigation" && (matter.serviceStart || matter.serviceEnd) ? (
+            <KvRow label={kind === "counsel" ? "顾问期限" : "服务期间"} mono>
+              {`${matter.serviceStart ? formatDate(matter.serviceStart) : "—"} ~ ${matter.serviceEnd ? formatDate(matter.serviceEnd) : "—"}`}
+            </KvRow>
+          ) : null}
+
+          {kind === "litigation" && !isCriminal && matter.intake?.claimDescription?.trim() ? (
+            <KvRow label={isArbitration ? "仲裁请求" : "诉讼请求"}>
+              <ClampText text={matter.intake.claimDescription.trim()} />
+            </KvRow>
+          ) : null}
+
+          {kind !== "litigation" && matter.serviceScope?.trim() ? (
+            <KvRow label="服务范围">
+              <ClampText text={matter.serviceScope.trim()} />
+            </KvRow>
+          ) : null}
+
+          {kind === "project" && dash(matter.deliverables) ? (
+            <KvRow label="交付成果">{matter.deliverables}</KvRow>
+          ) : null}
+
+          {matter.intake?.description?.trim() ? (
+            <KvRow label="事实摘要">
+              <ClampText text={matter.intake.description.trim()} />
+            </KvRow>
+          ) : null}
+
+          {intakeContact ? <KvRow label="客户联系">{intakeContact}</KvRow> : null}
+          {intakeRecorder ? <KvRow label="收案登记">{intakeRecorder}</KvRow> : null}
+
+          {customFieldDefs.map((def) =>
+            customValues[def.key]?.trim() ? (
+              <KvRow key={def.id} label={def.label} mono={def.fieldType === "NUMBER" || def.fieldType === "DATE"}>
+                {customValues[def.key]}
+              </KvRow>
+            ) : null
+          )}
+
+          {(related.length > 0 || canManageRelated) ? (
+            <KvRow label="关联案件">
+              <RelatedMattersField matterId={matter.id} related={related} canManage={canManageRelated} />
+            </KvRow>
+          ) : null}
+        </dl>
+      </section>
+
+      {/* 当事人 */}
+      <section className="card dos-vs" aria-label="当事人">
+        <div className="rail-sec-head">
+          <UserRound className="h-[15px] w-[15px] text-[var(--t-muted)]" strokeWidth={1.8} />
+          <span>当事人</span>
+          <span className="mo-count">{parties.length}</span>
+          {editBtn}
+        </div>
+        {partyRows}
+      </section>
     </>
   );
 }
 
-/** 案件档案侧栏：承办团队 */
-export function TeamRailCard({ matter, canManage, onManage }: { matter: MatterPayload; canManage: boolean; onManage: () => void }) {
+/** 收费约定（保留导出兼容） */
+export function FeeTermsCard({ intake }: { intake: MatterPayload["intake"] }) {
+  if (!intake?.feeType) return null;
+  const contingency = intake.feeType === "CONTINGENCY";
+  return (
+    <section className="card dos-facts" aria-label="收费约定">
+      <div className="dos-group-h">
+        <Wallet className="ic" strokeWidth={1.9} />
+        <span className="t">收费约定</span>
+      </div>
+      <div className="dos-group-b">
+        <FieldGrid cols={2} className="mo-field-grid-auto">
+          <FieldItem label="收费方式">{feeTypeLabel[intake.feeType]}</FieldItem>
+          <FieldItem label={contingency ? "基础办案费" : "约定收费"} mono>
+            {intake.feeAmount ? formatCurrency(Number(intake.feeAmount)) : null}
+          </FieldItem>
+          <FieldItem label="付款节点">{dash(intake.feeSchedule)}</FieldItem>
+          {contingency ? (
+            <FieldItem label="风险收费" wide>
+              <span className="whitespace-pre-wrap">{intake.contingencyTerms?.trim() || "—"}</span>
+            </FieldItem>
+          ) : null}
+          {intake.feeNote?.trim() ? (
+            <FieldItem label="收费说明" wide>
+              <span className="whitespace-pre-wrap">{intake.feeNote}</span>
+            </FieldItem>
+          ) : null}
+        </FieldGrid>
+      </div>
+    </section>
+  );
+}
+
+/** 侧栏：承办团队 */
+export function TeamRailCard({
+  matter,
+  canManage,
+  onManage
+}: {
+  matter: MatterPayload;
+  canManage: boolean;
+  onManage: () => void;
+}) {
   const order = { LEAD: 0, CO_LEAD: 1, ASSISTANT: 2 } as const;
   const members = [
-    ...(matter.owner && !matter.members.some((m) => m.userId === matter.ownerId) ? [{ id: matter.owner.id, name: matter.owner.name, role: "LEAD" as const, roleName: (matter.owner as { roleName?: string }).roleName }] : []),
-    ...matter.members.map((m) => ({ id: m.userId, name: m.user.name, role: m.role, roleName: m.user.roleName }))
+    ...(matter.owner && !matter.members.some((m) => m.userId === matter.ownerId)
+      ? [
+          {
+            id: matter.owner.id,
+            name: matter.owner.name,
+            role: "LEAD" as const,
+            roleName: (matter.owner as { roleName?: string }).roleName
+          }
+        ]
+      : []),
+    ...matter.members.map((m) => ({
+      id: m.userId,
+      name: m.user.name,
+      role: m.role,
+      roleName: m.user.roleName
+    }))
   ].sort((a, b) => order[a.role] - order[b.role]);
   return (
     <div className="card">

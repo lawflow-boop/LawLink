@@ -1,28 +1,26 @@
 /**
  * v0.22: 报表 analytics 聚合算法测试（纯函数路径）
  *
- * getCaseCycleAnalysis / getReviewIssueAnalysis 本身依赖 prisma，重写一个纯函数
+ * getCaseCycleAnalysis 本身依赖 prisma，重写一个纯函数
  * 版本不现实；这里通过 mock prisma 测算法（中位数、空数据、JS 端聚合）。
+ * （getReviewIssueAnalysis 已随 AI 文书审查下线删除，2026-12-25）
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-const { matterFindManyMock, reviewFindManyMock } = vi.hoisted(() => ({
-  matterFindManyMock: vi.fn(),
-  reviewFindManyMock: vi.fn()
+const { matterFindManyMock } = vi.hoisted(() => ({
+  matterFindManyMock: vi.fn()
 }));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    matter: { findMany: matterFindManyMock },
-    reviewRecord: { findMany: reviewFindManyMock }
+    matter: { findMany: matterFindManyMock }
   }
 }));
 
-import {
-  getCaseCycleAnalysis,
-  getReviewIssueAnalysis
-} from "@/server/reports/analytics";
+import { reportAccess } from "@/lib/roles/report-scope";
+import { getCaseCycleAnalysis } from "@/server/reports/analytics";
 
+const scope = reportAccess({ id: "u", role: "PRINCIPAL_LAWYER" });
 const period = {
   label: "test",
   start: new Date(2026, 0, 1),
@@ -31,13 +29,20 @@ const period = {
 
 beforeEach(() => {
   matterFindManyMock.mockReset();
-  reviewFindManyMock.mockReset();
 });
 
 describe("getCaseCycleAnalysis", () => {
+  it("收案优先于建档，上海跨日按自然日计算", async () => {
+    matterFindManyMock.mockResolvedValue([
+      { category: "CIVIL_COMMERCIAL", intakeDate: new Date("2026-03-01T15:59Z"),
+        createdAt: new Date("2026-03-05T00:00Z"), closedAt: new Date("2026-03-01T16:01Z") }
+    ]);
+    const result = await getCaseCycleAnalysis(period, scope);
+    expect(result[0].avgDays).toBe(1);
+  });
   it("空 → 空数组", async () => {
     matterFindManyMock.mockResolvedValue([]);
-    const r = await getCaseCycleAnalysis(period);
+    const r = await getCaseCycleAnalysis(period, scope);
     expect(r).toEqual([]);
   });
 
@@ -54,7 +59,7 @@ describe("getCaseCycleAnalysis", () => {
       { category: "CIVIL_COMMERCIAL", createdAt: d(0), closedAt: d(40) }, // 40
       { category: "CIVIL_COMMERCIAL", createdAt: d(0), closedAt: d(100) } // 100
     ]);
-    const r = await getCaseCycleAnalysis(period);
+    const r = await getCaseCycleAnalysis(period, scope);
     expect(r).toHaveLength(1);
     expect(r[0].count).toBe(5);
     expect(r[0].avgDays).toBe(40); // (10+20+30+40+100)/5
@@ -75,7 +80,7 @@ describe("getCaseCycleAnalysis", () => {
       { category: "CRIMINAL", createdAt: d(0), closedAt: d(30) },
       { category: "CRIMINAL", createdAt: d(0), closedAt: d(40) }
     ]);
-    const r = await getCaseCycleAnalysis(period);
+    const r = await getCaseCycleAnalysis(period, scope);
     expect(r[0].medianDays).toBe(25); // (20+30)/2
   });
 
@@ -91,7 +96,7 @@ describe("getCaseCycleAnalysis", () => {
       { category: "CIVIL_COMMERCIAL", createdAt: d(0), closedAt: d(5) },
       { category: "CIVIL_COMMERCIAL", createdAt: d(0), closedAt: d(5) }
     ]);
-    const r = await getCaseCycleAnalysis(period);
+    const r = await getCaseCycleAnalysis(period, scope);
     expect(r.map((x) => x.category)).toEqual(["CIVIL_COMMERCIAL", "ADMINISTRATIVE"]);
   });
 
@@ -105,91 +110,8 @@ describe("getCaseCycleAnalysis", () => {
       { category: "CIVIL_COMMERCIAL", createdAt: d(10), closedAt: d(5) }, // 脏：-5
       { category: "CIVIL_COMMERCIAL", createdAt: d(0), closedAt: d(10) }
     ]);
-    const r = await getCaseCycleAnalysis(period);
+    const r = await getCaseCycleAnalysis(period, scope);
     expect(r[0].count).toBe(1);
     expect(r[0].avgDays).toBe(10);
-  });
-});
-
-describe("getReviewIssueAnalysis", () => {
-  it("空 → 0 计数", async () => {
-    reviewFindManyMock.mockResolvedValue([]);
-    const r = await getReviewIssueAnalysis(period);
-    expect(r.recordCount).toBe(0);
-    expect(r.totalItems).toBe(0);
-    expect(r.topIssues).toEqual([]);
-    expect(r.bySeverity).toEqual({ HIGH: 0, MEDIUM: 0, LOW: 0 });
-  });
-
-  it("聚合 severity / type / topIssues", async () => {
-    reviewFindManyMock.mockResolvedValue([
-      {
-        id: "r1",
-        documentId: "d1",
-        itemsJson: [
-          { type: "RISK", severity: "HIGH", title: "违约责任缺失", detail: "x" },
-          { type: "MISSING", severity: "MEDIUM", title: "管辖约定模糊", detail: "x" }
-        ]
-      },
-      {
-        id: "r2",
-        documentId: "d2",
-        itemsJson: [
-          { type: "RISK", severity: "HIGH", title: "违约责任缺失", detail: "x" },
-          { type: "RISK", severity: "HIGH", title: "违约责任缺失", detail: "x" },
-          { type: "SUGGESTION", severity: "LOW", title: "措辞建议", detail: "x" }
-        ]
-      },
-      {
-        id: "r3",
-        documentId: "d1", // 重复同一 doc
-        itemsJson: [
-          { type: "RISK", severity: "MEDIUM", title: "违约责任缺失", detail: "x" }
-        ]
-      }
-    ]);
-    const r = await getReviewIssueAnalysis(period);
-    expect(r.recordCount).toBe(3);
-    expect(r.documentCount).toBe(2); // d1, d2
-    expect(r.totalItems).toBe(6);
-    expect(r.bySeverity).toEqual({ HIGH: 3, MEDIUM: 2, LOW: 1 });
-    expect(r.byType).toEqual({ MISSING: 1, RISK: 4, ISSUE: 0, SUGGESTION: 1 });
-    expect(r.topIssues[0].title).toBe("违约责任缺失");
-    expect(r.topIssues[0].occurrences).toBe(4);
-    expect(r.topIssues[0].severityCounts).toEqual({ HIGH: 3, MEDIUM: 1, LOW: 0 });
-  });
-
-  it("topIssues 限 10 条", async () => {
-    reviewFindManyMock.mockResolvedValue([
-      {
-        id: "r1",
-        documentId: "d1",
-        itemsJson: Array.from({ length: 15 }, (_, i) => ({
-          type: "ISSUE",
-          severity: "LOW",
-          title: `问题${i}`,
-          detail: "x"
-        }))
-      }
-    ]);
-    const r = await getReviewIssueAnalysis(period);
-    expect(r.topIssues).toHaveLength(10);
-  });
-
-  it("空 title 不进 topIssues", async () => {
-    reviewFindManyMock.mockResolvedValue([
-      {
-        id: "r1",
-        documentId: "d1",
-        itemsJson: [
-          { type: "RISK", severity: "HIGH", title: "  ", detail: "x" },
-          { type: "RISK", severity: "HIGH", title: "正常", detail: "x" }
-        ]
-      }
-    ]);
-    const r = await getReviewIssueAnalysis(period);
-    expect(r.totalItems).toBe(2);
-    expect(r.topIssues).toHaveLength(1);
-    expect(r.topIssues[0].title).toBe("正常");
   });
 });

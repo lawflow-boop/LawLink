@@ -1,3 +1,4 @@
+import { firmFileFilters, type FirmFileQuery } from "@/lib/firm-file-filters";
 import { customOrLegacy } from "@/lib/roles/catalog";
 import { isManager as canManage } from "@/lib/permissions";
 /**
@@ -12,7 +13,7 @@ import { FirmFilesView } from "@/app/(app)/firm-resources/_components/firm-files
 export default async function PolicyPage({
   searchParams
 }: {
-  searchParams: { q?: string; includeOld?: string };
+  searchParams: Promise<FirmFileQuery>;
 }) {
   const session = await getSession();
   if (!session?.user) redirect("/login");
@@ -20,19 +21,17 @@ export default async function PolicyPage({
   const isManager =
     customOrLegacy(session.user, "firm-files.manage", canManage(session.user));
 
-  const files = await listFirmFiles({
-    category: "POLICY",
-    search: searchParams.q?.trim(),
-    includeSuperseded: searchParams.includeOld === "1"
-  });
+  const filters = { ...firmFileFilters(await searchParams), category: "POLICY" as const };
+  const files = await listFirmFiles(filters);
 
   return (
     <FirmFilesView
+      key={filters.search ?? ""}
       files={files}
       canUpload={isManager}
       currentCategory="POLICY"
-      currentSearch={searchParams.q ?? ""}
-      includeSuperseded={searchParams.includeOld === "1"}
+      currentSearch={filters.search ?? ""}
+      includeSuperseded={filters.includeSuperseded}
       basePath="/policy"
       hideCategoryNav
       headerTitle="制度规范"

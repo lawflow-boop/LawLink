@@ -25,6 +25,7 @@ vi.mock("@/server/notifications/create", () => ({ createNotification: notify }))
 vi.mock("@/lib/approvals/service", () => ({ canApproveContext: approveCtx }));
 vi.mock("@/server/reminders/ledger", () => scheduleRegister);
 vi.mock("@/lib/permissions", () => ({
+  isManager: (u: { managerAuthorized?: boolean | null } | null | undefined) => u?.managerAuthorized === true,
   matterReadVisibilityFilter: (uid: string) => ({ ownerId: uid })
 }));
 
@@ -145,3 +146,110 @@ describe("到期提醒投递（复核）", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * 2026-09-21 全流程验收 P2 的回归防线（此前零覆盖）。
+ *
+ * 一、待审列表的自审批排除：原实现在列表处硬编码 `applicant.id === me ? false : ...`，
+ *     而执行端 decideArchiveBorrow 走 canApproveContext（内含 mayApproveSelf 按
+ *     allowSelfApproval 判定）。单人所开启单人例外后，执行端可批但列表无入口——
+ *     展示与执行口径分裂。修复后列表一律交给 canApproveContext 裁决。
+ * 二、hasArchiveRead 的 ALL 口径：原用 hasCustomPermission，它对内置岗位恒放行，
+ *     于是 archive.read=OWN 的内置财务岗被判为「有全量台账、无需借阅」，申请入口消失。
+ */
+describe("借阅权限口径（P2 回归）", () => {
+  const OTHER = "cother000000000000000001";
+
+  function listDb(rows: { id: string; applicantId: string }[]) {
+    db.archiveBorrowRequest.findMany.mockImplementation(async ({ where }: { where: { status?: string; applicantId?: string } }) =>
+      where?.status === "PENDING"
+        ? rows.map(r => ({
+            id: r.id, status: "PENDING", reason: "查阅", scope: "WHOLE_VOLUME", revision: 0,
+            decidedAt: null, rejectReason: null, accessUntil: null, returnedAt: null, createdAt: new Date(),
+            applicant: { id: r.applicantId, name: "申请人" }, approver: null,
+            archiveRecord: { id: RECORD, archiveNo: "A-1", archivedAt: new Date(), matter: { id: "m1", internalCode: "M-1", title: "旧案", category: "CIVIL_COMMERCIAL" } }
+          }))
+        : []);
+    db.archiveBorrowRequest.updateMany.mockResolvedValue({ count: 0 });
+  }
+
+  it("从待办链接打开第 51 笔借阅，仍先验权限，且不受首屏上限影响", async () => {
+    listDb(Array.from({ length: 51 }, (_, i) => ({ id: "b"+i, applicantId: OTHER })));
+    const { listArchiveBorrows } = await import("@/server/archive/borrow");
+    expect((await listArchiveBorrows("b50")).pending[0].id).toBe("b50");
+    approveCtx.mockResolvedValue(false);
+    expect((await listArchiveBorrows("b50")).pending).toHaveLength(0);
+  });
+
+  it("本人申请也交由 canApproveContext 裁决，不再在列表层硬编码排除", async () => {
+    listDb([{ id: "b1", applicantId: APPLICANT }]);
+    approveCtx.mockResolvedValue(true); // 单人例外：允许本人审批
+    const { listArchiveBorrows } = await import("@/server/archive/borrow");
+    const res = await listArchiveBorrows();
+    expect(approveCtx).toHaveBeenCalled();
+    expect(res.pending.map(r => r.id)).toContain("b1");
+  });
+
+  it("canApproveContext 拒绝时，本人申请不出现在待审列表", async () => {
+    listDb([{ id: "b2", applicantId: APPLICANT }]);
+    approveCtx.mockResolvedValue(false);
+    const { listArchiveBorrows } = await import("@/server/archive/borrow");
+    const res = await listArchiveBorrows();
+    expect(res.pending).toHaveLength(0);
+  });
+
+  it("他人申请同样按 canApproveContext 裁决", async () => {
+    listDb([{ id: "b3", applicantId: OTHER }]);
+    approveCtx.mockResolvedValue(true);
+    const { listArchiveBorrows } = await import("@/server/archive/borrow");
+    const res = await listArchiveBorrows();
+    expect(res.pending.map(r => r.id)).toContain("b3");
+  });
+});
+
+describe("hasArchiveRead 的 ALL 口径（P2 回归）", () => {
+  const originalRole = session.user.role;
+
+  async function pageData(role: string, extra: Record<string, unknown> = {}) {
+    Object.assign(session.user, { role, ...extra });
+    db.archiveBorrowRequest.findMany.mockResolvedValue([]);
+    db.archiveBorrowRequest.updateMany.mockResolvedValue({ count: 0 });
+    const { listArchivePageData } = await import("@/server/archive/borrow");
+    return listArchivePageData();
+  }
+
+  beforeEach(() => {
+    Object.assign(session.user, { role: originalRole, managerAuthorized: undefined, rolePermissions: undefined });
+  });
+
+  it("内置财务岗不算「有全量台账」，借阅入口保留（修复前被 hasCustomPermission 恒放行吞掉）", async () => {
+    const res = await pageData("FINANCE");
+    expect(res.hasArchiveRead).toBe(false);
+  });
+
+  it("内置普通律师同样保留借阅入口", async () => {
+    const res = await pageData("LAWYER");
+    expect(res.hasArchiveRead).toBe(false);
+  });
+
+  it("台账入口与全所归档授权分离，仍由列表逐案过滤", async () => {
+    expect(await pageData("LAWYER")).toMatchObject({ hasArchiveRead: false, canListArchive: true });
+    expect(await pageData("CUSTOM", { rolePermissions: [] })).toMatchObject({ hasArchiveRead: false, canListArchive: false });
+    expect(await pageData("CUSTOM", { rolePermissions: [{ permissionKey: "archive.read", scope: "OWN" }] }))
+      .toMatchObject({ hasArchiveRead: false, canListArchive: true });
+  });
+
+  it("普通合伙人（无行政职务）不再自带全所归档可见", async () => {
+    const res = await pageData("PRINCIPAL_LAWYER");
+    expect(res.hasArchiveRead).toBe(false);
+  });
+
+  it("具备行政职务者具备全所归档可见", async () => {
+    const res = await pageData("LAWYER", { managerAuthorized: true });
+    expect(res.hasArchiveRead).toBe(true);
+    const partnerWithDuty = await pageData("PRINCIPAL_LAWYER", { managerAuthorized: true });
+    expect(partnerWithDuty.hasArchiveRead).toBe(true);
+  });
+});
+
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));

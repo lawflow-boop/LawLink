@@ -26,7 +26,7 @@
 .matchedMatter { padding: 12px; border-radius: 7px; background: hsl(var(--muted) / .5); }
 .matchedMatter strong { display: block; overflow-wrap: anywhere; font-weight: 500; }
 .matchedMatter > div { display: flex; flex-wrap: wrap; gap: 5px 20px; margin-top: 6px; }
-.hit { padding: 15px; border: 1px solid hsl(var(--border)); border-left: 3px solid rgb(245 158 11 / .6); border-radius: 8px; font-size: 12px; line-height: 1.75; }
+.hit { padding: 15px; border: 1px solid rgb(245 158 11 / .28); border-radius: 8px; background: rgb(245 158 11 / .06); font-size: 12px; line-height: 1.75; }
 .hit > * + * { margin-top: 8px; }
 .resultCounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .resultCounts > div { min-width: 0; padding: 12px; border: 1px solid hsl(var(--border)); border-radius: 8px; background: hsl(var(--muted) / .35); }

@@ -26,10 +26,12 @@ describe("按事项授权范围", () => {
     expect(matchesApprovalRule(intake, { ...context, action: "INTAKE_APPROVE" })).toBe(true);
     expect(matchesApprovalRule(intake, { ...context, action: "DOCUMENT_APPROVE" })).toBe(false);
   });
-  it("默认禁止本人或不明申请人审批，单人例外显式开启", () => {
+  it("默认禁止本人或不明申请人审批，单人例外显式开启；报销硬禁自审、盖章回填含主任章统一放行", () => {
     expect(mayApproveSelf("applicant", context, false)).toBe(false);
     expect(mayApproveSelf("applicant", context, true)).toBe(true);
     expect(mayApproveSelf("reviewer", { ...context, requesterId: null }, true)).toBe(false);
     expect(mayApproveSelf("applicant", { ...context, action: "SEAL_STAMP" }, false)).toBe(true);
+    expect(mayApproveSelf("applicant", { ...context, action: "SEAL_STAMP", sealType: "LEGAL_REP_SEAL" }, false)).toBe(true);
+    expect(mayApproveSelf("applicant", { ...context, action: "REIMBURSE_APPROVE" }, true)).toBe(false);
   });
 });

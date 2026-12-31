@@ -101,7 +101,7 @@ export function AnnouncementDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent data-oa-drawer="" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{editing ? "编辑公告" : "发布公告"}</DialogTitle>
           <DialogDescription className="text-xs">

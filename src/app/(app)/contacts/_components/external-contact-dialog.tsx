@@ -15,7 +15,7 @@ import {
   Dialog,
   DialogFooter,
   DialogHeader,
-  DialogTitle
+  DialogDescription, DialogTitle
 } from "@/components/ui/dialog";
 import {
   Select,
@@ -139,9 +139,9 @@ export function ExternalContactDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent data-oa-drawer="" className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{editing ? "编辑联系人" : "新增外部联系人"}</DialogTitle>
+          <DialogTitle>{editing ? "编辑联系人" : "新增外部联系人"}</DialogTitle><DialogDescription className="sr-only">核对联系人类别、单位及联系方式。</DialogDescription>
         </DialogHeader>
         <FormDialogBody>
 

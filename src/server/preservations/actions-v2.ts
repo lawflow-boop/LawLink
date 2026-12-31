@@ -1,4 +1,5 @@
 "use server";
+import { flagCompanions,syncCompanionDates } from "@/server/tasks/companion-dates";
 import { roleMutation, checkRoleMutation } from "@/lib/roles/service";
 import { isManager } from "@/lib/permissions";
 
@@ -10,7 +11,7 @@ import { requireSession } from "@/lib/auth/session";
 import { audit } from "@/server/audit";
 import { assertMatterWritable } from "@/lib/archive/guard";
 import { serializeDecimals } from "@/lib/decimal";
-import { assertCanAssociateMatter, matterAssociationFilter } from "@/lib/permissions";
+import { assertCanAssociateMatter, matterReadVisibilityFilter } from "@/lib/permissions";
 import {
   caseCreateSchema,
   caseUpdateSchema,
@@ -34,7 +35,7 @@ export async function listPreservationCases(input?: z.input<typeof caseListFilte
 
   const accessWhere: Prisma.PreservationCaseWhereInput = {
     OR: [
-      { matter: { deletedAt: null, ...matterAssociationFilter(session.user.id) } },
+      { matter: { deletedAt: null, ...matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions) } },
       { matterId: null, ownerId: session.user.id }
     ]
   };
@@ -212,7 +213,7 @@ export async function deletePreservationCase(input: z.infer<typeof deleteSchema>
   const session = await requireSession("matters.write");
   const data = deleteSchema.parse(input);
   if (!isManager(session.user)) {
-    throw new ActionError("仅主任律师可删除保全记录");
+    throw new ActionError("仅具备行政职务人员可删除保全记录");
   }
 
   const cs = await assertCanAccessPreservationCase(session.user.id, data.id);
@@ -373,6 +374,8 @@ export async function renewProperty(input: z.infer<typeof propertyRenewSchema>) 
 
   await prisma.$transaction(async db => {
     await checkRoleMutation(db, session.user, "matters.write");
+    const updated=await db.preservationProperty.updateMany({where:{id:prop.id,expiryDate:prop.expiryDate,status:{not:"LIFTED"}},data:{expiryDate:data.newExpiryDate,status:"RENEWED"}});
+    if(!updated.count)throw new ActionError("保全状态或日期已变化，请刷新后重试");
     await db.preservationPropertyRenewal.create({
       data: {
         propertyId: data.propertyId,
@@ -384,10 +387,7 @@ export async function renewProperty(input: z.infer<typeof propertyRenewSchema>) 
         performedById: session.user.id
       }
     });
-    await db.preservationProperty.update({
-      where: { id: data.propertyId },
-      data: { expiryDate: data.newExpiryDate, status: "RENEWED" }
-    });
+    if (prop.target.case.matterId) await syncCompanionDates(db, session.user.id, prop.target.case.matterId, "PRESERVATION_PROPERTY", prop.id, prop.expiryDate, data.newExpiryDate);
     // F-1 阶段一：续封改期后旧档位登记全部作废（到期日变了，旧档位提醒失效）
     await voidPendingPreservation([data.propertyId], "SUPERSEDED", "RENEWED", db);
   });
@@ -415,6 +415,7 @@ export async function liftProperty(propertyId: string) {
       }
     });
     // F-1 阶段一：解除后不再有续封提醒，残余 PENDING 登记取消
+    if(prop.target.case.matterId)await flagCompanions(roleDb,session.user.id,prop.target.case.matterId,"PRESERVATION_PROPERTY",prop.id,"保全已解除");
     await voidPendingPreservation([propertyId], "CANCELLED", "LIFTED", roleDb);
   });
 
@@ -455,7 +456,7 @@ export async function listExpiringProperties(daysAhead = 60) {
       target: {
         case: {
           OR: [
-            { matter: { deletedAt: null, ...matterAssociationFilter(session.user.id) } },
+            { matter: { deletedAt: null, ...matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions) } },
             { matterId: null, ownerId: session.user.id }
           ]
         }

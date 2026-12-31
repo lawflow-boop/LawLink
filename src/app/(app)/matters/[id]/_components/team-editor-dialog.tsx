@@ -1,4 +1,5 @@
 "use client";
+import { CourtContactInput } from "./court-contact-input";
 
 import { ColleaguePicker } from "@/components/matters/colleague-picker";
 
@@ -6,11 +7,12 @@ import { ColleaguePicker } from "@/components/matters/colleague-picker";
  * v0.27: 由"编辑团队"扩展为"编辑案件"。
  *
  * - 基本信息：title / 案由 / 标的额 / 我方地位（收案日期 readonly）
- * - 团队：主办 / 协办 / 助理（沿用 v0.22 实现）
+ * - 团队：主办只读，协办与助理可调整
  *
- * 保存时按需触发两个 server action（基本信息 + 团队）。
+ * 仅提交改动过的部分，基本信息、程序与团队同事务保存。
  */
-import { useState, useTransition, useEffect, useMemo } from "react";
+import { CustomFieldInputs, type FieldDef } from "./custom-fields-panel";
+import { useState, useTransition, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Loader2, Plus, X } from "lucide-react";
@@ -41,7 +43,6 @@ import {
   SelectValue
 } from "@/components/ui/select";
 import {
-  userRoleLabel,
   litigationStandingLabel,
   matterCategoryLabel,
   partyTypeLabel,
@@ -52,9 +53,7 @@ import {
   standingsByCategory
 } from "@/lib/procedures-by-category";
 import {
-  updateMatterTeam,
-  updateMatterBasicInfo,
-  updateProcedureInfo
+  saveMatterDetails
 } from "@/server/matters/actions";
 import { EnterpriseNameInput } from "@/components/matters/enterprise-name-input";
 import { PERSON_ID_TYPES, clientIdTypeLabel, personIdError, sanitizePersonIdInput } from "@/lib/clients/person-id";
@@ -72,6 +71,7 @@ import { actionErrorMessage } from "@/lib/action-error";
 type UserOption = { id: string; name: string; role: string; roleName?: string; isTeammate?: boolean; active?: boolean };
 
 type MatterMeta = {
+  firmCaseNo: string | null;
   intakeDate: Date | null;
   category: MatterCategory;
   title: string;
@@ -154,6 +154,8 @@ type Props = {
   onOpenChange: (o: boolean) => void;
   matterId: string;
   matterMeta: MatterMeta;
+  customFieldDefs?: FieldDef[];
+  customValues?: Record<string, string>;
   currentProcedure?: ProcedureMeta | null;
   parties: PartyLite[];
   currentOwnerId: string;
@@ -221,8 +223,7 @@ const REQUIRED_STANDINGS_BY_PROCEDURE: Partial<Record<ProcedureType, LitigationS
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
-    <h3 className="flex items-center gap-1.5 text-[12px] font-semibold text-muted-foreground">
-      <span className="h-3 w-[3px] rounded-full bg-primary" aria-hidden="true" />
+    <h3 className="text-[12px] font-semibold text-muted-foreground">
       {children}
     </h3>
   );
@@ -273,53 +274,12 @@ function standingOrder(type: ProcedureType, rows: ProcedurePartyRow[]) {
   return [...new Set([...required, ...base, ...assigned])];
 }
 
-function defaultStandingForParty(
-  procedure: ProcedureMeta,
-  party: PartyLite,
-  partyStandingOptions: LitigationStanding[]
-) {
-  const required = REQUIRED_STANDINGS_BY_PROCEDURE[procedure.type] ?? [];
-  const firstRequired = required[0] ?? partyStandingOptions[0] ?? null;
-  const clientStanding =
-    procedure.ourStanding && partyStandingOptions.includes(normalizeStandingForUi(procedure.ourStanding))
-      ? normalizeStandingForUi(procedure.ourStanding)
-      : firstRequired;
-
-  if (party.role === "CLIENT_PARTY") return clientStanding;
-  if (party.role === "OPPOSING_PARTY") {
-    return (
-      required.find((standing) => standing !== clientStanding) ??
-      partyStandingOptions.find((standing) => standing !== clientStanding) ??
-      null
-    );
-  }
-  if (party.role === "THIRD_PARTY" && partyStandingOptions.includes("THIRD_PARTY")) {
-    return "THIRD_PARTY";
-  }
-  return null;
-}
-
-function buildInitialProcedureParties(
-  procedure: ProcedureMeta,
-  parties: PartyLite[],
-  partyStandingOptions: LitigationStanding[]
-) {
-  const rows = procedure.procedureParties.map((row) => ({
+// 仅回填本程序已登记的地位，避免编辑电话等无关字段时替当事人指定诉讼地位。
+function buildInitialProcedureParties(procedure: ProcedureMeta) {
+  return procedure.procedureParties.map(row => ({
     partyId: row.partyId,
     standing: normalizeStandingForUi(row.standing)
   }));
-  const assignedPartyIds = new Set(rows.map((row) => row.partyId));
-
-  for (const party of parties) {
-    if (assignedPartyIds.has(party.id)) continue;
-    const standing = defaultStandingForParty(procedure, party, partyStandingOptions);
-    if (standing) {
-      rows.push({ partyId: party.id, standing });
-      assignedPartyIds.add(party.id);
-    }
-  }
-
-  return rows;
 }
 
 function partyToEditDraft(party: PartyLite): PartyEditDraft {
@@ -371,6 +331,8 @@ export function TeamEditorDialog({
   onOpenChange,
   matterId,
   matterMeta,
+  customFieldDefs = [],
+  customValues,
   currentProcedure,
   parties,
   currentOwnerId,
@@ -388,6 +350,9 @@ export function TeamEditorDialog({
     ? standingOrder(currentProcedure.type, currentProcedure.procedureParties)
     : [];
   // 基本信息字段
+  const [firmCaseNo, setFirmCaseNo] = useState("");
+  const [intakeDate, setIntakeDate] = useState("");
+  const [customDraft, setCustomDraft] = useState(customValues ?? {});
   const [title, setTitle] = useState(matterMeta.title);
   const [causeId, setCauseId] = useState<string>(matterMeta.causeId ?? "");
   const [causeFreeText, setCauseFreeText] = useState(matterMeta.causeFreeText ?? "");
@@ -400,7 +365,7 @@ export function TeamEditorDialog({
   );
 
   // 团队字段
-  const [ownerId, setOwnerId] = useState(currentOwnerId);
+  const ownerId = currentOwnerId;
   const [coLeads, setCoLeads] = useState<string[]>(
     currentMembers.filter((m) => m.role === "CO_LEAD").map((m) => m.userId)
   );
@@ -410,7 +375,7 @@ export function TeamEditorDialog({
   const [procedureForm, setProcedureForm] = useState(() => toProcedureForm(currentProcedure));
   const [procedureParties, setProcedureParties] = useState(() =>
     currentProcedure
-      ? buildInitialProcedureParties(currentProcedure, parties, partyStandingOptions)
+      ? buildInitialProcedureParties(currentProcedure)
       : []
   );
   const [partyEdits, setPartyEdits] = useState<Record<string, PartyEditDraft>>(() =>
@@ -422,23 +387,32 @@ export function TeamEditorDialog({
 
   const [isPending, startTransition] = useTransition();
 
+  const initialized = useRef(false);
   useEffect(() => {
-    if (open) {
+    if (!open) {
+      initialized.current = false;
+      return;
+    }
+    if (!initialized.current) {
+      initialized.current = true;
       const nextPartyStandingOptions = currentProcedure
         ? standingOrder(currentProcedure.type, currentProcedure.procedureParties)
         : [];
+      setCustomDraft(customValues ?? {});
+      setFirmCaseNo("");
+      setIntakeDate("");
       setTitle(matterMeta.title);
       setCauseId(matterMeta.causeId ?? "");
       setCauseFreeText(matterMeta.causeFreeText ?? "");
       setClaimAmount(matterMeta.claimAmount === null ? "" : String(matterMeta.claimAmount));
       setOurStanding(matterMeta.ourStanding ?? "");
-      setOwnerId(currentOwnerId);
+      setTeamAccessRestricted(!!matterMeta.teamAccessRestricted);
       setCoLeads(currentMembers.filter((m) => m.role === "CO_LEAD").map((m) => m.userId));
       setAssistants(currentMembers.filter((m) => m.role === "ASSISTANT").map((m) => m.userId));
       setProcedureForm(toProcedureForm(currentProcedure));
       setProcedureParties(
         currentProcedure
-          ? buildInitialProcedureParties(currentProcedure, parties, nextPartyStandingOptions)
+          ? buildInitialProcedureParties(currentProcedure)
           : []
       );
       setPartyEdits(Object.fromEntries(parties.map((party) => [party.id, partyToEditDraft(party)])));
@@ -446,7 +420,7 @@ export function TeamEditorDialog({
       setNewProcedureParties([]);
       setShowNewPartyForm(false);
     }
-  }, [open, matterMeta, currentOwnerId, currentMembers, currentProcedure, parties]);
+  }, [open, matterMeta, currentOwnerId, currentMembers, currentProcedure, parties, customValues]);
 
   function toggle(list: string[], setList: (v: string[]) => void, id: string) {
     setList(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
@@ -457,7 +431,7 @@ export function TeamEditorDialog({
     ? currentProcedure.customLabel ?? procedureTypeLabel[currentProcedure.type]
     : "";
   const judgeLabel = currentProcedure ? procedureJudgeLabel(currentProcedure.type) : "主审法官";
-  // 字段联动：非诉 / 专项 / 顾问没有案由、诉讼地位、管辖、案号、法官等诉讼字段
+  // 字段联动：非诉 / 专项 / 顾问没有诉讼地位、管辖、案号、法官等诉讼字段
   const categoryKind = matterCategoryKind(matterMeta.category);
   const isLitigationMatter = categoryKind === "litigation";
   const isArbitrationProc = Boolean(currentProcedure && ["COMMERCIAL_ARBITRATION", "LABOR_ARBITRATION"].includes(currentProcedure.type));
@@ -621,40 +595,58 @@ export function TeamEditorDialog({
   function handleSave() {
     startTransition(async () => {
       try {
+        const changes: Parameters<typeof saveMatterDetails>[0] = {};
         if (canEditMatterInfo) {
           if (!title.trim()) {
             toast.error("案件名称不能为空");
             return;
           }
           const parsedAmount = claimAmount.trim() === "" ? null : Number(claimAmount);
-          if (parsedAmount !== null && (isNaN(parsedAmount) || parsedAmount < 0)) {
+          if (parsedAmount !== null && (!Number.isFinite(parsedAmount) || parsedAmount < 0)) {
             toast.error("标的额格式有误");
             return;
           }
 
-          await updateMatterBasicInfo({
-            id: matterId,
-            title,
-            causeId: causeId || "",
-            causeFreeText: causeFreeText || "",
-            claimAmount: parsedAmount,
-            ourStanding: ourStanding || null,
-            teamAccessRestricted
-          });
+          const customChanged = customFieldDefs.some(d => (customDraft[d.key] ?? "") !== (customValues?.[d.key] ?? ""));
+          if (customChanged || firmCaseNo.trim() || intakeDate || title !== matterMeta.title ||
+            causeId !== (matterMeta.causeId ?? "") || causeFreeText !== (matterMeta.causeFreeText ?? "") ||
+            parsedAmount !== matterMeta.claimAmount || ourStanding !== (matterMeta.ourStanding ?? "") ||
+            teamAccessRestricted !== !!matterMeta.teamAccessRestricted) {
+            changes.basic = {
+              id: matterId,
+              customValues: customChanged ? customDraft : undefined,
+              firmCaseNo: firmCaseNo.trim() || undefined,
+              intakeDate: intakeDate ? new Date(intakeDate + "T00:00:00+08:00") : undefined,
+              title,
+              causeId: causeId || "",
+              causeFreeText: causeFreeText || "",
+              claimAmount: parsedAmount,
+              ourStanding: ourStanding || null,
+              teamAccessRestricted
+            };
+          }
         }
 
-        if (canManageTeam) {
-          await updateMatterTeam({
-            matterId,
-            ownerId,
-            coLeadIds: coLeads,
-            assistantIds: assistants
-          });
+        const changedMembers = (role: string, ids: string[]) => {
+          const previous = currentMembers.filter(m => m.role === role);
+          return previous.length !== ids.length || previous.some(m => !ids.includes(m.userId));
+        };
+        if (canManageTeam && (changedMembers("CO_LEAD", coLeads) || changedMembers("ASSISTANT", assistants))) {
+          changes.team = { matterId, ownerId, coLeadIds: coLeads, assistantIds: assistants };
         }
 
         if (currentProcedure && canManageProcedure) {
-          for (const party of Object.values(partyEdits)) {
-            if (party.partyId.startsWith("client:") || party.partyType !== "NATURAL_PERSON") continue;
+          const changedParties = parties.flatMap(party => {
+            const draft = partyEdits[party.id];
+            if (!draft || party.id.startsWith("client:")) return [];
+            const original = partyToEditDraft(party);
+            return (Object.keys(original) as (keyof PartyEditDraft)[]).some(key => original[key] !== draft[key]) ? [draft] : [];
+          });
+          const initial = toProcedureForm(currentProcedure);
+          const procedureChanged = (Object.keys(initial) as (keyof typeof initial)[]).some(key => initial[key] !== procedureForm[key]);
+          const standingsChanged = JSON.stringify(procedureParties) !== JSON.stringify(buildInitialProcedureParties(currentProcedure));
+          for (const party of changedParties) {
+            if (party.partyType !== "NATURAL_PERSON") continue;
             const idError = personIdError(party.idType, party.idNumber);
             if (idError) {
               toast.error(`当事人「${party.name || "未命名"}」：${idError}`);
@@ -671,49 +663,55 @@ export function TeamEditorDialog({
             });
             return;
           }
-          await updateProcedureInfo({
-            procedureId: currentProcedure.id,
-            jurisdiction: procedureForm.jurisdiction,
-            handlingAgency: procedureForm.handlingAgency,
-            caseNumber: procedureForm.caseNumber,
-            presidingJudge: procedureForm.presidingJudge,
-            presidingJudgeContact: procedureForm.presidingJudgeContact,
-            judgeAssistant: procedureForm.judgeAssistant,
-            judgeAssistantContact: procedureForm.judgeAssistantContact,
-            ourStanding: procedureForm.ourStanding || null,
-            acceptedAt: procedureForm.acceptedAt || null,
-            concludedAt: procedureForm.concludedAt || null,
-            procedureParties,
-            updatedParties: Object.values(partyEdits)
-              .filter((party) => !party.partyId.startsWith("client:"))
-              .map((party) => ({
-                partyId: party.partyId,
-                name: party.name,
-                role: party.role,
-                partyType: party.partyType,
-                idType: party.partyType === "NATURAL_PERSON" ? party.idType : null,
-                idNumber: party.idNumber,
-                enterpriseSocialCode: party.enterpriseSocialCode,
-                legalRep: party.legalRep,
-                contactName: party.contactName,
-                phone: party.phone,
-                address: party.address
-              })),
-            newProcedureParties: newProcedureParties.map(
-              ({ existingPartyId, name, role, partyType, idType, idNumber, enterpriseSocialCode, standings }) => ({
-                existingPartyId,
-                name,
-                role,
-                partyType,
-                idType,
-                idNumber,
-                enterpriseSocialCode,
-                standings
-              })
-            )
-          });
+          if (procedureChanged || standingsChanged || changedParties.length || newProcedureParties.length) {
+            changes.procedure = {
+              procedureId: currentProcedure.id,
+              jurisdiction: procedureForm.jurisdiction,
+              handlingAgency: procedureForm.handlingAgency,
+              caseNumber: procedureForm.caseNumber,
+              presidingJudge: procedureForm.presidingJudge,
+              presidingJudgeContact: procedureForm.presidingJudgeContact,
+              judgeAssistant: procedureForm.judgeAssistant,
+              judgeAssistantContact: procedureForm.judgeAssistantContact,
+              ourStanding: procedureForm.ourStanding || null,
+              acceptedAt: procedureForm.acceptedAt || null,
+              concludedAt: procedureForm.concludedAt || null,
+              procedureParties: standingsChanged || newProcedureParties.length ? procedureParties : undefined,
+              updatedParties: changedParties
+                .map((party) => ({
+                  partyId: party.partyId,
+                  name: party.name,
+                  role: party.role,
+                  partyType: party.partyType,
+                  idType: party.partyType === "NATURAL_PERSON" ? party.idType : null,
+                  idNumber: party.idNumber,
+                  enterpriseSocialCode: party.enterpriseSocialCode,
+                  legalRep: party.legalRep,
+                  contactName: party.contactName,
+                  phone: party.phone,
+                  address: party.address
+                })),
+              newProcedureParties: newProcedureParties.map(
+                ({ existingPartyId, name, role, partyType, idType, idNumber, enterpriseSocialCode, standings }) => ({
+                  existingPartyId,
+                  name,
+                  role,
+                  partyType,
+                  idType,
+                  idNumber,
+                  enterpriseSocialCode,
+                  standings
+                })
+              )
+            };
+          }
         }
 
+        if (!Object.keys(changes).length) {
+          onOpenChange(false);
+          return;
+        }
+        await saveMatterDetails(changes);
         toast.success("案件信息已更新");
         onOpenChange(false);
         router.refresh();
@@ -731,17 +729,23 @@ export function TeamEditorDialog({
         <DialogHeader className="border-b border-border bg-card px-5 py-4">
           <DialogTitle>编辑案件信息</DialogTitle>
           <DialogDescription className="text-xs">
-            收案日期、类别不可修改；案件基础信息和当前程序信息在同一处维护。
+            所案号和收案日仅可补录。客户及对方可在下方程序当事人中补充。
           </DialogDescription>
         </DialogHeader>
 
         <div className="max-h-[calc(86vh-128px)] space-y-4 overflow-y-auto bg-[#EEF1F0] px-5 py-4">
-          {/* readonly 行 */}
+          {/* 编号与日期仅补缺 */}
           <section className="grid grid-cols-2 gap-2 rounded-md border border-border bg-[#F4F6F5] px-3 py-2 text-xs shadow-[inset_0_1px_1px_rgba(15,23,42,0.03)]">
-            <div>
-              <div className="text-[10px] text-muted-foreground">收案日</div>
-              <div>{matterMeta.intakeDate ? formatDate(matterMeta.intakeDate) : "—"}</div>
-            </div>
+            <label>所案号
+              {!matterMeta.firmCaseNo?.trim() && canEditMatterInfo
+                ? <Input value={firmCaseNo} maxLength={100} onChange={e => setFirmCaseNo(e.target.value)} />
+                : <span className="block">{matterMeta.firmCaseNo || "—"}</span>}
+            </label>
+            <label>收案日
+              {!matterMeta.intakeDate && canEditMatterInfo
+                ? <Input type="date" value={intakeDate} onChange={e => setIntakeDate(e.target.value)} />
+                : <span className="block">{matterMeta.intakeDate ? formatDate(matterMeta.intakeDate) : "—"}</span>}
+            </label>
             <div>
               <div className="text-[10px] text-muted-foreground">类别</div>
               <div>{matterCategoryLabel[matterMeta.category]}</div>
@@ -762,9 +766,8 @@ export function TeamEditorDialog({
                 />
               </div>
 
-              {isLitigationMatter ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
+                {isLitigationMatter && <div className="space-y-1.5">
                   <Label className={formLabelClass}>{matterMeta.category === "CRIMINAL" ? "涉嫌罪名" : "案由"}</Label>
                   <CauseCombobox
                     category={matterMeta.category}
@@ -773,7 +776,7 @@ export function TeamEditorDialog({
                     onChange={(id) => setCauseId(id)}
                     triggerClassName={formControlClass}
                   />
-                </div>
+                </div>}
                 <div className="space-y-1.5">
                   <Label className={formLabelClass}>自由文本案由（不在标准库时填）</Label>
                   <Input
@@ -783,7 +786,6 @@ export function TeamEditorDialog({
                   />
                 </div>
               </div>
-              ) : null}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {matterMeta.category !== "CRIMINAL" && categoryKind !== "counsel" ? (
@@ -901,9 +903,11 @@ export function TeamEditorDialog({
                 </div>
                 <div className="space-y-1.5">
                   <Label className={formLabelClass}>{judgeLabel}</Label>
-                  <Input
+                  <CourtContactInput
+                    label={judgeLabel}
                     value={procedureForm.presidingJudge}
-                    onChange={(e) => setProcedureField("presidingJudge", e.target.value)}
+                    onChange={name => setProcedureField("presidingJudge", name)}
+                    onPick={(name, phone) => setProcedureForm(cur => ({ ...cur, presidingJudge: name, presidingJudgeContact: phone }))}
                     className={formControlClass}
                   />
                 </div>
@@ -917,9 +921,11 @@ export function TeamEditorDialog({
                 </div>
                 <div className="space-y-1.5">
                   <Label className={formLabelClass}>{assistantLabel}</Label>
-                  <Input
+                  <CourtContactInput
+                    label={assistantLabel}
                     value={procedureForm.judgeAssistant}
-                    onChange={(e) => setProcedureField("judgeAssistant", e.target.value)}
+                    onChange={name => setProcedureField("judgeAssistant", name)}
+                    onPick={(name, phone) => setProcedureForm(cur => ({ ...cur, judgeAssistant: name, judgeAssistantContact: phone }))}
                     className={formControlClass}
                   />
                 </div>
@@ -1337,19 +1343,11 @@ export function TeamEditorDialog({
               <SectionTitle>承办团队</SectionTitle>
 
               <div className="space-y-1.5">
-                <Label className={formLabelClass}>主办律师</Label>
-                <Select value={ownerId} onValueChange={setOwnerId}>
-                  <SelectTrigger className={formControlClass}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {userOptions.filter((u) => u.active !== false || u.id === ownerId).map((u) => (
-                      <SelectItem key={u.id} value={u.id}>
-                        {u.name} · {u.roleName ?? userRoleLabel[u.role as keyof typeof userRoleLabel] ?? u.role}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <span className={formLabelClass}>主办律师</span>
+                <div className="flex flex-wrap items-center gap-3 text-sm">
+                  <strong>{userOptions.find(u => u.id === ownerId)?.name ?? "当前主办律师"}</strong>
+                  <a className="link text-xs" href="/schedule#handover">更换主办请前往日程办理交接</a>
+                </div>
               </div>
 
               <div className="space-y-1.5">
@@ -1377,6 +1375,10 @@ export function TeamEditorDialog({
                 </div>
               </div>
             </section>
+          )}
+          {canEditMatterInfo && customFieldDefs.length > 0 && (
+            <CustomFieldInputs defs={customFieldDefs} draft={customDraft}
+              set={(key, value) => setCustomDraft(prev => ({ ...prev, [key]: value }))} />
           )}
         </div>
 

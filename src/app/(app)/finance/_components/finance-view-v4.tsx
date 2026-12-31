@@ -17,6 +17,8 @@ import { InvoiceCreateDialog } from "./invoice-create-dialog";
 import { RecordFeeLauncher } from "./record-fee-launcher";
 import { MetricCard, PageHeader, Segmented } from "@/components/patterns/moan";
 import { FilterSelect } from "@/components/patterns/filter-select";
+import { CompanionCloseDialog } from "@/components/matters/companion-close-dialog";
+import type { PendingFinanceCompanion } from "@/server/tasks/actions";
 import { confirmFeeEntry, rejectFeeEntry } from "@/server/finance/actions";
 import { promptDialog } from "@/components/patterns/confirm-dialog";
 import { toast } from "sonner";
@@ -24,7 +26,7 @@ import { useRouter } from "next/navigation";
 import { useTopbarAction } from "@/components/layout/topbar-action";
 import { invoiceRequestStatusLabel } from "@/lib/enums";
 import { matterHref } from "@/lib/matters/route";
-import { cn } from "@/lib/utils";
+import { cn, formatCurrency as yuan } from "@/lib/utils";
 import { shMonthDay, shParts } from "@/lib/ui/sh-time";
 import { moneyKindLabels, type MoneyKind } from "@/lib/finance/ledger-labels";
 import { actionErrorMessage } from "@/lib/action-error";
@@ -83,7 +85,9 @@ type Props = {
   /** 分成流水独立查询，避免混在 500 条流水里被截断 */
   commissionEntries?: Entry[];
   invoiceReconciliation: InvoiceReconciliation[];
-  canApproveInvoice: boolean;
+  /** 待财务核验关闭的案件节点缴费配套手续 */
+  pendingCompanions?: PendingFinanceCompanion[];
+  canCreateUnlinkedInvoice: boolean;
   canExport: boolean;
   canWrite: boolean;
   /** 能否确认 / 退回律师登记的实收（财务、主任、管理员） */
@@ -100,10 +104,9 @@ const TYPE_META: Record<Entry["type"], { label: string; badge: string; sign: str
   COMMISSION: { label: "分成", badge: "b-violet", sign: "", cls: "out" }
 };
 
-const yuan = (n: number, digits = 0) => `¥${n.toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 const mmdd = (d: Date | string) => shMonthDay(d);
 
-export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests, pendingEntries, commissionEntries: commissionRows, invoiceReconciliation, canApproveInvoice, canExport, canWrite, canConfirmReceipt }: Props) {
+export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests, pendingEntries, commissionEntries: commissionRows, invoiceReconciliation, pendingCompanions = [], canCreateUnlinkedInvoice, canExport, canWrite, canConfirmReceipt }: Props) {
   const params = useSearchParams();
   const initialTab = (["ledger", "invoices", "commission", "aging"] as Tab[]).includes(params.get("tab") as Tab) ? (params.get("tab") as Tab) : "ledger";
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -112,6 +115,7 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
   const [typeFilter, setTypeFilter] = useState<Entry["type"] | undefined>(undefined);
   const [invoiceCreateOpen, setInvoiceCreateOpen] = useState(false);
   const [recordOpen, setRecordOpen] = useState(false);
+  const [closingCompanion, setClosingCompanion] = useState<PendingFinanceCompanion | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const router = useRouter();
 
@@ -161,7 +165,7 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
   const monthGrowth = stats.lastMonthReceived > 0 ? Math.round(((stats.monthlyReceived - stats.lastMonthReceived) / stats.lastMonthReceived) * 100) : null;
 
   const worst = aging.worst;
-  const pendingInvoices = invoiceRequests.filter((r) => r.status === "PENDING" || r.status === "APPROVED");
+  const pendingInvoices = invoiceRequests.filter((r) => r.status === "PENDING" || r.approvalStatus === "WAITING_INVOICE");
   const invoiceRows = [...pendingInvoices, ...invoiceRequests.filter((r) => r.status === "ISSUED")].slice(0, 4);
   // 待确认实收走独立查询（不受流水条数上限影响），旧数据兜底用流水里的 PENDING
   const pendingReceipts = pendingEntries ?? entries.filter((e) => e.type === "RECEIVED" && e.confirmState === "PENDING");
@@ -179,18 +183,18 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
         title="财务"
         sub={`${nowSh.y} 年 ${nowSh.m} 月 · 数据截至 ${mmdd(now)} · 金额按财务查看权限范围汇总`}
         actions={
-          <div className="flex gap-2"><Link href="/finance/reconciliation" className="btn btn-secondary btn-sm">应收与收款分配</Link>{canExport ? (
+          <div className="flex flex-wrap gap-2"><Link href="/finance/reimbursements" className="btn btn-secondary btn-sm">报销台账</Link><Link href="/finance/reconciliation" className="btn btn-secondary btn-sm">应收与收款分配</Link>{canExport ? (
             <a href={`/api/finance/export${range ? `?days=${range}` : ""}`} className="btn btn-secondary btn-sm">导出流水</a>
           ) : null}</div>
         }
       />
 
-      <div className="kpi-grid">
+      <div className="card oa-kpis oa-money-stats">
         <MetricCard
           label={stats.ledgerReady?"本月律师费实收":"本月实收"}
           value={yuan(stats.monthlyReceived)}
           trend={monthGrowth === null ? null : { tone: monthGrowth >= 0 ? "up" : "down", text: `${monthGrowth >= 0 ? "↑" : "↓"} ${Math.abs(monthGrowth)}%` }}
-          sub={`已确认 ${stats.monthConfirmedCount} 笔${stats.monthRefundAmount ? ` · 含退款冲正 -${yuan(stats.monthRefundAmount)}` : ""}${stats.monthPendingCount ? ` · 待确认 ${stats.monthPendingCount} 笔 ${yuan(stats.monthPendingAmount)}（未计入）` : ""}`}
+          sub={`已确认 ${stats.monthConfirmedCount} 笔${stats.monthRefundAmount ? ` · 含退款冲正 -${yuan(stats.monthRefundAmount)}` : ""}`}
         />
         <MetricCard
           label="应收余额"
@@ -205,6 +209,8 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
           trend={worst ? { tone: "down", text: `超期 ${worst.overdueDays} 天` } : { tone: "up", text: "无逾期" }}
           sub={worst ? `${worst.matter.clientName ?? worst.matter.title} · ${worst.title} ${worst.dueDate ? `${mmdd(worst.dueDate)} 到期` : ""}` : "已明确到期日的应收暂无逾期"}
         />
+        <MetricCard label="待确认实收" value={yuan(stats.monthPendingAmount)}
+          sub={`本月 ${stats.monthPendingCount} 笔 · 确认前不计入实收`} />
         <MetricCard label={stats.ledgerReady?"本年律师费实收":"本年已确认收款"} value={yuan(stats.yearlyReceived)} sub={stats.ledgerReady?"已确认净实收；不含代收及代垫回收":"当前账面收款"} />
       </div>
 
@@ -223,6 +229,7 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
 
       {tab === "ledger" ? (
         <>
+
           <div className="fin-grid">
             <RevenueChart data={monthly} height={190} />
             <div className="card">
@@ -245,7 +252,7 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
                           {yuan(r.amount)} · {r.invoiceType === "SPECIAL" ? "专票" : "普票"} · {r.status === "ISSUED" ? `${r.issuedAt ? mmdd(r.issuedAt) : ""} 已开出${r.invoiceNo ? ` ${r.invoiceNo}` : ""}` : invoiceRequestStatusLabel[r.status]}
                         </div>
                       </div>
-                      <span className={cn("badge", r.status === "ISSUED" ? "b-green" : r.status === "REJECTED" ? "b-outline-red" : "b-teal")}>{r.status === "ISSUED" ? "已开票" : r.status === "REJECTED" ? "已驳回" : "待处理"}</span>
+                      <span className={cn("badge", r.status === "ISSUED" ? "b-green" : r.status === "REJECTED" ? "b-outline-red" : "b-teal")}>{r.status === "ISSUED" ? "已开票" : r.status === "APPROVED" ? "待开票" : "待审批"}</span>
                     </div>
                   ))}
                   {overdueRows.slice(0, 1).map((r) => (
@@ -262,6 +269,51 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
             </div>
           </div>
 
+          {pendingCompanions.length > 0 ? (
+            <div className="card mb-3.5" style={{ overflow: "hidden" }}>
+              <div className="panel-head flex-wrap">
+                <div className="panel-title">
+                  <Clock3 className="ic" strokeWidth={1.8} />
+                  待核验缴费手续 <span className="mo-count">{pendingCompanions.length}</span>
+                  <span className="t-xs t-mute" style={{ fontWeight: 400 }}>
+                    案件节点申请的诉讼费、保全费等配套待办，核对支出流水、实付报销单或缴费凭证后关闭
+                  </span>
+                </div>
+              </div>
+              <div className="mo-scroll-x">
+                <table data-stack="" className="mo-table" style={{ minWidth: 760, tableLayout: "fixed" }}>
+                  <thead>
+                    <tr>
+                      <th style={{ width: 96, paddingLeft: 20 }}>截止日</th>
+                      <th>案件</th>
+                      <th>待核验手续</th>
+                      <th style={{ width: 112 }}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pendingCompanions.map((item) => (
+                      <tr key={item.taskId} id={`payment-${item.taskId}`} className="scroll-mt-24 target:bg-[var(--teal-bg)]">
+                        <td data-label="截止日" className="mono t-sm whitespace-nowrap" style={{ paddingLeft: 20 }}>{item.dueAt ? mmdd(item.dueAt) : "—"}</td>
+                        <td data-label="案件" className="min-w-0">
+                          <Link href={matterHref(item.matter)} className="block min-w-0 no-underline hover:text-[var(--teal-deep)]">
+                            <div className="fee-matter truncate">{item.matter.title}</div>
+                            <div className="fee-meta truncate">{item.matter.firmCaseNo ? `所内 ${item.matter.firmCaseNo} · ` : ""}{item.matter.internalCode}</div>
+                          </Link>
+                        </td>
+                        <td data-label="待核验手续" className="t-sm truncate" title={item.title}>{item.title}</td>
+                        <td data-label="操作">
+                          <button type="button" className="btn btn-primary btn-sm" onClick={() => setClosingCompanion(item)}>
+                            核验关闭
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
           {pendingReceipts.length > 0 ? (
             <div className="card" style={{ overflow: "hidden" }}>
               <div className="panel-head flex-wrap">
@@ -274,7 +326,7 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
                 </div>
               </div>
               <div className="mo-scroll-x">
-                <table className="mo-table" style={{ minWidth: 880, tableLayout: "fixed" }}>
+                <table data-stack="" className="mo-table" style={{ minWidth: 880, tableLayout: "fixed" }}>
                   <thead>
                     <tr>
                       <th style={{ width: 76, paddingLeft: 20 }}>日期</th>
@@ -287,18 +339,18 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
                   </thead>
                   <tbody>
                     {pendingReceipts.map((e) => (
-                      <tr key={e.id} data-spine="amber">
-                        <td className="mono t-sm whitespace-nowrap" style={{ paddingLeft: 20 }}>{mmdd(e.occurredAt)}</td>
-                        <td className="min-w-0">
+                      <tr key={e.id}>
+                        <td data-label="日期" className="mono t-sm whitespace-nowrap" style={{ paddingLeft: 20 }}>{mmdd(e.occurredAt)}</td>
+                        <td data-label="案件 / 事项" className="min-w-0">
                           <Link href={matterHref(e.matter)} className="block min-w-0 no-underline hover:text-[var(--teal-deep)]">
                             <div className="fee-matter truncate">{e.matter.title}{e.note ? ` · ${e.note}` : ""}</div>
-                            <div className="fee-meta truncate">{e.matter.internalCode}{e.invoiceNo ? ` · 发票 ${e.invoiceNo}` : ""}{e.method ? ` · ${e.method}` : ""}</div>
+                            <div className="fee-meta truncate">{e.matter.internalCode}{e.invoiceNo ? ` · 参考发票 ${e.invoiceNo}` : ""}{e.method ? ` · ${e.method}` : ""}</div>
                           </Link>
                         </td>
-                        <td className="t-sm truncate" title={e.payerOrPayee ?? undefined}>{e.payerOrPayee ?? <span className="t-faint">—</span>}</td>
-                        <td className="num money whitespace-nowrap in">+{yuan(e.amount, 2)}</td>
-                        <td className="t-sm truncate whitespace-nowrap">{e.recordedBy.name}</td>
-                        <td>
+                        <td data-label="付款方" className="t-sm truncate" title={e.payerOrPayee ?? undefined}>{e.payerOrPayee ?? <span className="t-faint">—</span>}</td>
+                        <td data-label="登记金额" className="num money whitespace-nowrap in">+{yuan(e.amount)}</td>
+                        <td data-label="登记人" className="t-sm truncate whitespace-nowrap">{e.recordedBy.name}</td>
+                        <td data-label="操作">
                           {canConfirmReceipt ? (
                             <div className="flex items-center gap-1.5">
                               <button type="button" className="btn btn-primary btn-sm" disabled={busyId === e.id} onClick={() => void confirmOne(e.id)}>确认到账</button>
@@ -335,7 +387,7 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
               <div className="empty mo-empty-compact"><div className="mo-empty-title">没有匹配的收付记录</div><div className="mo-empty-desc">调整期间或类型筛选；收付在案件详情或点击「登记收付」录入。</div></div>
             ) : (
               <div className="mo-scroll-x">
-                <table className="mo-table" style={{ minWidth: 1000, tableLayout: "fixed" }}>
+                <table data-stack="" className="mo-table" style={{ minWidth: 1000, tableLayout: "fixed" }}>
                   <thead>
                     <tr>
                       <th style={{ width: 76, paddingLeft: 20 }}>日期</th>
@@ -352,20 +404,20 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
                     {filtered.map((e) => {
                       const meta = TYPE_META[e.type];
                       return (
-                        <tr key={e.id} data-spine={e.type === "RECEIVED" ? "green" : e.type === "REFUND" ? "red" : e.type === "RECEIVABLE" ? "amber" : "slate"}>
-                          <td className="mono t-sm whitespace-nowrap" style={{ paddingLeft: 20 }}>{mmdd(e.occurredAt)}</td>
-                          <td className="min-w-0">
+                        <tr key={e.id}>
+                          <td data-label="日期" className="mono t-sm whitespace-nowrap" style={{ paddingLeft: 20 }}>{mmdd(e.occurredAt)}</td>
+                          <td data-label="案件 / 事项" className="min-w-0">
                             <Link href={matterHref(e.matter)} className="block min-w-0 no-underline hover:text-[var(--teal-deep)]">
                               <div className="fee-matter truncate">{e.matter.title}{e.note ? ` · ${e.note}` : ""}</div>
-                              <div className="fee-meta truncate">{e.matter.internalCode}{e.moneyKind ? ` · ${moneyKindLabels[e.moneyKind]}` : ""}{e.invoiceNo ? ` · 发票 ${e.invoiceNo}` : ""}{e.beneficiaryUser ? ` · 分成给 ${e.beneficiaryUser.name}` : ""}</div>
+                              <div className="fee-meta truncate">{e.matter.internalCode}{e.moneyKind ? ` · ${moneyKindLabels[e.moneyKind]}` : ""}{e.invoiceNo ? ` · 参考发票 ${e.invoiceNo}` : ""}{e.beneficiaryUser ? ` · 分成给 ${e.beneficiaryUser.name}` : ""}</div>
                             </Link>
                           </td>
-                          <td><span className={cn("badge", meta.badge)}>{meta.label}</span></td>
-                          <td className="t-sm truncate" title={e.payerOrPayee ?? undefined}>{e.payerOrPayee ?? <span className="t-faint">—</span>}</td>
-                          <td className={cn("num money whitespace-nowrap", meta.cls)}>{meta.sign}{yuan(e.amount, 2)}</td>
-                          <td className="t-sm truncate whitespace-nowrap">{e.method ?? <span className="t-faint">—</span>}</td>
-                          <td className="t-sm truncate whitespace-nowrap">{e.recordedBy.name}</td>
-                          <td>
+                          <td data-label="类型"><span className={cn("badge", meta.badge)}>{meta.label}</span></td>
+                          <td data-label="对方户名" className="t-sm truncate" title={e.payerOrPayee ?? undefined}>{e.payerOrPayee ?? <span className="t-faint">—</span>}</td>
+                          <td data-label="金额" className={cn("num money whitespace-nowrap", meta.cls)}>{meta.sign}{yuan(e.amount)}</td>
+                          <td data-label="方式" className="t-sm truncate whitespace-nowrap">{e.method ?? <span className="t-faint">—</span>}</td>
+                          <td data-label="经手" className="t-sm truncate whitespace-nowrap">{e.recordedBy.name}</td>
+                          <td data-label="状态">
                             {e.type === "RECEIVED" && e.confirmState === "PENDING" ? (
                               <span className="badge b-amber" title="已登记，等待财务管理人员确认到账">待确认</span>
                             ) : stats.ledgerReady ? (
@@ -401,7 +453,7 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
             </button>
           </div>
           <div className="panel-body">
-            <InvoiceManagementSection requests={invoiceRequests} canApprove={canApproveInvoice} />
+            <InvoiceManagementSection requests={invoiceRequests} />
           </div>
         </div>
       ) : null}
@@ -411,38 +463,40 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
           <div className="panel-head flex-wrap">
             <div className="panel-title">
               <Clock3 className="ic" strokeWidth={1.8} />
-              已开票待收款 / 待核 <span className="mo-count">{issuedUnpaid.length}</span>
+              {stats.ledgerReady?"已开票待关联 / 待核":"已开票待收款 / 待核"} <span className="mo-count">{issuedUnpaid.length}</span>
               <span className="t-xs t-mute" style={{ fontWeight: 400 }}>
                 {stats.ledgerReady?"按发票金额关联；未关联金额不直接等于客户欠款":"部分回款仍保留；票款关系不明确时不认定结清"}
               </span>
             </div>
           </div>
           <div className="mo-scroll-x">
-            <table className="mo-table" style={{ minWidth: 820, tableLayout: "fixed" }}>
+            <table data-stack="" className="mo-table" style={{ minWidth: 820, tableLayout: "fixed" }}>
               <thead>
                 <tr>
                   <th style={{ width: 76, paddingLeft: 20 }}>开票日</th>
                   <th>案件 / 抬头</th>
                   <th style={{ width: 190 }}>发票号</th>
                   <th style={{ width: 132 }} className="num">开票金额</th>
-                  <th style={{ width: 132 }} className="num">同号已确认款</th>
-                  <th style={{ width: 132 }} className="num">待收参考金额</th>
+                  <th style={{ width: 132 }} className="num">{stats.ledgerReady?"已关联收款":"同号已确认款"}</th>
+                  <th style={{ width: 132 }} className="num">{stats.ledgerReady?"未关联金额":"待收参考金额"}</th>
                   <th style={{ width: 240 }}>核对状态</th>
                 </tr>
               </thead>
               <tbody>
                 {issuedUnpaid.map((r) => (
-                  <tr key={r.id} data-spine="amber">
-                    <td className="mono t-sm whitespace-nowrap" style={{ paddingLeft: 20 }}>{r.issuedAt ? mmdd(r.issuedAt) : "—"}</td>
-                    <td className="min-w-0">
+                  <tr key={r.id}>
+                    <td data-label="开票日" className="mono t-sm whitespace-nowrap" style={{ paddingLeft: 20 }}>{r.issuedAt ? mmdd(r.issuedAt) : "—"}</td>
+                    <td data-label="案件 / 抬头" className="min-w-0">
                       <div className="fee-matter truncate">{r.matter?.title ?? "非案件事项"}</div>
                       <div className="fee-meta truncate">{r.buyerName ?? r.title ?? "—"}</div>
                     </td>
-                    <td className="mono t-sm truncate">{r.invoiceNo ?? <span className="t-faint">未登记号码</span>}</td>
-                    <td className="num money whitespace-nowrap">{yuan(r.amount, 2)}</td>
-                    <td className="num money whitespace-nowrap">{r.reconciliation.received === null ? "—" : yuan(r.reconciliation.received, 2)}</td>
-                    <td className="num money whitespace-nowrap">{r.reconciliation.outstanding === null ? "待核" : yuan(r.reconciliation.outstanding, 2)}</td>
-                    <td className="t-sm">{r.reconciliation.reason ?? (r.reconciliation.status === "PARTIAL" ? "部分关联" : "尚未关联已确认收款")}</td>
+                    <td data-label="发票号" className="mono t-sm truncate">{r.invoiceNo ?? <span className="t-faint">未登记号码</span>}</td>
+                    <td data-label="开票金额" className="num money whitespace-nowrap">{yuan(r.amount)}</td>
+                    <td data-label={stats.ledgerReady?"已关联收款":"同号已确认款"} className="num money whitespace-nowrap">{r.reconciliation.received === null ? "—" : yuan(r.reconciliation.received)}</td>
+                    <td data-label={stats.ledgerReady?"未关联金额":"待收参考金额"} className="num money whitespace-nowrap">{r.reconciliation.outstanding === null ? "待核" : yuan(r.reconciliation.outstanding)}</td>
+                    <td data-label="核对状态" className="t-sm">{r.reconciliation.reason ?? (r.reconciliation.status === "PARTIAL" ? "部分关联" : "尚未关联已确认收款")}
+                      {stats.ledgerReady && r.matter && r.reconciliation.received!==null && <Link className="ml-2 text-primary hover:underline" href={`/finance/reconciliation?matterId=${r.matter.id}&tab=invoices`}>核对票款</Link>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -469,16 +523,16 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
               <div className="empty mo-empty-compact"><div className="mo-empty-title">暂无分成记录</div></div>
             ) : (
               <div className="mo-scroll-x">
-                <table className="mo-table" style={{ minWidth: 720 }}>
+                <table data-stack="" className="mo-table" style={{ minWidth: 720 }}>
                   <thead><tr><th style={{ paddingLeft: 20 }}>日期</th><th>案件</th><th>受益人</th><th className="num">金额</th><th>备注</th></tr></thead>
                   <tbody>
                     {commissionEntries.map((e) => (
-                      <tr key={e.id} data-spine="violet">
-                        <td className="mono t-sm" style={{ paddingLeft: 20 }}>{mmdd(e.occurredAt)}</td>
-                        <td><Link href={matterHref(e.matter)} className="fee-matter hover:text-[var(--teal-deep)]">{e.matter.title}</Link><div className="fee-meta">{e.matter.internalCode}</div></td>
-                        <td className="t-sm">{e.beneficiaryUser?.name ?? "—"}</td>
-                        <td className="num money">{yuan(e.commissionAccrued ?? e.amount, 2)}{e.commissionAccrued!==undefined&&<div className="t-xs t-mute">原计提 {yuan(e.amount,2)} · 净支付 {yuan(e.commissionNetPaid??0,2)} · 待扣回 {yuan(e.commissionRecoverable??0,2)}</div>}</td>
-                        <td className="t-sm t-mute max-w-[14rem] truncate">{e.note ?? "—"}</td>
+                      <tr key={e.id}>
+                        <td data-label="日期" className="mono t-sm" style={{ paddingLeft: 20 }}>{mmdd(e.occurredAt)}</td>
+                        <td data-label="案件"><Link href={matterHref(e.matter)} className="fee-matter hover:text-[var(--teal-deep)]">{e.matter.title}</Link><div className="fee-meta">{e.matter.internalCode}</div></td>
+                        <td data-label="受益人" className="t-sm">{e.beneficiaryUser?.name ?? "—"}</td>
+                        <td data-label="金额" className="num money">{yuan(e.commissionAccrued ?? e.amount)}{e.commissionAccrued!==undefined&&<div className="t-xs t-mute">原计提 {yuan(e.amount)} · 净支付 {yuan(e.commissionNetPaid ?? 0)} · 待扣回 {yuan(e.commissionRecoverable ?? 0)}</div>}</td>
+                        <td data-label="备注" className="t-sm t-mute max-w-[14rem] truncate">{e.note ?? "—"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -508,18 +562,18 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
               <div className="empty mo-empty-compact"><div className="mo-empty-title">暂无未核销应收</div></div>
             ) : (
               <div className="mo-scroll-x">
-                <table className="mo-table" style={{ minWidth: 760 }}>
+                <table data-stack="" className="mo-table" style={{ minWidth: 760 }}>
                   <thead><tr><th style={{ paddingLeft: 20 }}>到期日</th><th>案件 / 应收事项</th><th>客户</th><th className="num">未回款</th><th>账龄</th></tr></thead>
                   <tbody>
                     {aging.items.map((r) => {
                       const d = r.overdueDays ?? 0;
                       return (
-                        <tr key={r.id} data-spine={d > 60 ? "red" : d > 0 ? "amber" : "blue"} className={d > 30 ? "row-risk" : undefined}>
-                          <td className="mono t-sm" style={{ paddingLeft: 20 }}>{r.dueDate ? mmdd(r.dueDate) : "未约定"}</td>
-                          <td><Link href={matterHref(r.matter)} className="fee-matter hover:text-[var(--teal-deep)]">{r.matter.title} · {r.title}</Link><div className="fee-meta">{r.matter.internalCode}</div></td>
-                          <td className="t-sm">{r.matter.clientName ?? "—"}</td>
-                          <td className={cn("num money", d > 0 && "t-red")}>{yuan(r.outstanding, 2)}</td>
-                          <td>{d > 0 ? <span className={cn("badge", d > 30 ? "b-red" : "b-amber")}>逾期 {d} 天</span> : <span className="badge b-white">未到期</span>}</td>
+                        <tr key={r.id} className={d > 30 ? "row-risk" : undefined}>
+                          <td data-label="到期日" className="mono t-sm" style={{ paddingLeft: 20 }}>{r.dueDate ? mmdd(r.dueDate) : "未约定"}</td>
+                          <td data-label="案件 / 应收事项"><Link href={matterHref(r.matter)} className="fee-matter hover:text-[var(--teal-deep)]">{r.matter.title} · {r.title}</Link><div className="fee-meta">{r.matter.internalCode}</div></td>
+                          <td data-label="客户" className="t-sm">{r.matter.clientName ?? "—"}</td>
+                          <td data-label="未回款" className={cn("num money", d > 0 && "t-red")}>{yuan(r.outstanding)}</td>
+                          <td data-label="账龄">{d > 0 ? <span className={cn("badge", d > 30 ? "b-red" : "b-amber")}>逾期 {d} 天</span> : <span className="badge b-white">未到期</span>}</td>
                         </tr>
                       );
                     })}
@@ -531,8 +585,15 @@ export function FinanceViewV4({ entries, monthly, aging, stats, invoiceRequests,
         </>
       ) : null}
 
-      <InvoiceCreateDialog open={invoiceCreateOpen} onOpenChange={setInvoiceCreateOpen} canCreateUnlinkedInvoice={canApproveInvoice} />
+      <InvoiceCreateDialog open={invoiceCreateOpen} onOpenChange={setInvoiceCreateOpen} canCreateUnlinkedInvoice={canCreateUnlinkedInvoice} />
       {canWrite ? <RecordFeeLauncher open={recordOpen} onOpenChange={setRecordOpen} /> : null}
+      {closingCompanion ? (
+        <CompanionCloseDialog
+          target={{ taskId: closingCompanion.taskId, gate: "FINANCE_PAYMENT", label: `${closingCompanion.matter.title} · ${closingCompanion.label}` }}
+          evidence={{ stampedSeals: [], costs: closingCompanion.costs, paidReimbursements: closingCompanion.paidReimbursements, documents: [] }}
+          onClose={() => setClosingCompanion(null)}
+        />
+      ) : null}
     </div>
   );
 }

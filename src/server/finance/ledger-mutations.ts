@@ -1,7 +1,7 @@
 /** 内部事务服务：入口传入已认证 userId，仍在事务内重新鉴权。 */
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { allocationInput, paymentBalance, receivableBalance, type AllocateLedgerInput, type LedgerPayment, type LedgerReceivable } from "@/lib/finance/ledger";
+import { allocationInput, paymentBalance, paymentInvoiceBalance, receivableBalance, type AllocateLedgerInput, type LedgerPayment, type LedgerReceivable } from "@/lib/finance/ledger";
 import { assertLedgerWrite } from "./ledger-access";
 import { requireFinanceLedger } from "./ledger-storage";
 import { auditTx } from "@/server/audit";
@@ -62,7 +62,7 @@ export async function allocateLedgerTx(db: Prisma.TransactionClient, userId: str
     // 发票是律师服务费票据；代收款/性质不明款不能据此变成律师费收入。
     if (payment.moneyKind !== "LAWYER_FEE") throw new ActionError("目前票款关联仅支持律师费实收");
     const [linked] = await db.$queryRaw<{ amount: Prisma.Decimal }[]>`SELECT COALESCE(SUM(amount-"reversedAmount"),0) AS amount FROM "InvoicePaymentAllocation" WHERE "paymentId"=${payment.id}`;
-    if (amount.gt(payment.amount.minus(payment.refundedAmount).minus(linked.amount))) throw new ActionError("分配合计超过实收可关联票据余额");
+    if (amount.gt(paymentInvoiceBalance(payment, linked.amount))) throw new ActionError("分配合计超过实收可关联票据余额");
     for (const item of items) {
       const [invoice] = await db.$queryRaw<{ id: string; matterId: string | null; amount: Prisma.Decimal; status: string }[]>`SELECT id,"matterId",amount,status FROM "InvoiceRequest" WHERE id=${item.targetId} FOR UPDATE`;
       if (!invoice || invoice.matterId !== payment.matterId) throw new ActionError("发票与实收不属于同一案件");

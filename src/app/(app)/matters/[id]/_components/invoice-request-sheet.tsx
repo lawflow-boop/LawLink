@@ -3,6 +3,7 @@
 import { FormDialogContent as DialogContent } from "@/components/patterns/form-dialog";
 
 import { useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Loader2, Paperclip, FileText, X, Receipt } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -26,9 +27,8 @@ import {
 import { RadioChips } from "@/components/ui/radio-chips";
 import {
   createInvoiceRequest,
-  getMatterInvoiceContext
 } from "@/server/finance/actions";
-import { uploadDocument } from "@/server/documents/actions";
+import { useInvoiceContext } from "@/components/approvals/invoice-context";
 import { cn } from "@/lib/utils";
 import { actionErrorMessage } from "@/lib/action-error";
 
@@ -52,69 +52,29 @@ export function InvoiceRequestSheet({
   matterId: string;
 }) {
   const [isPending, startTransition] = useTransition();
-  const [ctxLoading, setCtxLoading] = useState(true);
-  const [ctx, setCtx] = useState<Awaited<
-    ReturnType<typeof getMatterInvoiceContext>
-  > | null>(null);
-
   // 表单状态
   const [amount, setAmount] = useState<string>("");
   // v0.42 项5：开票类型无默认值，必须主动选择一次
   const [invoiceType, setInvoiceType] = useState<InvoiceType | null>(null);
   const [invoiceItem, setInvoiceItem] = useState<InvoiceItem>("LAWYER_FEE");
-  // v0.42 项3：开票抬头改下拉（本案客户）
-  const [buyerClientId, setBuyerClientId] = useState<string>("");
-  const [buyerName, setBuyerName] = useState("");
-  const [buyerTaxNo, setBuyerTaxNo] = useState("");
-  // v0.42 项4：专票购方六要素
-  const [buyerAddress, setBuyerAddress] = useState("");
-  const [buyerPhone, setBuyerPhone] = useState("");
-  const [buyerBank, setBuyerBank] = useState("");
-  const [buyerBankAccount, setBuyerBankAccount] = useState("");
   const [requestNote, setRequestNote] = useState("");
-  const [evidenceFiles, setEvidenceFiles] = useState<File[]>([]);
+  const router = useRouter();
+  const {
+    ctx, ctxLoading, buyerClientId, clientOptions, pickClient, buyerName, setBuyerName,
+    buyerTaxNo, setBuyerTaxNo, buyerAddress, setBuyerAddress, buyerPhone, setBuyerPhone,
+    buyerBank, setBuyerBank, buyerBankAccount, setBuyerBankAccount,
+    evidenceFiles, setEvidenceFiles, collectEvidence, evidencePicker, hasEvidence
+  } = useInvoiceContext(open, matterId);
   const fileRef = useRef<HTMLInputElement>(null);
 
   // 拉取案件上下文 + 重置表单
   useEffect(() => {
     if (!open) return;
-    setCtxLoading(true);
-    getMatterInvoiceContext(matterId)
-      .then((data) => {
-        setCtx(data);
-        // 只有一个客户时默认选中，多客户强制选择
-        if (data.clientOptions.length === 1) {
-          const only = data.clientOptions[0];
-          setBuyerClientId(only.id);
-          setBuyerName(only.name);
-          setBuyerTaxNo(only.taxNo ?? "");
-        }
-      })
-      .catch(() => setCtx(null));
-    setCtxLoading(false);
     setAmount("");
     setInvoiceType(null);
     setInvoiceItem("LAWYER_FEE");
-    setBuyerClientId("");
-    setBuyerName("");
-    setBuyerTaxNo("");
-    setBuyerAddress("");
-    setBuyerPhone("");
-    setBuyerBank("");
-    setBuyerBankAccount("");
     setRequestNote("");
-    setEvidenceFiles([]);
   }, [open, matterId]);
-
-  function handlePickClient(id: string) {
-    setBuyerClientId(id);
-    const c = ctx?.clientOptions.find((o) => o.id === id);
-    if (c) {
-      setBuyerName(c.name);
-      // 选中客户时预填税号（专票可直接复用，律师可改）
-      if (c.taxNo) setBuyerTaxNo(c.taxNo);
-    }
-  }
 
   function handleFiles(list: FileList | null) {
     if (!list) return;
@@ -160,28 +120,14 @@ export function InvoiceRequestSheet({
         return;
       }
     }
-    if (evidenceFiles.length === 0) {
-      toast.warning("请上传开票依据（扫描版委托合同等）");
+    if (!hasEvidence) {
+      toast.warning("请选择或上传开票依据（委托合同等）");
       return;
     }
 
     startTransition(async () => {
       try {
-        // 1. 上传开票依据，拿到 docId
-        const docIds: string[] = [];
-        for (const file of evidenceFiles) {
-          const fd = new FormData();
-          fd.set("matterId", matterId);
-          fd.set("name", file.name);
-          fd.set("category", "OTHER");
-          fd.set("encrypted", "true");
-          fd.set("tags", "开票依据");
-          fd.set("file", file);
-          const doc = await uploadDocument(fd);
-          docIds.push(doc.id);
-        }
-
-        // 2. 创建开票申请
+        const docIds = await collectEvidence();
         const isSpecial = invoiceType === "SPECIAL";
         await createInvoiceRequest({
           matterId,
@@ -200,6 +146,7 @@ export function InvoiceRequestSheet({
 
         toast.success("开票申请已提交");
         onOpenChange(false);
+        router.refresh();
       } catch (err) {
         toast.error("提交失败", {
           description: actionErrorMessage(err)
@@ -208,10 +155,10 @@ export function InvoiceRequestSheet({
     });
   }
 
-  const clientOptions = ctx?.clientOptions ?? [];
+
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(v) => { if (!isPending) onOpenChange(v); }}>
       <DialogContent className="max-w-xl">
         <DialogHeader className="border-b border-border px-5 py-3">
           <DialogTitle className="flex items-center gap-2">
@@ -277,7 +224,7 @@ export function InvoiceRequestSheet({
             }
           >
             {clientOptions.length > 0 ? (
-              <Select value={buyerClientId} onValueChange={handlePickClient}>
+              <Select value={buyerClientId} onValueChange={pickClient}>
                 <SelectTrigger>
                   <SelectValue placeholder="请选择开票抬头" />
                 </SelectTrigger>
@@ -293,7 +240,7 @@ export function InvoiceRequestSheet({
             ) : (
               <Input
                 placeholder="如：上海某某科技有限公司 / 张三"
-                value={buyerName}
+                disabled={ctxLoading} value={buyerName}
                 onChange={(e) => setBuyerName(e.target.value)}
               />
             )}
@@ -351,7 +298,7 @@ export function InvoiceRequestSheet({
           <Field
             label="开票依据"
             required
-            hint="正常情况下必须上传扫描版委托合同，支付凭证可选；特殊情况请提交情况说明，单文件 ≤ 20MB"
+            hint="可选用本案材料或补传文件，单文件 ≤ 20MB"
             action={
               <Button
                 type="button"
@@ -374,9 +321,10 @@ export function InvoiceRequestSheet({
                 className="hidden"
                 onChange={(e) => handleFiles(e.target.files)}
               />
-              {evidenceFiles.length === 0 ? (
+              {evidencePicker}
+              {evidenceFiles.length === 0 ? hasEvidence ? null : (
                 <p className="rounded-md border border-dashed border-border bg-background py-3 text-center text-xs text-muted-foreground">
-                  未选择任何文件
+                  尚未选择或上传开票依据
                 </p>
               ) : (
                 <ul className="space-y-1.5">

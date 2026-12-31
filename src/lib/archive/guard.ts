@@ -15,31 +15,32 @@ import { requireSession } from "@/lib/auth/session";
 import { financeRoleAssociatesAnyMatter, matterAssociationFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { ActionError } from "@/lib/action-error";
+import type { Prisma } from "@prisma/client";
 
 type WritableGuardOptions = {
   allowedIfArchivedReason?: string;
   allowFinanceRole?: boolean;
-  /** 合伙人岗位放行全所案件（与 assertCanHandleMatter 同口径；managerAuthorized 不放行——管理权只放大读取） */
-  allowPrincipal?: boolean;
   /** 显式操作人（cron 队列等无请求上下文的场景替代 requireSession；有请求时不要传，走会话） */
   actor?: { id: string; role: string; managerAuthorized?: boolean };
+  /** 调用方事务（确认建议等「复核+写入」同事务场景；缺省用全局 client，语义不变） */
+  db?: Prisma.TransactionClient;
 };
 
 async function findWritableMatter(
   matterId: string,
-  opts?: Pick<WritableGuardOptions, "allowFinanceRole" | "allowPrincipal" | "actor">
+  opts?: Pick<WritableGuardOptions, "allowFinanceRole" | "actor" | "db">
 ) {
   const session = opts?.actor
     ? { user: opts.actor }
     : await requireSession("personal");
   // 自定义角色只要具备全所范围的「维护收付款」或「确认实收到账」之一，即按财务角色放行案件关联校验
   const allowByFinanceRole = opts?.allowFinanceRole && !opts?.actor && financeRoleAssociatesAnyMatter(session.user);
-  const allowByPrincipal = opts?.allowPrincipal && session.user.role === "PRINCIPAL_LAWYER";
-  return prisma.matter.findFirst({
+  const db = opts?.db ?? prisma;
+  return db.matter.findFirst({
     where: {
       id: matterId,
       deletedAt: null,
-      ...(allowByFinanceRole || allowByPrincipal ? {} : matterAssociationFilter(session.user.id))
+      ...(allowByFinanceRole ? {} : matterAssociationFilter(session.user.id))
     },
     select: { status: true, archivedAt: true }
   });
@@ -79,7 +80,7 @@ export function isArchiveFolderName(name: string | null | undefined): boolean {
  */
 export async function assertDocumentWritable(
   matterId: string | null | undefined,
-  opts: { kind: "upload" | "modify"; folderName?: string | null; allowFinanceRole?: boolean; allowPrincipal?: boolean; actor?: { id: string; role: string; managerAuthorized?: boolean } }
+  opts: { kind: "upload" | "modify"; folderName?: string | null; allowFinanceRole?: boolean; actor?: { id: string; role: string; managerAuthorized?: boolean } }
 ): Promise<void> {
   if (!matterId) return;
   const matter = await findWritableMatter(matterId, opts);

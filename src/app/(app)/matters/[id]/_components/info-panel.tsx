@@ -38,7 +38,7 @@ export function contactRoleLabels(type: string | undefined) {
     return type === "INVESTIGATION" ? { lead: "承办侦查员", assistant: "协办人员" } : { lead: "承办检察官", assistant: "检察官助理" };
   }
 
-  return { lead: "主办法官", assistant: "书记员" };
+  return { lead: "主审法官", assistant: "书记员" };
 }
 
 export const PROCEDURE_OUTCOME_LABEL: Record<string, string> = {
@@ -143,7 +143,7 @@ export function InfoPanel({
             {!isCriminal ? <FieldItem label={isAdministrative ? "被告行政机关" : "相对方"}>{dash(opposingNames)}</FieldItem> : null}
             <FieldItem label="我方地位">{standing ? litigationStandingLabel[standing] ?? standing : "—"}</FieldItem>
             {!isCriminal ? <FieldItem label="标的" mono>{claimText}</FieldItem> : null}
-            {!isCriminal && !isAdministrative ? <FieldItem label={isArbitration ? "是否提出反请求" : "是否反诉"}>{dash(counterclaimText)}</FieldItem> : null}
+            {!isCriminal && !isAdministrative ? <FieldItem label={isArbitration ? "是否反请求" : "是否反诉"}>{dash(counterclaimText)}</FieldItem> : null}
             <FieldItem label="律协备案">{barFilingText}</FieldItem>
             <FieldItem label="管辖地">{dash(currentProcedure?.jurisdiction)}</FieldItem>
             <FieldItem label={isArbitration ? "仲裁机构" : isCriminal ? "办案机关" : "管辖机构"}>{dash(currentProcedure?.handlingAgency)}</FieldItem>

@@ -4,6 +4,7 @@ import { ClientsView } from "./_components/clients-view";
 type Props = {
   searchParams: Promise<{
     search?: string;
+    business?: string;
     type?: "INDIVIDUAL" | "COMPANY" | "ORGANIZATION";
     page?: string;
   }>;
@@ -11,7 +12,9 @@ type Props = {
 
 export default async function ClientsPage({ searchParams }: Props) {
   const params = await searchParams;
+  const business = params.business === "intake" || params.business === "active" ? params.business : undefined;
   const initialData = await listClients({
+    business,
     search: params.search,
     type: params.type,
     page: params.page ? Number(params.page) : 1
@@ -19,8 +22,10 @@ export default async function ClientsPage({ searchParams }: Props) {
 
   return (
     <ClientsView
+      key={JSON.stringify([params.search, params.type, business])}
       initialData={initialData}
       initialFilters={{
+        business,
         search: params.search ?? "",
         type: params.type ?? "ALL"
       }}

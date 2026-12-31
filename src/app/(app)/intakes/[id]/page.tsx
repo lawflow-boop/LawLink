@@ -1,7 +1,10 @@
 import {hasCustomPermission} from "@/lib/roles/catalog";
+import {readWaiverGate, readWaiverViews, waiverHitView, type ConflictWaiverView} from "@/server/conflicts/waiver-core";
+import {isConflictReviewer, readSignBlock} from "@/server/conflicts/waiver-authority";
 import {getWorkBoard} from "@/server/reminders/work-actions";
 import {WorkResponsibilityPanel} from "@/components/matters/work-responsibility-panel";
-import {intakeWorkflowReady} from "@/server/intakes/workflow";
+import { intakeGaps } from "@/server/intakes/schemas";
+import {intakeSubjectFingerprint, intakeWorkflowReady} from "@/server/intakes/workflow";
 import {readIntakeRounds} from "@/server/intakes/revision-history";
 import {RevisionHistory} from "./_components/revision-history";
 import {RevisionControls} from "./_components/revision-controls";
@@ -12,6 +15,7 @@ import Link from "next/link";
 import { Users, AlertTriangle } from "lucide-react";
 import { getIntakeById } from "@/server/intakes/actions";
 import { getSession } from "@/lib/auth/session";
+import { matterReadVisibilityFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { decryptIdNumber } from "@/lib/clients/id-number-crypto";
 import { FieldGrid, FieldItem, PageHeader, Panel } from "@/components/patterns/moan";
@@ -60,6 +64,13 @@ export default async function IntakeDetailPage({ params }: PageProps) {
   const workflowEnabled=await intakeWorkflowReady(prisma);
   const rounds=await readIntakeRounds(prisma,id,!!session&&hasCustomPermission(session.user,"finance.read"));
   const isEditor=session?.user.id===intake.createdById||session?.user.id===intake.ownerUserId;
+  // 首轮草稿可从创建记录提示原输入，提交人须确认。送审、转案均只认轮次快照。
+  const creation = isEditor && !rounds.length && intake.status === "INTAKE"
+    ? await prisma.auditLog.findFirst({
+        where: { action: "INTAKE_CREATE", targetType: "Intake", targetId: id }, select: { detail: true }
+      }) : null;
+  const hint = (creation?.detail as { firmCaseNo?: string } | null)?.firmCaseNo;
+  const suggestedNumber = rounds[0]?.firmCaseNo || (typeof hint === "string" ? hint : "");
   const opposing = intake.parties.filter((p) => p.role === "OPPOSING_PARTY");
   const thirdParty = intake.parties.filter((p) => p.role === "THIRD_PARTY");
   const latestCheckRaw = intake.conflictChecks[0] ?? null;
@@ -76,9 +87,9 @@ export default async function IntakeDetailPage({ params }: PageProps) {
         latestCheckRaw.hits.filter((h) => h.targetType === "Matter").map((h) => h.targetId)
       )
     );
-    const matters = matterIds.length
+    const matters = session && matterIds.length
       ? await prisma.matter.findMany({
-          where: { id: { in: matterIds }, deletedAt: null },
+          where: { ...matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions), id: { in: matterIds }, teamAccessRestricted: false },
           select: {
             id: true,
             internalCode: true,
@@ -86,11 +97,9 @@ export default async function IntakeDetailPage({ params }: PageProps) {
             category: true,
             status: true,
             intakeDate: true,
-            ownerId: true,
             cause: { select: { name: true } },
             causeFreeText: true,
             owner: { select: { name: true } },
-            members: { select: { userId: true } },
             parties: { select: { name: true, idNumber: true, role: true, standing: true } }
           }
         })
@@ -99,12 +108,7 @@ export default async function IntakeDetailPage({ params }: PageProps) {
 
     const hitsWithMatter = latestCheckRaw.hits.map((h) => {
       const m = matterById.get(h.targetId);
-      const canViewMatter = Boolean(
-        session?.user.id &&
-          m &&
-          (m.ownerId === session.user.id ||
-            m.members.some((member) => member.userId === session.user.id))
-      );
+      const canViewMatter = Boolean(m);
       const matchedParty = m?.parties.find(
         (p) =>
           (h.matchedField === "name" && p.name === h.matchedValue) ||
@@ -139,26 +143,62 @@ export default async function IntakeDetailPage({ params }: PageProps) {
       };
     });
 
-    // 兼容 V1 旧数据：queryPayload 没有 sameNameClients / idMatchedClients
+    // 兼容 V1 旧数据：queryPayload 没有 sameNameClients / idMatchedClients / 所内提示
     const payload = (latestCheckRaw.queryPayload ?? {}) as {
       sameNameClients?: { clientId: string; name: string }[];
       idMatchedClients?: { clientId: string; name: string; idNumber: string }[];
+      clientOwnershipNotes?: { clientName: string; matchedField: "name" | "idNumber"; ownerNames: string[]; note: string }[];
+      firmMemberNotes?: { memberName: string; matchedField: "name" | "idNumber"; queryRole: string; note: string }[];
     };
 
     latestCheck = {
       id: latestCheckRaw.id,
       conclusion: latestCheckRaw.conclusion,
       hits: hitsWithMatter,
+      withdrawnHitCount:latestCheckRaw.withdrawnHitCount,
       decidedBy: latestCheckRaw.decidedBy,
       decidedAt: latestCheckRaw.decidedAt,
       note: latestCheckRaw.note,
       checkedAt: latestCheckRaw.checkedAt,
       sameNameClients: payload.sameNameClients ?? [],
-      idMatchedClients: payload.idMatchedClients ?? []
+      idMatchedClients: payload.idMatchedClients ?? [],
+      clientOwnershipNotes: payload.clientOwnershipNotes ?? [],
+      firmMemberNotes: payload.firmMemberNotes ?? []
     };
   }
 
-  const canApprove = intake.status !== "CONVERTED" && intake.status !== "DECLINED";
+  // 冲突放行复核（2026-12-24）：门禁状态、当前用户签核资格（须具复核资格且非本案承办人；超级管理员可自签）、可选本案附件
+  let canWaive = false;
+  let selfSign = false;
+  let cannotSignReason: string | null = null;
+  let waivers: ConflictWaiverView[] = [];
+  let waiverDocuments: { id: string; name: string }[] = [];
+  let waiverGate: Awaited<ReturnType<typeof readWaiverGate>> | null = null;
+  if (latestCheck) {
+    [waivers, waiverGate] = await Promise.all([readWaiverViews(prisma, latestCheck.id), readWaiverGate(prisma, latestCheck.id)]);
+    waiverDocuments = await prisma.document.findMany({
+      where: { intakeId: id, deletedAt: null },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, name: true }
+    });
+    if (session && (await isConflictReviewer(prisma, session.user.id))) {
+      // 取消自签（超级管理员除外）：本收案的承办人（主办、共同承办、登记人）不能自行签核；超级管理员可自签并留痕
+      const sign = await readSignBlock(prisma, session.user.id, { intakeId: id });
+      canWaive = !sign.blocked;
+      selfSign = sign.selfSign;
+      cannotSignReason = sign.blocked ? "你是本收案的承办人，不能自行签核利益冲突放行；请由律所其他指定的冲突放行复核人处理。" : null;
+    }
+  }
+
+  const queries = buildIntakeConflictQueries(intake, decryptIdNumber);
+  const gaps = intakeGaps({ ...intake, clientId: null, clientName: intake.client?.deletedAt ? null : intake.client?.name });
+  delete gaps.firmCaseNo; // 送审时在详情页填写，按当前输入单独校验。
+  const conflictHint = !latestCheckRaw ? "请先运行正式冲突检索"
+    : latestCheckRaw.subjectFingerprint !== intakeSubjectFingerprint(intake, queries) ? "主体或代理范围已变化，请重新检索"
+    : latestCheckRaw.conclusion !== "DIFFERENT" ? "请复核冲突检索结果并作出结论"
+    : waiverGate && !waiverGate.satisfied ? "请核对利益冲突放行手续" : "";
+
+  const pendingApproval = intake.status === "PENDING_CONFIRMATION";
   const statusTone = intake.status === "CONVERTED" ? "b-teal" : intake.status === "DECLINED" ? "b-red" : "b-amber";
 
   return (
@@ -170,22 +210,19 @@ export default async function IntakeDetailPage({ params }: PageProps) {
         sub={
           <span className="flex flex-wrap items-center gap-1.5">
             <span className="badge b-white">{matterCategoryLabel[intake.category]}</span>
-            <span className={`badge ${statusTone}`}><span className="bdot" />{intakeStatusLabel[intake.status]}</span>
+            <span className={`badge ${statusTone}`}><span className="bdot" />{intake.status === "INTAKE" ? "草稿 · 未送审" : intakeStatusLabel[intake.status]}</span>
             {intake.matter ? (
               <Link href={matterHref(intake.matter)} className="badge b-teal">已转为案件 {intake.matter.internalCode} →</Link>
             ) : null}
           </span>
         }
         actions={
-          canApprove ? (
-            <IntakeActions intakeId={intake.id} status={intake.status} canApprove={!!session?.user && await canApproveItem(session.user.id, "INTAKE_APPROVE", intake.id)} canResubmit={session?.user.id === intake.createdById || session?.user.id === intake.ownerUserId} />
+          pendingApproval ? (
+            <IntakeActions intakeId={intake.id} canApprove={!!session?.user && await canApproveItem(session.user.id, "INTAKE_APPROVE", intake.id)} requester={session?.user.id === intake.createdById} />
           ) : null
         }
       />
 
-      {workflowEnabled&&isEditor&&<RevisionControls id={id} status={intake.status}/>}
-      <WorkResponsibilityPanel data={await getWorkBoard({intakeId:id})} intakeId={id}/>
-      <RevisionHistory rounds={rounds}/>
       {intake.declinedReason ? (
         <div className="flex items-start gap-2 rounded-[10px] border border-[var(--red-line)] bg-[var(--red-bg)] px-3.5 py-3 text-[12.5px]">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--red)]" />
@@ -193,6 +230,13 @@ export default async function IntakeDetailPage({ params }: PageProps) {
         </div>
       ) : null}
 
+      {workflowEnabled && isEditor && (
+        <RevisionControls suggestedNumber={suggestedNumber} id={id} status={intake.status}
+          gaps={Object.values(gaps)} conflictHint={conflictHint}
+          attachments={intake.documents.map(({ id, name }) => ({ id, name }))} />
+      )}
+      <WorkResponsibilityPanel data={await getWorkBoard({intakeId:id})} intakeId={id}/>
+      <RevisionHistory rounds={rounds}/>
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 space-y-4">
           <Panel title="收案信息">
@@ -209,17 +253,32 @@ export default async function IntakeDetailPage({ params }: PageProps) {
             </FieldGrid>
           </Panel>
 
+          <div id="intake-conflict" className="scroll-mt-20">
           <ConflictSection
+            key={latestCheck?.id ?? "none"}
             intakeId={intake.id}
-            queries={buildIntakeConflictQueries(intake, decryptIdNumber)}
+            queries={queries}
             latestCheck={latestCheck}
             canRunCheck={isEditor && (!workflowEnabled || ["INTAKE","NEEDS_REVISION"].includes(intake.status))}
-            canEditConclusion={isEditor && ["INTAKE","NEEDS_REVISION","PENDING_CONFIRMATION"].includes(intake.status)}
+            // 送审后结论已冻结（服务端只允许 INTAKE / NEEDS_REVISION 改结论），待审批期间不显示结论按钮
+            canEditConclusion={isEditor && (!workflowEnabled || ["INTAKE","NEEDS_REVISION"].includes(intake.status))}
+            canUploadWaiver={!!session && isEditor && ["INTAKE","NEEDS_REVISION"].includes(intake.status) && hasCustomPermission(session.user,"documents.write")}
+            canWaive={canWaive}
+            selfSign={selfSign}
+            cannotSignReason={cannotSignReason}
+            waivers={waivers}
+            waiverDocuments={waiverDocuments}
+            waiverGate={waiverGate && {
+              hits: waiverGate.hits.map(waiverHitView),
+              pending: waiverGate.pending.map(waiverHitView),
+              satisfied: waiverGate.satisfied
+            }}
           />
+          </div>
         </div>
 
         <Panel title="当事人" icon={Users} count={intake.parties.filter(p=>p.role!=="CLIENT_PARTY").length + (intake.client ? 1 : intake.parties.filter(p=>p.role==="CLIENT_PARTY").length)} className="xl:sticky xl:top-[68px]">
-          <div className="space-y-3">
+          <div className="divide-y divide-[var(--bd-hair)]">
             <PartyGroup title="客户 / 委托方" tone="teal">
               {intake.client ? <PartyCard name={intake.client.name} sub={clientTypeLabel[intake.client.type]} href={`/clients/${intake.client.id}`} /> : intake.parties.some(p=>p.role==="CLIENT_PARTY") ? intake.parties.filter(p=>p.role==="CLIENT_PARTY").map(p=><PartyCard key={p.id} name={p.name} sub={p.idNumber||p.enterpriseSocialCode||undefined}/>) : <Empty />}
             </PartyGroup>
@@ -238,7 +297,7 @@ export default async function IntakeDetailPage({ params }: PageProps) {
 
 function PartyGroup({ title, tone, children }: { title: string; tone: "teal" | "amber" | "violet"; children: React.ReactNode }) {
   return (
-    <div>
+    <div className="py-2.5 first:pt-0 last:pb-0">
       <div className="mb-1.5 flex items-center gap-1.5">
         <span className={`dot dot-${tone}`} />
         <span className="t-xs t-mute" style={{ fontWeight: 600 }}>{title}</span>
@@ -250,7 +309,7 @@ function PartyGroup({ title, tone, children }: { title: string; tone: "teal" | "
 
 function PartyCard({ name, sub, href }: { name: string; sub?: string; href?: string }) {
   const inner = (
-    <div className="rounded-[9px] border border-[var(--bd-hair)] bg-[var(--bg-card)] px-3 py-2 transition-colors hover:bg-[var(--bg-hover)]">
+    <div className="rounded-[7px] px-2 py-1.5 -mx-2 transition-colors hover:bg-[var(--bg-hover)]">
       <div className="truncate text-[13px] font-medium">{name}</div>
       {sub ? <div className="mt-0.5 font-mono text-[11px] text-[var(--t-muted)]">{sub}</div> : null}
     </div>
@@ -259,5 +318,5 @@ function PartyCard({ name, sub, href }: { name: string; sub?: string; href?: str
 }
 
 function Empty() {
-  return <div className="rounded-[9px] border border-dashed border-[var(--bd-subtle)] py-2 text-center text-[11px] text-[var(--t-faint)]">—</div>;
+  return <div className="px-2 py-1 text-[11px] text-[var(--t-faint)]">—</div>;
 }

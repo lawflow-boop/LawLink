@@ -81,6 +81,14 @@ function getExt(filename: string): string {
   return m ? m[1] : "";
 }
 
+/** 材料标题可能不含后缀。只从已知文档类型回填，未知类型保持原名。 */
+export function withDocumentExtension(name: string, mimeType: string | null): string {
+  if (!mimeType || getExt(name)) return name;
+  const mime = mimeType.split(";")[0].trim().toLowerCase();
+  const ext = DOC_EXT.find((key) => EXT_MIME[key] === mime);
+  return ext ? `${name}.${ext}` : name;
+}
+
 export interface FileValidationOptions {
   purpose: UploadPurpose;
   maxBytes: number;

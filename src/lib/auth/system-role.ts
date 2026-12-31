@@ -9,6 +9,6 @@ export function isSystemAdmin(user: SystemRoleUser | null | undefined): boolean 
 export function canEnterAdminWorkspace(
   user: (SystemRoleUser & { role?: string | null; managerAuthorized?: boolean | null }) | null | undefined
 ): boolean {
-  // 合伙人与获业务管理权者保留提醒维护、批量导入等后台资格（2026-09-06 保留项）
-  return isSystemAdmin(user) || user?.role === "PRINCIPAL_LAWYER" || user?.managerAuthorized === true;
+  // 仅系统超级管理员与按人授予行政职务者可进入后台（2026-12-25 方案 A：合伙人岗位不再自带）
+  return isSystemAdmin(user) || user?.managerAuthorized === true;
 }

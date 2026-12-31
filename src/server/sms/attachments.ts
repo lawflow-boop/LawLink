@@ -89,9 +89,8 @@ export async function downloadSmsAttachments({
   /** 复查修复 P2-3：cron 队列取件重试无请求上下文，显式传操作人替代 guard 内 requireSession */
   actor?: { id: string; role: string; managerAuthorized?: boolean };
 }): Promise<SmsAttachmentResult[]> {
-  // 2026-09-20 第五轮审计 P2-2 修复：合伙人粘贴含他人经办案件案号的短信自动取件，
-  // 此前被 associate 口径的 guard 拒绝（与外层 handle 断言口径冲突）。
-  if (matterId) await assertDocumentWritable(matterId, { kind: "upload", allowPrincipal: true, actor });
+  // 队列重试和手动取件均按当前经办关系复核写入资格。
+  if (matterId) await assertDocumentWritable(matterId, { kind: "upload", actor });
 
   const links = parsed.documentLinks.length > 0
     ? parsed.documentLinks

@@ -8,8 +8,9 @@
  * 标题自动生成、委托方建档查重（身份持续唯一）、元典企业回填、起诉状 OCR 识别对方主体、
  * AI 案由推荐、委托合同加密上传。提交后自动携带全部主体发起冲突检索（与收案详情同一入口）。
  */
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useForm, useFieldArray, FormProvider, useWatch, type FieldErrors, type FieldPath } from "react-hook-form";
+import type { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -36,7 +37,9 @@ import {
 import { agencyOptionsForProcedure, isAgencyAllowedForProcedure, isNationalAgency } from "@/lib/china-regions";
 import { proceduresByCategory, suggestHandlingAgency } from "@/lib/procedures-by-category";
 import { buildIntakeConflictQueries } from "@/lib/approvals/intake-detail";
-import { intakeCreateSchema, type IntakeCreateInput } from "@/server/intakes/schemas";
+import { partyTypeToClientType } from "@/lib/clients/intake-party";
+import { getIntakeClientProfile } from "@/server/clients/actions";
+import { intakeGaps, intakeCreateSchema, intakeSubmitSchema, type IntakeCreateInput } from "@/server/intakes/schemas";
 import { saveIntakeRevision } from "@/server/intakes/revision-actions";
 import { createIntake, resubmitIntake } from "@/server/intakes/actions";
 import { uploadDocument } from "@/server/documents/actions";
@@ -156,14 +159,14 @@ export function IntakeWizard({
   onSubmitted?: (intakeId: string) => void;
   /** 从客户档案「为此客户新建收案」进入时预关联的客户 */
   initialClientId?: string;
-  editing?: {id:string;revision:number;values:Partial<IntakeCreateInput>};
+  editing?: {id:string;revision:number;values:Partial<IntakeCreateInput>;attachments?:{id:string;name:string}[]};
 }) {
   const router = useRouter();
   const { data: session } = useSession();
   const [step, setStep] = useState(0);
   const [isPending, startTransition] = useTransition();
   const [contracts, setContracts] = useState<File[]>([]);
-  const [dupDismissed, setDupDismissed] = useState(false);
+  const [dupDismissed, setDupDismissed] = useState("");
   const [dupResult, setDupResult] = useState<Awaited<ReturnType<typeof checkClientDuplicate>> | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const pleadingRef = useRef<HTMLInputElement>(null);
@@ -176,12 +179,12 @@ export function IntakeWizard({
   const [aiRecSituation, setAiRecSituation] = useState<{ category: MatterCategory; text: string } | null>(null);
   const [aiManualOpen, setAiManualOpen] = useState(false);
 
-  const methods = useForm<IntakeCreateInput>({
-    resolver: zodResolver(intakeCreateSchema),
+  const methods = useForm<z.input<typeof intakeCreateSchema>, unknown, IntakeCreateInput>({
+    resolver: zodResolver(editing ? intakeCreateSchema : intakeSubmitSchema),
     defaultValues: { ...freshDefaults(), ownerUserId: session?.user?.id ?? "", ...editing?.values }
   });
   const { register, control, handleSubmit, getValues, setValue, reset, trigger, formState: { errors } } = methods;
-  const { fields: parties, append: appendParty, remove: removeParty } = useFieldArray({ control, name: "parties" });
+  const { fields: parties, append: appendParty, remove: removeParty, update: updateParty } = useFieldArray({ control, name: "parties" });
 
   const watchedValues = useWatch({ control });
   const watch = <T = any,>(path: string) => readFormPath<T>(watchedValues, path);
@@ -201,29 +204,60 @@ export function IntakeWizard({
   const kind: CategoryKind = matterCategoryKind(category);
   const nameLabel = kind === "counsel" ? "顾问事项名称" : kind === "project" ? "项目名称" : "案件名称";
 
-  // 打开（非编辑）即重置：向导常驻挂载，defaultValues 只在首次渲染求值，跨天打开须取「现在」
+  const clientRequest = useRef(0);
+  const invalidateClientRequest = useCallback(() => { clientRequest.current++; }, []);
+  const [clientLoading, setClientLoading] = useState(false);
+  const { clearErrors } = methods;
+  const chooseClient = useCallback(async (id: string) => {
+    const request = ++clientRequest.current;
+    setClientLoading(true);
+    try {
+      const party = await getIntakeClientProfile(id);
+      if (request !== clientRequest.current) return;
+      clearErrors(["clientName", "parties.0"]);
+      updateParty(0, { ...emptyParty("CLIENT_PARTY", 1), ...party });
+      setValue("clientId", id, { shouldDirty: true });
+    } catch (err) {
+      if (request === clientRequest.current) {
+        setValue("clientId", "", { shouldDirty: true });
+        updateParty(0, emptyParty("CLIENT_PARTY", 1));
+        toast.error("未能带入客户档案，请重新选择", { description: actionErrorMessage(err) });
+      }
+    } finally {
+      if (request === clientRequest.current) setClientLoading(false);
+    }
+  }, [clearErrors, setValue, updateParty]);
+
+  function newClient(name = "") {
+    invalidateClientRequest();
+    setClientLoading(false);
+    setDupDismissed("");
+    setDupResult(null);
+    clearErrors(["clientName", "parties.0"]);
+    setValue("clientId", "", { shouldDirty: true });
+    updateParty(0, { ...emptyParty("CLIENT_PARTY", 1), name });
+  }
+
+  // 每次打开取新的收案日。补正以该轮保存的资料为准，不用当前档案覆盖。
   useEffect(() => {
-    if (!open || editing) return;
-    reset({ ...freshDefaults(), ownerUserId: session?.user?.id ?? "" });
+    if (!open) return;
+    resetAll();
+    setClientLoading(false);
+    if (!editing && initialClientId) void chooseClient(initialClientId);
+    return invalidateClientRequest;
+    // 仅在重新打开时初始化，防止会话或候选列表刷新覆盖输入。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // 客户档案入口：打开时预关联该客户（仅在尚未选择委托方时带入）
-  useEffect(() => {
-    if (!open || !initialClientId || getValues("clientId")) return;
-    const c = clientOptions.find((o) => o.id === initialClientId);
-    if (!c) return;
-    setValue("clientId", c.id, { shouldDirty: true });
-    setValue("parties.0.name", c.name, { shouldDirty: true, shouldValidate: true });
-    if (c.type !== "INDIVIDUAL") setValue("parties.0.partyType", c.type === "COMPANY" ? "COMPANY" : "ORGANIZATION", { shouldDirty: true });
-  }, [open, initialClientId, clientOptions, getValues, setValue]);
-
+  const partyIdType = watch("parties.0.partyType") !== "NATURAL_PERSON" ? "USCC" : watch("parties.0.idType") || "ID_CARD";
+  const duplicateKey = JSON.stringify([party0Name,party0IdNumber,partyIdType]);
   // 委托方建档查重（P0-1）：按名称 + 证件号防抖，证件精确命中可一键关联
   useEffect(() => {
-    if (clientId || dupDismissed) {
+    if (!open || clientLoading || clientId || dupDismissed === duplicateKey) {
       setDupResult(null);
       return;
     }
+    setDupResult(null);
     const name = party0Name.trim();
     const idNumber = party0IdNumber.trim();
     if (!name && !idNumber) {
@@ -250,7 +284,7 @@ export function IntakeWizard({
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientId, party0Name, party0IdNumber, dupDismissed]);
+  }, [open, clientLoading, clientId, party0Name, party0IdNumber, duplicateKey, dupDismissed]);
 
   // 标题自动生成：委托方 与 对方 + 案由；用户手改后不再覆盖
   const [titleTouched, setTitleTouched] = useState(Boolean(editing));
@@ -328,15 +362,16 @@ export function IntakeWizard({
 
   function resetAll() {
     reset({ ...freshDefaults(), ownerUserId: session?.user?.id ?? "", ...editing?.values });
-    setTitleTouched(false);
+    setTitleTouched(Boolean(editing));
     setCauseName("");
     setContracts([]);
-    setDupDismissed(false);
+    setDupDismissed("");
     setStep(0);
   }
 
   async function performSubmit(values: IntakeCreateInput) {
-    let savedId=editing?.id;
+    let savedId: string | undefined;
+    let uploaded = 0;
     try {
       const res = editing ? await saveIntakeRevision(editing.id,editing.revision,values) : await createIntake(values);
       savedId=res.id;
@@ -349,12 +384,13 @@ export function IntakeWizard({
           fd.set("encrypted", "true");
           fd.set("file", file);
           await uploadDocument(fd);
+          uploaded++;
         }
       }
-      // 冲突预检：自动携带收案全部主体发起检索（结果挂在收案上，审批时直接复核）
+      // 正式冲突检索：自动携带收案全部主体发起检索（结果挂在收案上，审批时直接复核）
       let conflictText = "";
       let conflictHits = 0;
-      let conflictCheckRan = true;
+      let conflictCheckRan = false;
       if (res.id && !editing) {
         const queries = buildIntakeConflictQueries({
           client: { name: values.clientName ?? "", idNumber: values.clientIdNumber || null },
@@ -363,20 +399,32 @@ export function IntakeWizard({
         if (queries.length > 0) {
           try {
             const check = await runCheckAndSave({ intakeId: res.id, queries });
+            conflictCheckRan = true;
             conflictHits = check.hits.length;
-            conflictText = check.hits.length ? ` · 冲突预检命中 ${check.hits.length} 条，请在收案详情作出结论` : " · 冲突预检未命中";
+            conflictText = check.hits.length ? ` · 正式冲突检索命中 ${check.hits.length} 条` : " · 正式冲突检索未命中";
           } catch {
-            conflictText = " · 冲突预检未能自动发起，请在收案详情手动检索";
+            conflictText = " · 正式冲突检索未能自动发起";
             conflictCheckRan = false;
           }
         }
       }
-      // P2-5（2026-09-20 C 批）：冲突预检有命中时不自动送审——结论只能在意向可编辑状态给出，
+      // P2-5（2026-09-20 C 批）：正式冲突检索有命中时不自动送审——结论只能在意向可编辑状态给出，
       // 直接送审会形成「结论恒 PENDING、无法转案」的无效轮次，每个命中收案被迫撤回-补结论-重提空转一轮。
-      // 2026-09-20 P3 修复：命中判定不再解析 toast 文案（结构化计数）；预检发起失败同样停草稿，
+      // 2026-09-20 P3 修复：命中判定不再解析 toast 文案（结构化计数）；检索发起失败同样停草稿，
       // 由律师手动检索后再送审（此前仍尝试自动送审，只靠服务端报错兜底）。
       const conflictHit = conflictHits > 0;
-      if(res.workflowEnabled&&!editing&&conflictCheckRan&&!conflictHit) await resubmitIntake(res.id);
+      const send = res.workflowEnabled && !editing && conflictCheckRan && !conflictHit;
+      if (send) {
+        const result=await resubmitIntake(res.id, values.firmCaseNo);
+        if(!result.ok){
+          toast.warning("已保留收案草稿",{description:result.message});
+          resetAll();
+          onOpenChange(false);
+          router.push(`/intakes/${res.id}`);
+          router.refresh();
+          return;
+        }
+      }
       toast.success(editing
         ? "补正已保存，请在详情复核检索后重新提交"
         : conflictHit
@@ -387,17 +435,27 @@ export function IntakeWizard({
       resetAll();
       onOpenChange(false);
       if (res.id) {
-        if (onSubmitted) onSubmitted(res.id);
+        if ((send || editing) && onSubmitted) onSubmitted(res.id);
         else router.push(`/intakes/${res.id}`);
       }
       router.refresh();
     } catch (err) {
-      toast.error(editing?"补正未完成":"收案未送审", { description: actionErrorMessage(err) });
-      if(savedId){onOpenChange(false);router.push(`/intakes/${savedId}`);router.refresh();}
+      if (!savedId) {
+        toast.error(editing ? "补正未保存" : "收案未保存", { description: actionErrorMessage(err) });
+        return;
+      }
+      const failed = contracts[uploaded];
+      toast.warning(editing ? "补正已保存，尚未送审" : "收案已保存为草稿，尚未送审", {
+        description: (failed ? `合同已上传 ${uploaded}/${contracts.length} 份，从「${failed.name}」起请在“编辑收案资料”中补传。` : "") + actionErrorMessage(err)
+      });
+      onOpenChange(false);
+      router.push(`/intakes/${savedId}`);
+      router.refresh();
     }
   }
 
   function onSubmit(values: IntakeCreateInput) {
+    if (clientLoading || isPending) return;
     // 委托方恒为 parties[0]（role=CLIENT_PARTY）：拆回顶层 client* 字段，其余进 parties
     const all = values.parties ?? [];
     const client = all.find((p) => p.role === "CLIENT_PARTY");
@@ -408,7 +466,7 @@ export function IntakeWizard({
     }
     // 主体类型 → 客户类型：此前只把 ORGANIZATION 视为机构，选「公司 / 合伙企业」等会被建成自然人客户、丢失信用代码
     const isOrg = client.partyType !== "NATURAL_PERSON";
-    const clientType = !isOrg ? "INDIVIDUAL" : ["COMPANY", "PARTNERSHIP", "INDIVIDUAL_BUSINESS"].includes(client.partyType ?? "") ? "COMPANY" : "ORGANIZATION";
+    const clientType = partyTypeToClientType(client.partyType);
     const payload: IntakeCreateInput = {
       ...values,
       clientName: client.name.trim(),
@@ -417,6 +475,7 @@ export function IntakeWizard({
       clientIdNumber: (isOrg ? client.enterpriseSocialCode : client.idNumber) ?? "",
       clientAddress: client.address ?? "",
       clientLegalRep: client.legalRep ?? "",
+      clientFormerNames: isOrg ? (client.formerNames ?? []) : [],
       contactName: client.contactName ?? "",
       contactPhone: client.phone ?? "",
       parties: all.filter((p) => p.role !== "CLIENT_PARTY")
@@ -424,7 +483,7 @@ export function IntakeWizard({
     startTransition(() => performSubmit(payload));
   }
 
-  function onInvalid(formErrors: FieldErrors<IntakeCreateInput>) {
+  function onInvalid(formErrors: FieldErrors<z.input<typeof intakeCreateSchema>>) {
     const keys = Object.keys(formErrors);
     const stepOf = (k: string) => (k === "parties" || k === "ourStanding" || k.startsWith("client") || k.startsWith("contact") ? 1 : k.startsWith("fee") || k === "contingencyTerms" || k.includes("UserId") || k === "coUserIds" ? 2 : 0);
     if (keys.length) setStep(Math.min(...keys.map(stepOf)));
@@ -432,8 +491,8 @@ export function IntakeWizard({
   }
 
   const STEP_FIELDS: FieldPath<IntakeCreateInput>[][] = [
-    ["title", "category", "firstProcedureType", "causeId", "firstAgency", "jurisdiction", "claimAmount", "claimDescription", "serviceStart", "serviceEnd"],
-    ["parties", "ourStanding"],
+    ["title", "category", "firmCaseNo", "receivedAt", "causeFreeText", "firstProcedureType", "causeId", "firstAgency", "jurisdiction", "claimAmount", "claimDescription", "serviceStart", "serviceEnd"],
+    ["parties", "ourStanding", "clientName"],
     ["feeType", "feeAmount", "contingencyTerms", "feeSchedule", "ownerUserId", "coUserIds"]
   ];
 
@@ -441,6 +500,7 @@ export function IntakeWizard({
     if (step === 1) {
       const client = (getValues("parties") ?? [])[0];
       if (!client?.name?.trim()) {
+        methods.setError("clientName", { message: "请选择或填写客户" });
         toast.warning("请填写委托方名称");
         return;
       }
@@ -524,23 +584,33 @@ export function IntakeWizard({
   function handleAiRecSelect(causeId: string, causeNm: string) {
     setValue("causeId", causeId, { shouldDirty: true });
     setCauseName(causeNm);
+    setValue("causeFreeText", "", { shouldValidate: true });
     setAiRecOpen(false);
     toast.success("已选用 AI 推荐案由", { description: causeNm });
   }
 
   async function handlePickYuandian(candidate: EnterpriseSearchItem) {
-    setValue("clientId", "", { shouldDirty: true });
-    setValue("parties.0.partyType", "ORGANIZATION", { shouldDirty: true });
-    setValue("parties.0.name", candidate.name, { shouldDirty: true });
+    const prevName = (getValues("parties.0.name") ?? "").trim();
+    const prevFormer = getValues("parties.0.formerNames") ?? [];
+    newClient(candidate.name);
+    const request = clientRequest.current;
+    setValue("parties.0.partyType", "COMPANY", { shouldDirty: true });
     setValue("parties.0.enterpriseName", candidate.name, { shouldDirty: true });
     setValue("parties.0.enterpriseSocialCode", candidate.creditCode, { shouldDirty: true, shouldValidate: true });
+    const initialFormer = [...new Set([...prevFormer, ...(prevName && prevName !== candidate.name.trim() ? [prevName] : [])])].filter((n) => n.trim() && n !== candidate.name.trim());
+    if (initialFormer.length) setValue("parties.0.formerNames", initialFormer, { shouldDirty: true });
     const tid = toast.loading("正在获取企业详细信息…", { duration: 10_000 });
     try {
       const res = await getEnterpriseDetail(candidate.id);
+      if (clientRequest.current !== request) { toast.dismiss(tid); return; }
       if (res.info) {
-        setValue("parties.0.address", res.info.address, { shouldDirty: true });
-        setValue("parties.0.legalRep", res.info.legalRep, { shouldDirty: true });
-        if (res.info.legalRep && !watch("parties.0.contactName")) setValue("parties.0.contactName", res.info.legalRep, { shouldDirty: true });
+        if (!getValues("parties.0.address")) setValue("parties.0.address", res.info.address, { shouldDirty: true });
+        if (!getValues("parties.0.legalRep")) setValue("parties.0.legalRep", res.info.legalRep, { shouldDirty: true });
+        if (res.info.legalRep && !getValues("parties.0.contactName")) setValue("parties.0.contactName", res.info.legalRep, { shouldDirty: true });
+        if (res.info.formerNames?.length) {
+          const merged = [...new Set([...(getValues("parties.0.formerNames") ?? []), ...res.info.formerNames])].filter((n) => n.trim() && n !== candidate.name.trim());
+          if (merged.length) setValue("parties.0.formerNames", merged, { shouldDirty: true });
+        }
         toast.success(res.info.legalRep ? `已填充：法定代表人 ${res.info.legalRep}` : "已填充企业信息", { id: tid });
       } else {
         toast.info("未查到详细信息，已填充基础信息", { id: tid });
@@ -553,12 +623,14 @@ export function IntakeWizard({
   const clientIndex = 0;
   const otherParties = parties.map((p, idx) => ({ p, idx })).filter(({ idx }) => idx !== clientIndex);
   const errCount = Object.keys(errors).length;
-  const pendingNotes = [
-    !party0Name.trim() ? "委托方" : null,
-    kind === "litigation" && !ourStanding ? "我方诉讼地位" : null,
-    !feeType ? "收费方式" : null,
-    !ownerUserId ? "主办律师" : null
-  ].filter(Boolean) as string[];
+  const gaps = intakeGaps({
+    category, firstProcedureType, firmCaseNo: watch("firmCaseNo"), causeId: watch("causeId"),
+    causeFreeText: watchedCauseFree, receivedAt: receivedAt ? new Date(receivedAt) : undefined,
+    clientName: party0Name, parties: watchedParties ?? []
+  });
+  if (editing) delete gaps.firmCaseNo;
+  if (kind === "litigation" && !ourStanding) gaps.ourStanding = "请选择我方诉讼地位";
+  const pendingNotes = Object.values(gaps);
 
   const standingSelect = (value: string | undefined, options: LitigationStanding[], onChange: (v: LitigationStanding) => void) => (
     <ChoiceField
@@ -583,7 +655,7 @@ export function IntakeWizard({
                 <SheetTitle asChild>
                   <span className="id-title">{editing?"补正收案资料":"新建收案"}</span>
                 </SheetTitle>
-                <span className="badge b-white">{editing?"保存后复核并重新提交":"提交后进入收案审批"}</span>
+                <span className="badge b-white">{editing?"保存后复核并重新提交":"未命中则自动送审，送审失败保留草稿"}</span>
                 <button type="button" className="btn btn-ghost btn-sm btn-icon id-close" onClick={() => onOpenChange(false)} aria-label="关闭" disabled={isPending}>
                   <X />
                 </button>
@@ -593,7 +665,7 @@ export function IntakeWizard({
                 {STEPS.map((label, i) => (
                   <div key={label} className="contents">
                     {i > 0 ? <div className="id-conn" style={i <= step ? { background: "var(--teal)" } : undefined} /> : null}
-                    <button type="button" onClick={() => i < step && setStep(i)} className={cn("id-step border-0 bg-transparent p-0 font-[inherit]", i === step && "active", i < step && "done")} aria-current={i === step ? "step" : undefined}>
+                    <button type="button" onClick={() => i < step && setStep(i)} aria-label={label} className={cn("id-step border-0 bg-transparent p-0 font-[inherit]", i === step && "active", i < step && "done")} aria-current={i === step ? "step" : undefined}>
                       <span className="n">{i < step ? "✓" : i + 1}</span>
                       <span className="lbl">{label}</span>
                     </button>
@@ -622,13 +694,13 @@ export function IntakeWizard({
                   <div className="fsec-body">
                     <div className="frow">
                       <div className="fitem">
-                        <label className="flabel">{nameLabel}</label>
+                        <label className="flabel" htmlFor="intake-title">{nameLabel}</label>
                         {(() => {
                           const titleReg = register("title");
                           return (
                             <div className="relative">
-                              <input className="finput pr-28" placeholder="留空时按「委托方与对方 + 案由」自动生成" {...titleReg} onChange={(e) => { titleReg.onChange(e); setTitleTouched(true); }} />
-                              {!titleTouched ? <span className="t-xs t-faint pointer-events-none absolute right-3 top-1/2 -translate-y-1/2">按当事人与案由生成</span> : null}
+                              <input className="finput" id="intake-title" placeholder="按当事人和案由自动生成，可修改" {...titleReg} onChange={(e) => { titleReg.onChange(e); setTitleTouched(true); }} />
+                              {!titleTouched && watchedTitle ? <span className="mt-1 block text-xs text-muted-foreground">已按当事人和案由生成，可修改</span> : null}
                             </div>
                           );
                         })()}
@@ -638,7 +710,7 @@ export function IntakeWizard({
                     <div className="frow">
                       <div className="fitem">
                         <label className="flabel">案件类别<span className="star">*</span></label>
-                        <ChoiceField ariaLabel="案件类别" options={CATEGORIES.map((c) => ({ value: c, label: matterCategoryLabel[c] }))} value={category} onChange={(c) => setValue("category", c)} />
+                        <ChoiceField ariaLabel="案件类别" options={CATEGORIES.map((c) => ({ value: c, label: matterCategoryLabel[c] }))} value={category} onChange={(c) => { setValue("category", c); setValue("causeId", ""); setCauseName(""); }} />
                       </div>
                       {kind === "litigation" ? (
                         <div className="fitem">
@@ -649,27 +721,35 @@ export function IntakeWizard({
                       ) : null}
                     </div>
 
+                    <div className="frow">
+                      {!editing && <div className="fitem">
+                        <label className="flabel" htmlFor="intake-number">所案号<span className="star">*</span></label>
+                        <input id="intake-number" className="finput font-mono" maxLength={100} {...register("firmCaseNo")} />
+                        {errors.firmCaseNo && <p role="alert" className="text-xs text-destructive">{errors.firmCaseNo.message}</p>}
+                      </div>}
+                      <div className="fitem">
+                        <label className="flabel" htmlFor="intake-date">收案日<span className="star">*</span></label>
+                        <input id="intake-date" type="date" className="finput font-mono" value={dateInput(receivedAt)} onChange={e => setValue("receivedAt", e.target.value ? new Date(e.target.value + "T00:00:00+08:00") : undefined, { shouldDirty: true, shouldValidate: true })} />
+                        {errors.receivedAt && <p role="alert" className="text-xs text-destructive">{errors.receivedAt.message}</p>}
+                      </div>
+                    </div>
+                    <div className="frow">
+                      <div className="fitem">
+                        <label className="flabel">案由{!editing && <span className="star">*</span>}</label>
+                        {kind === "litigation" && <div className="mb-2 flex gap-2">
+                          <div className="min-w-0 flex-1">
+                            <CauseCombobox category={category} procedureType={firstProcedureType} value={watch("causeId") || ""} disabled={!firstProcedureType} placeholder={firstProcedureType ? "点击选择案由" : "选择代理程序后可查案由库"} onChange={(id, name) => { setValue("causeId", id, { shouldDirty: true }); setCauseName(name); if (id) setValue("causeFreeText", "", { shouldValidate: true }); }} />
+                          </div>
+                          <button type="button" className="btn btn-secondary shrink-0" onClick={() => setAiManualOpen(true)} disabled={!firstProcedureType} title="描述案情，由 AI 推荐规范案由"><Sparkles />AI 推荐</button>
+                        </div>}
+                        <input className="finput" aria-label="手填案由" placeholder={kind === "litigation" ? "或直接填写案由" : "填写案由或服务事项"} maxLength={200} {...register("causeFreeText", { onChange: () => {
+                          setValue("causeId", ""); setCauseName(""); methods.clearErrors("causeFreeText");
+                        } })} />
+                        {errors.causeFreeText && <p role="alert" className="text-xs text-destructive">{errors.causeFreeText.message}</p>}
+                      </div>
+                    </div>
                     {kind === "litigation" ? (
                       <>
-                        <div className="frow">
-                          <div className="fitem">
-                            <label className="flabel">案由<span className="star">*</span></label>
-                            <div className="flex gap-2">
-                              <div className="min-w-0 flex-1">
-                                <CauseCombobox category={category} procedureType={firstProcedureType} value={watch("causeId") || ""} disabled={!firstProcedureType} placeholder={firstProcedureType ? "点击选择案由" : "请先选择代理程序"} onChange={(id, name) => { setValue("causeId", id, { shouldDirty: true }); setCauseName(name); }} />
-                              </div>
-                              <button type="button" className="btn btn-secondary shrink-0" onClick={() => setAiManualOpen(true)} disabled={!firstProcedureType} title="描述案情，由 AI 推荐规范案由">
-                                <Sparkles />
-                                AI 推荐
-                              </button>
-                            </div>
-                            {causeName ? <div className="t-xs t-mute" style={{ marginTop: 5 }}>已选：{causeName}</div> : watchedCauseFree ? <div className="t-xs t-mute" style={{ marginTop: 5 }}>识别案由：{watchedCauseFree}（请选择规范案由）</div> : null}
-                          </div>
-                          <div className="fitem" style={{ maxWidth: 180 }}>
-                            <label className="flabel">收案日期<span className="star">*</span></label>
-                            <input type="date" className="finput font-mono" value={dateInput(receivedAt)} onChange={(e) => setValue("receivedAt", e.target.value ? new Date(e.target.value) : undefined, { shouldDirty: true })} />
-                          </div>
-                        </div>
                         <div className="frow">
                           <div className="fitem">
                             <label className="flabel">管辖地</label>
@@ -733,10 +813,6 @@ export function IntakeWizard({
                             <label className="flabel">项目金额（元）</label>
                             <input type="number" inputMode="decimal" step="0.01" placeholder="0.00" className="finput font-mono" {...register("claimAmount", { setValueAs: (v) => (v === "" ? undefined : Number(v)) })} />
                           </div>
-                          <div className="fitem" style={{ maxWidth: 160 }}>
-                            <label className="flabel">收案日期<span className="star">*</span></label>
-                            <input type="date" className="finput font-mono" value={dateInput(receivedAt)} onChange={(e) => setValue("receivedAt", e.target.value ? new Date(e.target.value) : undefined, { shouldDirty: true })} />
-                          </div>
                         </div>
                         <div className="frow">
                           <div className="fitem">
@@ -767,10 +843,6 @@ export function IntakeWizard({
                           <div className="fitem">
                             <label className="flabel">顾问类型</label>
                             <ChoiceField ariaLabel="顾问类型" placeholder="选择顾问类型" options={COUNSEL_TYPES.map((t) => ({ value: t, label: t }))} value={watch<string | undefined>("counselType")} onChange={(t) => setValue("counselType", t, { shouldDirty: true })} />
-                          </div>
-                          <div className="fitem" style={{ maxWidth: 160 }}>
-                            <label className="flabel">收案日期<span className="star">*</span></label>
-                            <input type="date" className="finput font-mono" value={dateInput(receivedAt)} onChange={(e) => setValue("receivedAt", e.target.value ? new Date(e.target.value) : undefined, { shouldDirty: true })} />
                           </div>
                         </div>
                         <div className="frow">
@@ -807,18 +879,20 @@ export function IntakeWizard({
                     <span className="req">建档时自动查重：名称 + 证件号码两级匹配</span>
                     {clientId ? (
                       <span className="aside">
-                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setValue("clientId", "", { shouldDirty: true }); setValue("parties.0.name", "", { shouldDirty: true }); setDupDismissed(false); }}>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => newClient()}>
                           换一个客户
                         </button>
                       </span>
                     ) : null}
                   </div>
                   <div className="fsec-body">
-                    {dupResult && (dupResult.idNumberDuplicate || dupResult.nameDuplicates.length > 0) ? (
+                    {dupResult && (dupResult.unavailable || dupResult.idNumberDuplicate || dupResult.nameDuplicates.length > 0) ? (
                       <div className="match-banner">
                         <AlertTriangle />
                         <div className="match-body">
-                          {dupResult.idNumberDuplicate ? (
+                          {dupResult.unavailable ? (
+                            <div className="match-title">该证件号码已有登记，档案已停用或不可查看。请联系管理员核对。</div>
+                          ) : dupResult.idNumberDuplicate ? (
                             <>
                               <div className="match-title">查重命中：已存在同一主体的客户档案{dupResult.idNumberDuplicate.deletedAt ? "（停用档案）" : ""}</div>
                               <div className="match-desc">证件号码已登记于「{dupResult.idNumberDuplicate.name}」。身份持续唯一：建议关联已有档案，避免重复建档；若为重复建档，请到客户档案中合并处理。</div>
@@ -831,14 +905,18 @@ export function IntakeWizard({
                           )}
                           <div className="match-acts">
                             {dupResult.idNumberDuplicate && !dupResult.idNumberDuplicate.deletedAt ? (
-                              <button type="button" className="btn btn-primary btn-sm" onClick={() => { const d = dupResult.idNumberDuplicate!; setValue("clientId", d.id, { shouldDirty: true }); setValue("parties.0.name", d.name, { shouldDirty: true, shouldValidate: true }); }}>
+                              <button type="button" className="btn btn-primary btn-sm" onClick={() => void chooseClient(dupResult.idNumberDuplicate!.id)}>
                                 关联已有客户
                               </button>
                             ) : null}
                             {dupResult.idNumberDuplicate ? (
                               <a className="btn btn-secondary btn-sm" href={`/clients/${dupResult.idNumberDuplicate.id}`} target="_blank" rel="noreferrer">查看档案</a>
                             ) : null}
-                            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDupDismissed(true)}>仍要新建</button>
+                            {!dupResult.idNumberDuplicate && !dupResult.unavailable && <>
+                              {dupResult.nameDuplicates.map(c=><button key={c.id} type="button" className="btn btn-secondary btn-sm"
+                                onClick={()=>void chooseClient(c.id)}>关联 {c.name} {c.internalCode}</button>)}
+                              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDupDismissed(duplicateKey)}>不同主体，继续新建</button>
+                            </>}
                           </div>
                         </div>
                       </div>
@@ -849,18 +927,20 @@ export function IntakeWizard({
                       <ClientCombobox
                         clientId={clientId}
                         clientName={party0Name}
-                        clientType={watch("parties.0.partyType") === "ORGANIZATION" ? "COMPANY" : "INDIVIDUAL"}
+                        clientType={partyTypeToClientType(watch("parties.0.partyType") ?? "NATURAL_PERSON")}
                         options={clientOptions}
-                        onPickExisting={(id, name) => { setValue("clientId", id, { shouldDirty: true }); setValue("parties.0.name", name, { shouldDirty: true, shouldValidate: true }); }}
-                        onTypeNew={(name) => { setValue("clientId", "", { shouldDirty: true }); setValue("parties.0.name", name, { shouldDirty: true, shouldValidate: true }); }}
-                        onPickYuandian={handlePickYuandian}
-                        onClear={() => {
-                          setValue("clientId", "", { shouldDirty: true });
-                          (["name", "idNumber", "enterpriseSocialCode", "enterpriseName", "address", "legalRep"] as const).forEach((f) => setValue(`parties.0.${f}`, "", { shouldDirty: true }));
+                        onPickExisting={(id) => void chooseClient(id)}
+                        onTypeNew={(name) => {
+                          if (clientId || party0Name) return newClient(name);
+                          clearErrors("clientName");
+                          setValue("parties.0.name", name, { shouldDirty: true, shouldValidate: true });
                         }}
+                        onPickYuandian={handlePickYuandian}
+                        onClear={() => newClient()}
                       />
                     </div>
-                    {parties[clientIndex] ? (
+                    {(errors.clientName || errors.parties?.[clientIndex]?.name) && <p role="alert" className="text-xs text-destructive">{errors.clientName?.message || "请填写客户名称"}</p>}
+                    {clientLoading ? <p role="status" className="text-xs">正在读取客户档案…</p> : parties[clientIndex] ? (
                       <PartyCard
                         key={parties[clientIndex].id}
                         index={clientIndex}
@@ -870,7 +950,7 @@ export function IntakeWizard({
                         onRemove={() => undefined}
                         errors={errors as never}
                         logoTone="teal"
-                        defaultExpanded={!clientId}
+                        defaultExpanded={!clientId || !party0IdNumber}
                         roleSlot={<span className="badge b-teal" style={{ fontSize: 10 }}>{clientLabel}</span>}
                         badge={clientId ? <span className="badge b-teal" style={{ fontSize: 10 }}>已关联档案</span> : null}
                         standingLabel={ourStanding ? litigationStandingLabel[ourStanding] : null}
@@ -886,7 +966,7 @@ export function IntakeWizard({
                   <div className="fsec">
                     <div className="fsec-head">
                       <span className="t">{kind === "litigation" ? "诉讼对方与第三人" : "相对方与关联方"}</span>
-                      <span className="req">可多个 · 将自动带入冲突检索</span>
+                      <span className="req">{kind === "litigation" ? "送审须填对方当事人" : "可选"} · 将自动带入冲突检索</span>
                     </div>
                     <div className="fsec-body">
                       {kind === "litigation" && ourStanding && RECEIVING_STANDINGS.has(ourStanding) ? (
@@ -905,6 +985,7 @@ export function IntakeWizard({
                           </div>
                         </div>
                       ) : null}
+                      {errors.parties?.root?.message && <p role="alert" className="text-xs text-destructive">{errors.parties.root.message}</p>}
                       {otherParties.map(({ p, idx }) => {
                         const role = (watch(`parties.${idx}.role`) as PartyRole) ?? "OPPOSING_PARTY";
                         const standing = watch<LitigationStanding | undefined>(`parties.${idx}.standing`);
@@ -1043,6 +1124,10 @@ export function IntakeWizard({
                     </span>
                   </div>
                   <div className="fsec-body">
+                    {!!editing?.attachments?.length && <div className="mb-2 text-xs text-muted-foreground">
+                      已有附件，无需重复上传
+                      <ul>{editing.attachments.map(file => <li key={file.id} className="break-words">{file.name}</li>)}</ul>
+                    </div>}
                     {contracts.length === 0 ? (
                       <div className="t-xs t-mute rounded-[10px] border border-dashed border-[var(--bd-default)] py-4 text-center">上传委托代理合同、授权委托书等</div>
                     ) : (
@@ -1068,22 +1153,26 @@ export function IntakeWizard({
                 </div>
 
                 <div className="fsec">
-                  <div className="fsec-head"><span className="t">确认信息</span><span className="req">{editing?"保存补正后须复核冲突再送审":"提交后完成正式冲突检索并进入审批"}</span></div>
+                  <div className="fsec-head"><span className="t">确认信息</span><span className="req">{editing?"保存补正后须复核冲突再送审":"正式检索命中时先保存草稿，复核后送审"}</span></div>
                   <div className="fsec-body">
+                    {pendingNotes.length > 0 && <p className="mb-2 text-xs text-destructive">送审前还需处理 · {pendingNotes.join("，")}</p>}
                     <dl className="grid grid-cols-2 gap-x-6">
                       {[
                         [nameLabel, watchedTitle || "（自动生成）"],
+                        ...(!editing ? [["所案号", watch("firmCaseNo")]] : []),
+                        ["收案日", dateInput(receivedAt)],
+                        ["案由", causeName || watchedCauseFree || (watch("causeId") ? "已选择标准案由" : "—")],
                         ["案件类别", matterCategoryLabel[category]],
                         ...(kind === "litigation" ? [["代理程序", firstProcedureType ? procedureTypeLabel[firstProcedureType] : "未选择"], ["我方地位", ourStanding ? litigationStandingLabel[ourStanding] : "未选择"]] : []),
                         [clientLabel, party0Name || "未填写"],
-                        ["其他当事人", `${otherParties.length} 个`],
+                        ["其他当事人", otherParties.map(({ idx }) => watch(`parties.${idx}.name`)).filter(Boolean).join("、") || "无"],
                         ["收费", feeType ? `${feeTypeLabel[feeType]}${watch("feeAmount") ? ` · ¥${Number(watch("feeAmount")).toLocaleString("zh-CN")}` : ""}` : "未选择"],
                         ["主办律师", colleagues.find((u) => u.id === ownerUserId)?.name ?? "未选择"],
-                        ["附件", `${contracts.length} 份`]
+                        [editing ? "新增附件" : "附件", `${contracts.length} 份`]
                       ].map(([k, v]) => (
                         <div key={k} className="flex items-baseline gap-3 border-b border-[var(--bd-hair)] py-2">
                           <dt className="w-[72px] shrink-0 text-[12px] text-[var(--t-muted)]">{k}</dt>
-                          <dd className="min-w-0 truncate text-[12.75px] font-[550]">{v}</dd>
+                          <dd className="min-w-0 break-words text-[12.75px] font-[550]">{v}</dd>
                         </div>
                       ))}
                     </dl>
@@ -1094,23 +1183,23 @@ export function IntakeWizard({
 
             <div className="id-foot">
               <span className="t-xs t-mute">
-                第 {step + 1} / {STEPS.length} 步{pendingNotes.length ? ` · ${pendingNotes.length} 项待完成：${pendingNotes.join("、")}` : ""}
+                第 {step + 1} / {STEPS.length} 步{pendingNotes.length ? ` · ${pendingNotes.length} 项待完成` : ""}
               </span>
               <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center" }}>
-                <span className="ai-note hidden whitespace-nowrap lg:flex">
+                <span className="ai-note">
                   <Sparkles className="h-3.5 w-3.5" />
-                  {editing?"保存后复核冲突并重新送审":"提交时自动进行正式冲突检索"}
+                  {editing?"保存后复核冲突并重新送审":"先存草稿并正式检索，送审失败可在收案详情重试"}
                 </span>
                 <button type="button" className="btn btn-ghost" disabled={step === 0 || isPending} onClick={() => setStep((s) => Math.max(0, s - 1))}>
                   上一步
                 </button>
                 {step < STEPS.length - 1 ? (
-                  <button key="next-step" type="button" className="btn btn-primary" onClick={next}>
+                  <button key="next-step" type="button" className="btn btn-primary" disabled={clientLoading} onClick={next}>
                     下一步 · {STEPS[step + 1]}
                     <ChevronRight />
                   </button>
                 ) : (
-                  <button key="submit-intake" type="submit" className="btn btn-primary" disabled={isPending}>
+                  <button key="submit-intake" type="submit" className="btn btn-primary" disabled={isPending || clientLoading}>
                     {isPending ? <Loader2 className="animate-spin" /> : null}
                     {editing?"保存补正":"提交审批"}
                     <ChevronRight />
@@ -1126,7 +1215,7 @@ export function IntakeWizard({
           onOpenChange={setAiManualOpen}
           category={category}
           procedureType={firstProcedureType}
-          contextHints={[watchedCauseFree ? `OCR 识别案由：${watchedCauseFree}` : "", watch("claimDescription") ? `诉讼请求：${watch("claimDescription")}` : "", otherParties.map(({ idx }) => watch(`parties.${idx}.name`)).filter(Boolean).length ? `对方当事人：${otherParties.map(({ idx }) => watch(`parties.${idx}.name`)).filter(Boolean).join("、")}` : ""].filter(Boolean).join("\n")}
+          contextHints={[watchedCauseFree ? `案由：${watchedCauseFree}` : "", watch("claimDescription") ? `诉讼请求：${watch("claimDescription")}` : "", otherParties.map(({ idx }) => watch(`parties.${idx}.name`)).filter(Boolean).length ? `对方当事人：${otherParties.map(({ idx }) => watch(`parties.${idx}.name`)).filter(Boolean).join("、")}` : ""].filter(Boolean).join("\n")}
           onSelect={handleAiRecSelect}
         />
       </SheetContent>

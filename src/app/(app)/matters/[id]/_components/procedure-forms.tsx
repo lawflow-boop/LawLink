@@ -109,7 +109,7 @@ export function AddProcedureSheet({
     setValue,
     reset,
     formState: { errors }
-  } = useForm<ProcedureCreateInput>({
+  } = useForm<z.input<typeof procedureCreateSchema>, unknown, ProcedureCreateInput>({
     resolver: zodResolver(procedureCreateSchema),
     defaultValues: {
       matterId,
@@ -294,9 +294,7 @@ export function AddProcedureSheet({
                   type="date"
                   {...register("acceptedAt")}
                   onChange={(e) => {
-                    // schema 接收 yyyy-MM-dd 字符串（内部 transform 成 Date），不能塞 Date 对象；
-                    // setValue 按 schema 输出类型（Date）约束，沿用 applyRule 的 cast 写法
-                    setValue("acceptedAt", (e.target.value || undefined) as unknown as Date, { shouldValidate: true });
+                    setValue("acceptedAt", e.target.value || undefined, { shouldValidate: true });
                   }}
                 />
               </Field>
@@ -354,6 +352,7 @@ function deadlineDefaults(procedureId: string): DeadlineCreateInput {
 }
 
 export function AddDeadlineDialog({
+  initialBasis = "",
   open,
   onOpenChange,
   procedures,
@@ -361,6 +360,7 @@ export function AddDeadlineDialog({
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
+  initialBasis?: string;
   /** v0.45：提醒全案聚合，新增期限需明确所处程序 */
   procedures: { id: string; label: string }[];
   defaultProcedureId: string;
@@ -374,7 +374,7 @@ export function AddDeadlineDialog({
     setValue,
     reset,
     formState: { errors }
-  } = useForm<DeadlineCreateInput>({
+  } = useForm<z.input<typeof deadlineCreateSchema>, unknown, DeadlineCreateInput>({
     resolver: zodResolver(deadlineCreateSchema),
     defaultValues: deadlineDefaults(defaultProcedureId)
   });
@@ -437,13 +437,13 @@ export function AddDeadlineDialog({
     });
     setValue(
       "basis",
-      buildDeadlineBasis({
+      [initialBasis, buildDeadlineBasis({
         legalBasis: selectedRule.legalBasis,
         triggerLabel: selectedRule.triggerLabel,
         triggerDate: trigger,
         periodValue: selectedRule.periodValue,
         periodUnit: selectedRule.periodUnit
-      }),
+      })].filter(Boolean).join(" · "),
       { shouldDirty: true }
     );
     setValue("remindDays", selectedRule.remindDays, { shouldDirty: true });
@@ -453,7 +453,12 @@ export function AddDeadlineDialog({
   // 打开（变为 true）时重新生成默认值：defaultValues 只在首次渲染求值，跨天打开默认「到期日」会是昨天
   useEffect(() => {
     if (!open) return;
-    reset(deadlineDefaults(defaultProcedureId));
+    const defaults = deadlineDefaults(defaultProcedureId);
+    if (initialBasis) {
+      defaults.basis = initialBasis;
+      defaults.dueAt = "" as unknown as Date;
+    }
+    reset(defaults);
     // 起算日默认「上海的今天」同理，随打开刷新
     setTriggerDate(shDayKey(new Date()));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -491,6 +496,9 @@ export function AddDeadlineDialog({
       <DialogContent className="flex max-h-[85vh] max-w-md flex-col gap-0 p-0">
         <DialogHeader className="border-b border-border px-6 py-4">
           <DialogTitle>添加期限</DialogTitle>
+          <DialogDescription className={initialBasis ? undefined : "sr-only"}>
+            {initialBasis ? "已带入沟通时间和对象，请核对所属程序、计算依据和到期日。" : "选择所属程序，填写期限名称、到期日和提醒时间。"}
+          </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit(onSubmit)} className="flex flex-1 flex-col overflow-hidden">
@@ -623,11 +631,11 @@ export function AddDeadlineDialog({
               </Select>
             </Field>
 
-            <Field label="到期日" required error={errors.dueAt?.message}>
+            <Field label="到期日" required error={errors.dueAt?.type === "invalid_date" ? "请选择到期日" : errors.dueAt?.message}>
               <Input type="date" {...register("dueAt")} />
             </Field>
 
-            <Field label="计算依据">
+            <Field label="计算依据" error={errors.basis?.type === "too_big" ? "计算依据最多填写 200 字" : errors.basis?.message}>
               <Input
                 placeholder="如：判决书送达日 2026-05-01 + 15 日"
                 {...register("basis")}
@@ -694,7 +702,7 @@ export function AddHearingDialog({
     reset,
     setValue,
     formState: { errors }
-  } = useForm<HearingFormValues>({
+  } = useForm<z.input<typeof hearingFormSchema>, unknown, HearingFormValues>({
     // startsAt 由 datetime-local 字符串 state 承载（+08:00 解析），不经 zod 的本地时区 coerce
     resolver: zodResolver(hearingFormSchema),
     defaultValues: {

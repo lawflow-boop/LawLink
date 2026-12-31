@@ -24,7 +24,6 @@ import { actionErrorMessage } from "@/lib/action-error";
 type Initial = {
   configured: boolean;
   baseUrl: string;
-  caseDetailHost: string;
   apiKeyMasked: string;
 };
 
@@ -33,13 +32,10 @@ export function YuandianSettingsForm({
   defaults
 }: {
   initial: Initial;
-  defaults: { baseUrl: string; caseDetailHost: string };
+  defaults: { baseUrl: string };
 }) {
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl || defaults.baseUrl);
-  const [caseDetailHost, setCaseDetailHost] = useState(
-    initial.caseDetailHost || defaults.caseDetailHost
-  );
   const [pending, startTransition] = useTransition();
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -47,7 +43,7 @@ export function YuandianSettingsForm({
   const save = () => {
     startTransition(async () => {
       try {
-        await saveYuandianSettingsAction({ apiKey, baseUrl, caseDetailHost });
+        await saveYuandianSettingsAction({ apiKey, baseUrl });
         toast.success("元典配置已保存");
         setApiKey("");
       } catch (e) {
@@ -57,7 +53,7 @@ export function YuandianSettingsForm({
   };
 
   const clearKey = async () => {
-    if (!(await confirmDialog({ title: "清除元典 API key？", description: "类案检索与企业信息匹配将停止工作。", confirmText: "清除", danger: true }))) return;
+    if (!(await confirmDialog({ title: "清除元典 API key？", description: "企业信息匹配将停止工作。", confirmText: "清除", danger: true }))) return;
     startTransition(async () => {
       try {
         await clearYuandianKeyAction({ confirm: true });
@@ -85,7 +81,7 @@ export function YuandianSettingsForm({
     <section className="ll-surface rounded-lg border border-border p-5">
       <header className="mb-3 flex items-center gap-2">
         <Scale className="h-4 w-4 text-primary" strokeWidth={1.8} />
-        <h2 className="text-[14px] font-semibold">元典案例库 API</h2>
+        <h2 className="text-[14px] font-semibold">元典开放平台 API</h2>
         {initial.configured && (
           <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-[var(--green-bg)] px-2 py-0.5 text-[10px] text-[var(--green)]">
             <CheckCircle2 className="h-3 w-3" /> 已配置
@@ -94,9 +90,9 @@ export function YuandianSettingsForm({
       </header>
 
       <p className="mb-4 text-[12px] text-muted-foreground">
-        元典开放平台（chineselaw.com）法律案例检索 API，配置后启用：
-        <span className="text-foreground/85"> 案件详情 → 类案页签 类案检索</span>。
-        按次计费（普通案例 10 积分/次）。
+        元典开放平台（chineselaw.com）API，配置后启用：
+        <span className="text-foreground/85"> 客户 / 当事人名称的企业信息匹配与回填</span>。
+        按次计费（企业搜索 1 积分/次，企业详情 10 积分/次）。
       </p>
 
       <div className="space-y-3">
@@ -128,22 +124,9 @@ export function YuandianSettingsForm({
             className="mt-1 font-mono text-[12px]"
           />
         </div>
-
-        <div>
-          <Label className="text-[11px]">案例详情前端域名</Label>
-          <Input
-            value={caseDetailHost}
-            onChange={(e) => setCaseDetailHost(e.target.value)}
-            placeholder={defaults.caseDetailHost}
-            className="mt-1 font-mono text-[12px]"
-          />
-          <p className="mt-1 text-[10px] text-muted-foreground">
-            用于「查看全文」外跳，与接口 URL 区分
-          </p>
-        </div>
       </div>
 
-      <div className="mt-4 flex items-center gap-2">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
         <Button onClick={save} disabled={pending} className="gap-1.5">
           {pending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           保存配置
@@ -155,7 +138,7 @@ export function YuandianSettingsForm({
           className="gap-1.5"
         >
           {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          测试连接（扣 10 积分）
+          测试连接（扣 1 积分）
         </Button>
         {initial.configured && (
           <Button

@@ -374,7 +374,7 @@ enum FeeConfirmState {
   CONFIRMED
 }
 
-// v0.8: 文档模板分类
+// v0.8: 文档模板分类。LITIGATION / HEARING / WORK_PRODUCT 仅保留存量数据，勿恢复。
 enum TemplateCategory {
   INTAKE // 收案文书：收案登记表 / 风险告知书 / 质量反馈卡
   RETAINER // 委托文书：委托代理合同 / 授权委托书
@@ -391,7 +391,7 @@ enum SealType {
   OFFICIAL_SEAL // 律师事务所公章
   CONTRACT_SEAL // 合同专用章
   FINANCE_SEAL // 财务专用章
-  LEGAL_REP_SEAL // 法定代表人章
+  LEGAL_REP_SEAL // 律所主任章（历史枚举名保留避免迁移）
   CONTRACT_REVIEW_SEAL // 合同审核章
 }
 
@@ -437,6 +437,14 @@ model RolePermission {
 }
 
 model User {
+  companionEvidence CompanionEvidenceLink[]
+  archiveDraftsUpdated ArchiveDraft[]
+  reimbursements Reimbursement[] @relation("Applicant")
+  expenseReviews Reimbursement[] @relation("ExpenseReviewer")
+  expensePayments Reimbursement[] @relation("ExpenseClerk")
+  expenseReversals Reimbursement[] @relation("ExpenseReverser")
+  matterReadGrants MatterReadGrant[] @relation("MatterReader")
+  issuedMatterReadGrants MatterReadGrant[] @relation("MatterGrantor")
   archiveBorrows ArchiveBorrowRequest[] @relation("ArchiveBorrowApplicant")
   archiveBorrowApprovals ArchiveBorrowRequest[] @relation("ArchiveBorrowApprover")
   invoiceAdjustments InvoiceAdjustment[]
@@ -524,6 +532,8 @@ model User {
   ownedPreservationCases    PreservationCase[]            @relation("PreservationCaseOwner")
   propertyRenewals          PreservationPropertyRenewal[] @relation("PropertyRenewalPerformer")
   createdExpress            ExpressTracking[]             @relation("ExpressCreator")
+  // 第4步：文书送达事件录入人
+  serviceEvents             ServiceEvent[]                 @relation("ServiceEventActor")
   // v0.10: 通知
   notifications             Notification[]
   // v0.21: AI 文书审查历史（发起人）
@@ -538,6 +548,8 @@ model User {
   leadProcedures            MatterProcedure[]             @relation("ProcedureLeadLawyer")
   identityDocuments         UserIdentityDocument[]        @relation("IdentityOwner")
   uploadedIdentityDocuments UserIdentityDocument[]        @relation("IdentityUploader")
+  approvalRequests          ApprovalRequest[]             @relation("ApprovalRequester")
+  approvalAssignments       ApprovalStepAssignee[]        @relation("ApprovalAssignee")
   createdAt                 DateTime                      @default(now())
   updatedAt                 DateTime                      @updatedAt
 
@@ -572,14 +584,15 @@ model UserIdentityDocument {
 // ============================================================
 
 model Team {
-  id        String       @id @default(cuid())
-  name      String       @unique
-  leaderId  String
-  leader    User         @relation("TeamLeader", fields: [leaderId], references: [id], onDelete: Restrict)
-  active    Boolean      @default(true)
-  members   TeamMember[]
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
+  id               String            @id @default(cuid())
+  name             String            @unique
+  leaderId         String
+  leader           User              @relation("TeamLeader", fields: [leaderId], references: [id], onDelete: Restrict)
+  active           Boolean           @default(true)
+  members          TeamMember[]
+  approvalRequests ApprovalRequest[]
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
 
   @@index([leaderId, active])
 }
@@ -615,6 +628,7 @@ model Client {
   tags              String[]
   notes             String?
   legalRep          String?
+  formerNames       String[]                @default([])
   // v0.39: 案件云式补充字段
   internalCode      String?                 @unique // 客户编号 KH-{YYYY}-{4位}
   cooperationStatus ClientCooperationStatus @default(SIGNED) // 合作状态
@@ -759,7 +773,27 @@ model Intake {
 // 案件 (Matter) + 团队成员 + 多客户
 // ============================================================
 
+model MatterReadGrant {
+  id        String    @id @default(cuid())
+  matterId  String
+  matter    Matter    @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  userId    String
+  user      User      @relation("MatterReader", fields: [userId], references: [id], onDelete: Restrict)
+  grantedBy String
+  grantor   User      @relation("MatterGrantor", fields: [grantedBy], references: [id], onDelete: Restrict)
+  grantedAt DateTime  @default(now())
+  expiresAt DateTime?
+  revokedAt DateTime?
+  reason    String
+
+  @@index([matterId, userId, revokedAt])
+  @@index([userId, revokedAt, expiresAt])
+}
+
 model Matter {
+  archiveDraft ArchiveDraft?
+  reimbursements Reimbursement[]
+  readGrants MatterReadGrant[]
   closurePlan ArchiveClosurePlan?
   handovers MatterHandover[]
   urgentItems IntakeUrgentItem[]
@@ -833,6 +867,7 @@ model Matter {
   // v0.8: 卷宗 + 用章
   folders           DocumentFolder[]
   sealRequests      SealRequest[]
+  approvalRequests  ApprovalRequest[]
   // v0.9: 法院短信 + 财产保全 + 快递追踪（保全 v0.48 起仅三层模型）
   smsMessages       SmsMessage[]
   smsInboundFiles   SmsInboundFile[]
@@ -955,9 +990,10 @@ model MatterProcedure {
   outcome     ProcedureOutcome?
   outcomeNote String?
 
-  stages           MatterStage[]
   hearings         Hearing[]
   deadlines        Deadline[]
+  // 第4步：文书送达事件（回执台账）
+  serviceEvents    ServiceEvent[]
   documents        Document[]
   procedureParties ProcedureParty[]
   // v0.42: 程序备忘录（待办/已办）
@@ -971,43 +1007,16 @@ model MatterProcedure {
   @@index([status])
 }
 
-// v0.48: 环节状态。有任务/材料/专项记录的环节移除时置 HIDDEN 而非删除，
-// 数据保留可恢复；工作台只展示 ACTIVE。
-enum MatterStageStatus {
-  ACTIVE
-  HIDDEN
-}
-
-model MatterStage {
-  id          String            @id @default(cuid())
-  procedureId String
-  procedure   MatterProcedure   @relation(fields: [procedureId], references: [id], onDelete: Cascade)
-  name        String
-  description String?
-  order       Int
-  status      MatterStageStatus @default(ACTIVE)
-  startedAt   DateTime?
-  completedAt DateTime?
-  tasks       Task[]
-  // v0.48: 阶段材料改外键关联（原字符串标签"阶段:xx"仅作展示，改名不再断链）
-  documents   Document[]
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-
-  @@index([procedureId, order])
-}
-
 // ============================================================
 // 任务 / 开庭 / 期限
 // ============================================================
 
 model Task {
+  companionEvidence CompanionEvidenceLink[]
   responsibility WorkResponsibility?
   id          String       @id @default(cuid())
   matterId    String
   matter      Matter       @relation(fields: [matterId], references: [id], onDelete: Cascade)
-  stageId     String?
-  stage       MatterStage? @relation(fields: [stageId], references: [id])
   title       String
   description String?
   assigneeId  String?
@@ -1062,9 +1071,15 @@ model Deadline {
   confirmStatus    DeadlineConfirmStatus @default(CONFIRMED)
   adjustedById     String? // 最后人工调整人（User.id）
   adjustedAt       DateTime?
+  // 第4步：生成该期限的文书送达事件（ServiceEvent.id）与计算留痕
+  // （规则版本、原算日、建议日、更正数组）。既有行 origin 为 NULL 不受影响。
+  originId         String?               @map("origin")
+  origin           ServiceEvent?         @relation(fields: [originId], references: [id], onDelete: Restrict)
+  calc             Json?
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
 
+  @@unique([originId, sourceRuleId])
   @@index([procedureId, dueAt, completed])
   @@index([dueAt, completed])
 }
@@ -1074,6 +1089,28 @@ enum DeadlineConfirmStatus {
   PENDING // 规则计算待律师确认
   CONFIRMED // 已确认（存量数据默认值）
   ADJUSTED // 人工调整过（不被规则重算覆盖）
+}
+
+// 第4步：文书送达事件（回执台账）。界面与文档统一称「文书送达」，
+// 以区别 ReminderDelivery「提醒送达台账」（系统提醒的投递台账）。
+// 列名按已批准的迁移草案（p/src/served/signed/submitted/fact/meta/actor/at_time）。
+model ServiceEvent {
+  id          String          @id @default(cuid())
+  procedureId String          @map("p")
+  procedure   MatterProcedure @relation(fields: [procedureId], references: [id], onDelete: Cascade)
+  kind        String // INSTITUTION_SERVICE / PARTY_DELIVERY / OUR_SUBMISSION / BACKFILL
+  sourceKey   String          @unique @map("src") // 来源明细键（防重；外部事件键）
+  servedAt    DateTime?       @map("served") @db.Date // 送达日（日历日）
+  signedAt    DateTime?       @map("signed") @db.Timestamptz(3) // 签收时刻
+  submittedAt DateTime?       @map("submitted") @db.Timestamptz(3) // 提交时刻
+  factDate    DateTime?       @map("fact") @db.Date // 起算事实日（补录）
+  meta        Json // 主体、方式、文种、来源单据、材料及回执 ID、备注、核验状态、关联节点与版本
+  actorId     String?         @map("actor")
+  actor       User?           @relation("ServiceEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  occurredAt  DateTime        @default(now()) @map("at_time") @db.Timestamptz(3)
+  deadlines   Deadline[]
+
+  @@index([procedureId, occurredAt])
 }
 
 // v0.49: 法定期限规则库（PRD §二十）。规则须经元典核验后方可入 seed，
@@ -1091,6 +1128,11 @@ model DeadlineRule {
   legalBasis    String // 如《中华人民共和国民事诉讼法(2023修正)》第一百七十一条
   legalBasisUrl String?
   verifiedAt    DateTime? // 元典核验时间
+
+  // 第4步：结构化起算键（事件类型+文种 → 起算事实）与顺延策略
+  // （YES 顺延 / NO 不顺延 / CUSTODY 在押期间不顺延）。缺值不自动生成。
+  triggerKey          String?           @map("trigger_key")
+  roll                String? // YES / NO / CUSTODY（应用层校验，不建数据库枚举）
 
   applicableProcedures ProcedureType[] // 空 = 全部程序
   applicableCategories MatterCategory[] // 空 = 全部案件类别
@@ -1151,6 +1193,7 @@ model Party {
   enterpriseId         String?
   enterpriseSocialCode String?
   enterpriseName       String?
+  formerNames          String[]            @default([])
   enterpriseBoundAt    DateTime?
   procedureParties     ProcedureParty[]
   createdAt            DateTime            @default(now())
@@ -1233,6 +1276,7 @@ model ConflictCheck {
   intake       Intake?            @relation(fields: [intakeId], references: [id])
   queryPayload Json
   hits         ConflictHit[]
+  waivers      ConflictWaiver[]
   conclusion   ConflictConclusion @default(PENDING)
   decidedById  String?
   decidedBy    User?              @relation("ConflictDecidedBy", fields: [decidedById], references: [id])
@@ -1254,6 +1298,31 @@ model ConflictHit {
   matchedRatio Float?
   severity     ConflictSeverity
   reason       String
+}
+
+// 利益冲突放行复核记录（2026-12-24 叶森批准新增表；同日修订为律所指定复核人 + 取消自签）：
+// HIGH/BLOCKING 命中放行须由系统超级管理员或律所指定的冲突放行复核人处理，且复核人不得是本案承办人。
+// approverId/documentId/hitId 为标量引用（资格、附件归属与命中归属在服务层实时校验）。
+enum ConflictWaiverKind {
+  WAIVER // 书面豁免：确属同一主体，附当事人知情同意书等附件，逐条绑定 hitId（兼容历史单目标 hitId 为空的旧记录）
+  NOT_SAME_SUBJECT // 复核认定非同一主体：仅限名称命中的单条命中，不需附件
+}
+
+model ConflictWaiver {
+  id                     String             @id @default(cuid())
+  checkId                String
+  check                  ConflictCheck      @relation(fields: [checkId], references: [id], onDelete: Restrict)
+  kind                   ConflictWaiverKind @default(WAIVER)
+  hitId                  String? // 指向的 ConflictHit.id（新签 WAIVER 与 NOT_SAME_SUBJECT 均绑定）
+  approverId             String
+  documentId             String? // WAIVER 必填；NOT_SAME_SUBJECT 为空
+  secondaryDocumentId    String? // 双边豁免第二份附件（关联冲突客户豁免函；合署单文件时可空）
+  verifiedSeparateMatter Boolean            @default(false) // 疑似同案/刑事同案冲突时，复核人确认非同一案件/非后续审级/非关联犯罪
+  reason                 String
+  createdAt              DateTime           @default(now())
+
+  @@index([checkId])
+  @@index([hitId])
 }
 
 // ============================================================
@@ -1295,9 +1364,6 @@ model Document {
   intake       Intake?          @relation(fields: [intakeId], references: [id], onDelete: Cascade)
   procedureId  String?
   procedure    MatterProcedure? @relation(fields: [procedureId], references: [id])
-  // v0.48: 归属环节（外键，环节改名/隐藏不断链）；环节删除时置空保留材料
-  stageId      String?
-  stage        MatterStage?     @relation(fields: [stageId], references: [id], onDelete: SetNull)
   name         String
   category     DocumentCategory @default(OTHER)
   // v0.42: 材料来源方（我方/对方/第三人 等，取自本案当事人，可空）
@@ -1370,7 +1436,6 @@ model Document {
   @@index([folderId])
   @@index([templateId])
   @@index([matterId, archiveChecklistItemId])
-  @@index([stageId])
 }
 
 // ============================================================
@@ -1424,6 +1489,9 @@ model InvoiceRequest {
   contractScan   Document? @relation("InvoiceContractScan", fields: [contractScanId], references: [id])
   invoiceFileId  String?   @unique
   invoiceFile    Document? @relation("InvoiceFile", fields: [invoiceFileId], references: [id])
+
+  approvalRequestId String?          @unique
+  approvalRequest   ApprovalRequest? @relation("InvoiceApprovalRequest", fields: [approvalRequestId], references: [id], onDelete: Restrict)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1615,6 +1683,7 @@ enum EvidenceKind {
   TODO_VERIFY // 待核实
 }
 
+// 已下线：保留数据表，勿恢复
 model EvidenceItem {
   id               String       @id @default(cuid())
   matterId         String
@@ -1669,6 +1738,7 @@ model Billing {
 }
 
 model FeeEntry {
+  reimbursement Reimbursement?
   sourcePayment Payment? @relation("PaymentSourceEntry")
   commissionRateSnapshot Decimal? @db.Decimal(5, 2)
   commissionBaseSnapshot Decimal? @db.Decimal(14, 2)
@@ -1802,9 +1872,11 @@ model ArchiveRecord {
   checksum     String?
 
   // v0.16: 归档审批流
-  status       ArchiveStatus @default(PENDING_REVIEW)
-  reviewedAt   DateTime?
-  reviewNote   String?
+  status            ArchiveStatus    @default(PENDING_REVIEW)
+  reviewedAt        DateTime?
+  reviewNote        String?
+  approvalRequestId String?          @unique
+  approvalRequest   ApprovalRequest? @relation("ArchiveApprovalRequest", fields: [approvalRequestId], references: [id], onDelete: Restrict)
 
   @@index([matterId])
   @@index([archivedAt])
@@ -1840,18 +1912,6 @@ model AuditLog {
 // ============================================================
 // 系统配置
 // ============================================================
-
-model StageTemplate {
-  id            String        @id @default(cuid())
-  procedureType ProcedureType
-  isDefault     Boolean       @default(true)
-  name          String
-  steps         Json
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
-
-  @@index([procedureType])
-}
 
 model SystemSetting {
   key       String   @id
@@ -1910,8 +1970,8 @@ model SealTypeConfig {
   type             SealType   @id
   label            String // 中文显示名
   description      String?
-  approverRoles    UserRole[] // 多角色 OR 关系；空数组 = 仅 requiresLegalRep 生效
-  requiresLegalRep Boolean    @default(false) // 必须法定代表人本人审批（取 SystemSetting key=firmLegalRepUserId）
+  approverRoles    UserRole[] // 历史保留列；统一审批模型不读取
+  requiresLegalRep Boolean    @default(false) // 历史遗留列（保留避免迁移）；业务层不再硬锁法定代表人
   enabled          Boolean    @default(true)
   updatedAt        DateTime   @updatedAt
 }
@@ -1919,15 +1979,21 @@ model SealTypeConfig {
 // 用章申请
 model SealRequest {
   terminationRequests ExecutionTermination[]
-  id       String   @id @default(cuid())
-  code     String   @unique // SEAL-2026-0001
+  id       String     @id @default(cuid())
+  code     String     @unique // SEAL-2026-0001
   sealType SealType
+  sealTypes SealType[] @default([])
   matterId String?
-  matter   Matter?  @relation(fields: [matterId], references: [id])
+  matter   Matter?    @relation(fields: [matterId], references: [id])
 
   purposeConfigId      String?
   purposeConfig        SealPurposeConfig? @relation(fields: [purposeConfigId], references: [id], onDelete: Restrict)
   purposeLabel         String? // 提交时事项名称快照
+  sealDocTypeId        String?
+  sealDocType          SealDocType?       @relation(fields: [sealDocTypeId], references: [id], onDelete: Restrict)
+  sealDocTypeLabel     String? // 提交时文书类型名称快照
+  approvalRequestId    String?            @unique
+  approvalRequest      ApprovalRequest?   @relation("SealApprovalRequest", fields: [approvalRequestId], references: [id], onDelete: Restrict)
   purpose              String // 用章事由
   documentTitle        String // 待盖章文件标题
   pageCount            Int                @default(1)
@@ -2405,9 +2471,11 @@ model ArchiveBorrowRequest {
   decidedAt       DateTime?
   rejectReason    String?
   accessUntil     DateTime?
-  returnedAt      DateTime?
-  revision        Int           @default(0)
-  createdAt       DateTime      @default(now())
+  returnedAt        DateTime?
+  revision          Int              @default(0)
+  approvalRequestId String?          @unique
+  approvalRequest   ApprovalRequest? @relation("ArchiveBorrowApprovalRequest", fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  createdAt         DateTime         @default(now())
   updatedAt       DateTime      @updatedAt
 
   @@index([status, accessUntil])
@@ -2512,6 +2580,7 @@ model Notification {
 
 // v0.21: AI 文书审查历史
 // 每次点「AI 审查」+ 拿到结果都会写一条；按 document/matter 反查能拿全部历史
+// 已下线：保留数据表，勿恢复
 model ReviewRecord {
   id           String   @id @default(cuid())
   matterId     String
@@ -2639,6 +2708,47 @@ model ExternalContact {
   @@index([name])
 }
 
+model Reimbursement {
+  id String @id @default(cuid())
+  applicantId String
+  applicant User @relation("Applicant", fields: [applicantId], references: [id], onDelete: Restrict)
+  matterId String?
+  matter Matter? @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  category String
+  amount Decimal @db.Decimal(14,2)
+  spentAt DateTime @db.Date
+  note String
+  files Json
+  voucher String?
+  primaryHash String
+  status String @default("PENDING")
+  submittedAt DateTime @default(now())
+  reviewerId String?
+  reviewer User? @relation("ExpenseReviewer", fields: [reviewerId], references: [id], onDelete: Restrict)
+  opinion String?
+  decidedAt DateTime?
+  clerkId String?
+  clerk User? @relation("ExpenseClerk", fields: [clerkId], references: [id], onDelete: Restrict)
+  processedAt DateTime?
+  financeNote String?
+  paidAt DateTime? @db.Date
+  receipt String?
+  feeEntryId String? @unique
+  feeEntry FeeEntry? @relation(fields: [feeEntryId], references: [id], onDelete: Restrict)
+  priorId String?
+  prior Reimbursement? @relation("Refile", fields: [priorId], references: [id], onDelete: Restrict)
+  refilings Reimbursement[] @relation("Refile")
+  reversedById      String?
+  reversedBy        User?            @relation("ExpenseReverser", fields: [reversedById], references: [id], onDelete: Restrict)
+  reversedAt        DateTime?
+  reversalReason    String?
+  approvalRequestId String?          @unique
+  approvalRequest   ApprovalRequest? @relation("ReimbursementApprovalRequest", fields: [approvalRequestId], references: [id], onDelete: Restrict)
+  @@index([applicantId,submittedAt])
+  @@index([matterId,status])
+  @@index([status,submittedAt])
+}
+
 // 独立于岗位/团队的业务审批授权；历史授权停用留存。
 enum ApprovalAction {
   INTAKE_APPROVE
@@ -2647,6 +2757,7 @@ enum ApprovalAction {
   INVOICE_APPROVE
   SEAL_APPROVE
   SEAL_STAMP
+  REIMBURSE_APPROVE
 }
 
 enum ApprovalCaseScope {
@@ -2704,6 +2815,166 @@ model SealPurposeConfig {
   requests         SealRequest[]
   createdAt        DateTime                 @default(now())
   updatedAt        DateTime                 @updatedAt
+}
+
+// ============================================================
+// 统一审批模型（2026-12-25 叶森批准）
+// ============================================================
+
+enum ApprovalSignMode {
+  SERIAL
+  AND
+  OR
+}
+
+enum ApprovalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  RETURNED
+  CANCELLED
+}
+
+enum ApprovalStepStage {
+  TEAM_LEADER
+  FIRM
+}
+
+enum ApprovalStepStatus {
+  WAITING
+  ACTIVE
+  APPROVED
+  REJECTED
+  RETURNED
+  SKIPPED
+  CANCELLED
+}
+
+enum ApprovalAssigneeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  RETURNED
+  SKIPPED
+}
+
+model SealDocType {
+  id           String        @id @default(cuid())
+  name         String        @unique
+  sortOrder    Int           @default(0)
+  active       Boolean       @default(true)
+  sealRequests SealRequest[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([active, sortOrder])
+}
+
+model ApprovalRoute {
+  id                 String           @id @default(cuid())
+  action             ApprovalAction
+  name               String
+  priority           Int              @default(100)
+  isDefault          Boolean          @default(false)
+  sealTypes          SealType[]       @default([])
+  sealDocTypeIds     String[]         @default([])
+  matterCategories   MatterCategory[] @default([])
+  isTeamAffair       Boolean?
+  signMode           ApprovalSignMode @default(OR)
+  approverUserIds    String[]         @default([])
+  useDirectorDefault Boolean          @default(false)
+  active             Boolean          @default(true)
+  items              ApprovalItem[]
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  @@index([action, active, isDefault, priority])
+}
+
+model ApprovalRequest {
+  id             String                @id @default(cuid())
+  code           String                @unique
+  title          String
+  requesterId    String
+  requester      User                  @relation("ApprovalRequester", fields: [requesterId], references: [id], onDelete: Restrict)
+  matterId       String?
+  matter         Matter?               @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  isTeamAffair   Boolean               @default(false)
+  teamId         String?
+  team           Team?                 @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  status         ApprovalRequestStatus @default(PENDING)
+  priorRequestId String?
+  priorRequest   ApprovalRequest?      @relation("ApprovalRefile", fields: [priorRequestId], references: [id], onDelete: Restrict)
+  refilings      ApprovalRequest[]     @relation("ApprovalRefile")
+  revision       Int                   @default(0)
+  submittedAt    DateTime              @default(now())
+  completedAt    DateTime?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  items          ApprovalItem[]
+  steps          ApprovalStep[]
+  sealRequest    SealRequest?          @relation("SealApprovalRequest")
+  reimbursement  Reimbursement?        @relation("ReimbursementApprovalRequest")
+  intakeRevision IntakeRevision?       @relation("IntakeRevisionApprovalRequest")
+  archiveRecord  ArchiveRecord?        @relation("ArchiveApprovalRequest")
+  archiveBorrow  ArchiveBorrowRequest? @relation("ArchiveBorrowApprovalRequest")
+  invoiceRequest InvoiceRequest?       @relation("InvoiceApprovalRequest")
+
+  @@index([status, submittedAt])
+  @@index([requesterId, submittedAt])
+  @@index([matterId])
+}
+
+model ApprovalItem {
+  id             String                @id @default(cuid())
+  requestId      String
+  request        ApprovalRequest       @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  action         ApprovalAction
+  bizType        String
+  bizId          String
+  subKey         String                @default("")
+  matchedRouteId String?
+  matchedRoute   ApprovalRoute?        @relation(fields: [matchedRouteId], references: [id], onDelete: Restrict)
+  matchSnapshot  Json
+  status         ApprovalRequestStatus @default(PENDING)
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@index([requestId])
+  @@index([bizType, bizId, status])
+}
+
+model ApprovalStep {
+  id          String                 @id @default(cuid())
+  requestId   String
+  request     ApprovalRequest        @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  stepOrder   Int
+  stage       ApprovalStepStage
+  signMode    ApprovalSignMode
+  itemIds     String[]
+  status      ApprovalStepStatus     @default(WAITING)
+  skipReason  String?
+  activatedAt DateTime?
+  completedAt DateTime?
+  assignees   ApprovalStepAssignee[]
+
+  @@unique([requestId, stepOrder])
+  @@index([requestId, status])
+}
+
+model ApprovalStepAssignee {
+  id        String                 @id @default(cuid())
+  stepId    String
+  step      ApprovalStep           @relation(fields: [stepId], references: [id], onDelete: Restrict)
+  userId    String
+  user      User                   @relation("ApprovalAssignee", fields: [userId], references: [id], onDelete: Restrict)
+  status    ApprovalAssigneeStatus @default(PENDING)
+  note      String?
+  decidedAt DateTime?
+
+  @@unique([stepId, userId])
+  @@index([userId, status])
 }
 
 // 2026-09-19 A/B 共用增量：尚未执行，见 docs/BUSINESS-WORKFLOW-FINANCE-DESIGN-20260919.md。
@@ -2851,9 +3122,11 @@ model IntakeRevision {
   fingerprint String
   checkId String
   check ConflictCheck @relation(fields: [checkId], references: [id], onDelete: Restrict)
-  submittedById String
-  submittedBy User @relation(fields: [submittedById], references: [id], onDelete: Restrict)
-  submittedAt DateTime @default(now())
+  submittedById     String
+  submittedBy       User             @relation(fields: [submittedById], references: [id], onDelete: Restrict)
+  submittedAt       DateTime         @default(now())
+  approvalRequestId String?          @unique
+  approvalRequest   ApprovalRequest? @relation("IntakeRevisionApprovalRequest", fields: [approvalRequestId], references: [id], onDelete: Restrict)
   @@unique([intakeId, round])
 }
 
@@ -2991,4 +3264,31 @@ model InvoiceAdjustment {
  createdAt DateTime @default(now())
  @@unique([invoiceId, reference])
  @@index([replacementInvoiceId])
+}
+
+model ArchiveDraft {
+  matterId    String   @id
+  matter      Matter   @relation(fields: [matterId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  revision    Int      @default(1)
+  payload     Json
+  updatedById String
+  updatedBy   User     @relation(fields: [updatedById], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  updatedAt   DateTime @default(now()) @updatedAt
+}
+
+model CompanionEvidenceLink {
+  id          String   @id @default(cuid())
+  taskId      String
+  task        Task     @relation(fields: [taskId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  sourceKey   String
+  evidenceKey String
+  snapshot    Json
+  state       String
+  actorId     String
+  actor       User     @relation(fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@index([taskId, state])
+  @@index([evidenceKey, state])
 }

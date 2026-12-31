@@ -2,7 +2,7 @@
  * v0.19: 元典开放平台（chineselaw.com）API 配置读写
  *
  * 复用 AI 设置同一加密机制（STORAGE_ENCRYPTION_KEY），独立的 SystemSetting key。
- * 元典提供法律法规 / 案例 / 企业三类 API；本期接入"案例检索"。
+ * 仅用于企业信息接口。
  */
 import { prisma } from "@/lib/prisma";
 import { encryptBuffer, decryptBuffer } from "@/lib/storage/crypto";
@@ -10,21 +10,17 @@ import { encryptBuffer, decryptBuffer } from "@/lib/storage/crypto";
 const YUANDIAN_SETTINGS_KEY = "yuandianSettings";
 
 export const YUANDIAN_DEFAULTS = {
-  baseUrl: "https://open.chineselaw.com/open",
-  // 案例详情前端域名（用于列表"查看全文"外跳）
-  caseDetailHost: "https://www.chineselaw.com"
+  baseUrl: "https://open.chineselaw.com/open"
 } as const;
 
 export interface StoredYuandianSettings {
   apiKeyCipher: { ct: string; iv: string; tag: string } | null;
   baseUrl: string;
-  caseDetailHost: string;
 }
 
 export interface ResolvedYuandianSettings {
   apiKey: string;
   baseUrl: string;
-  caseDetailHost: string;
   configured: boolean;
 }
 
@@ -48,16 +44,15 @@ export async function readStoredYuandianSettings(): Promise<StoredYuandianSettin
   const row = await prisma.systemSetting.findUnique({ where: { key: YUANDIAN_SETTINGS_KEY } });
   const stored = (row?.value as Partial<StoredYuandianSettings> | null) ?? {};
   return {
+    ...stored, // 保存企业接口配置时保留未使用的历史字段。
     apiKeyCipher: stored.apiKeyCipher ?? null,
-    baseUrl: stored.baseUrl || YUANDIAN_DEFAULTS.baseUrl,
-    caseDetailHost: stored.caseDetailHost || YUANDIAN_DEFAULTS.caseDetailHost
+    baseUrl: stored.baseUrl || YUANDIAN_DEFAULTS.baseUrl
   };
 }
 
 export async function readPublicYuandianSettings(): Promise<{
   configured: boolean;
   baseUrl: string;
-  caseDetailHost: string;
   apiKeyMasked: string;
 }> {
   const s = await readStoredYuandianSettings();
@@ -65,7 +60,6 @@ export async function readPublicYuandianSettings(): Promise<{
   return {
     configured: !!key,
     baseUrl: s.baseUrl,
-    caseDetailHost: s.caseDetailHost,
     apiKeyMasked: key ? `${key.slice(0, 4)}••••${key.slice(-4)}` : ""
   };
 }
@@ -76,7 +70,6 @@ export async function getYuandianSettings(): Promise<ResolvedYuandianSettings> {
   return {
     apiKey,
     baseUrl: s.baseUrl,
-    caseDetailHost: s.caseDetailHost,
     configured: !!apiKey
   };
 }
@@ -84,18 +77,17 @@ export async function getYuandianSettings(): Promise<ResolvedYuandianSettings> {
 export async function saveYuandianSettings(input: {
   apiKey?: string;
   baseUrl?: string;
-  caseDetailHost?: string;
   clearKey?: boolean;
 }) {
   const current = await readStoredYuandianSettings();
   const next: StoredYuandianSettings = {
+    ...current,
     apiKeyCipher: input.clearKey
       ? null
       : input.apiKey
         ? encryptKey(input.apiKey)
         : current.apiKeyCipher,
-    baseUrl: input.baseUrl ?? current.baseUrl,
-    caseDetailHost: input.caseDetailHost ?? current.caseDetailHost
+    baseUrl: input.baseUrl ?? current.baseUrl
   };
 
   await prisma.systemSetting.upsert({

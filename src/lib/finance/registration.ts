@@ -22,7 +22,7 @@ export const billingRegistrationInput = z.object({
   if (!r.signedAt && r.installments.length) ctx.addIssue({code:"custom",path:["installments"],message:"草稿暂不生成应收，请签署时确认分期"});
 });
 export const receiptRegistrationInput = z.object({
-  matterId: id, billingId: id.optional(), amount: moneyInput, moneyKind: z.enum(moneyKinds),
+  matterId: id, billingId: id.optional(), invoiceId: id.optional(), amount: moneyInput, moneyKind: z.enum(moneyKinds),
   occurredAt: z.coerce.date().refine(d=>d<=new Date(),"实际发生日期不能在未来"), payerOrPayee: z.string().trim().max(80).optional(), note: z.string().trim().max(500).optional(),
 });
 export const billingSignInput = z.object({id, revision:z.number().int().nonnegative(), signedAt:z.coerce.date().refine(d=>d<=new Date(),"实际签署日期不能在未来"), installments:z.array(installmentInput).max(100)});

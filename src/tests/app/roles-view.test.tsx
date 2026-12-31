@@ -15,7 +15,9 @@ describe("角色管理界面", () => {
     fireEvent.click(screen.getByRole("button", { name: "新增角色" }));
     fireEvent.change(screen.getByLabelText("角色名称"), { target: { value: "档案管理员" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "查看归档" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "查看归档的数据范围" }), { target: { value: "TEAM" } });
+    const scopeTrigger = screen.getByRole("combobox", { name: "查看归档的数据范围" });
+    fireEvent.keyDown(scopeTrigger, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: "本人及当前团队" }));
     fireEvent.click(screen.getByRole("button", { name: "保存角色" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: "档案管理员", permissions: [{ permissionKey: "archive.read", scope: "TEAM" }] })));
     await waitFor(() => expect(refresh).toHaveBeenCalledOnce());

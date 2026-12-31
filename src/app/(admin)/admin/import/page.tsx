@@ -1,3 +1,4 @@
+import { approvalSettings } from "@/lib/approvals/service";
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth/session";
 import { canEnterAdminWorkspace } from "@/lib/auth/system-role";
@@ -8,10 +9,11 @@ export default async function MatterImportPage() {
   const session = await getSession();
   if (!session?.user) redirect("/login");
   if (!canEnterAdminWorkspace(session.user)) redirect("/settings/profile");
+  const previewOnly = (await approvalSettings()).enabled;
   return (
     <div className="space-y-5">
-      <AdminPageHeader title="批量导入" sub="下载模板填写后上传预览，校验通过再确认导入；导入会同步建档客户并触发冲突检索。" />
-      <MatterImportView />
+      <AdminPageHeader title="批量导入" sub={previewOnly ? "按事项审批已启用，仅可预览校验。正式立案请通过收案审批。" : "校验通过后可确认导入。"} />
+      <MatterImportView previewOnly={previewOnly} />
     </div>
   );
 }

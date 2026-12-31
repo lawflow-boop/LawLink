@@ -66,7 +66,7 @@ export function AnnouncementsView({
           暂无公告
         </p>
       ) : (
-        <ul className="space-y-2">
+        <ul className="card oa-library">
           {active.map((a) => {
             const canEdit = isManager || a.author.id === currentUserId;
             const expired = a.expiresAt && new Date(a.expiresAt) < new Date();

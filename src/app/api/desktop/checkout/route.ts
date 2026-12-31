@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
   const doc = await prisma.document.findFirst({ where: { id: documentId, deletedAt: null } });
   if (!doc) return NextResponse.json({ error: "材料不存在" }, { status: 404 });
   if (!doc.isLatest) return NextResponse.json({ error: "只能取最新版本" }, { status: 409 });
-  if (!await canReadDocument(session.user.id, doc)) {
+  if (!await canReadDocument(session.user.id, doc, "desktop")) {
     return NextResponse.json({ error: "无权访问" }, { status: 403 });
   }
 

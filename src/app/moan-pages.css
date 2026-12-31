@@ -60,7 +60,7 @@
 .mo-dash .hero-greet { position: relative; overflow: hidden;
     background: linear-gradient(135deg, #FFFFFF 0%, #F4F8F7 78%, #EBF2F1 100%);
     border: 1px solid var(--bd-hair); border-radius: var(--r-lg);
-    padding: 22px 24px 20px; box-shadow: var(--sh-card), var(--sh-inset); }
+    padding: 20px 24px 16px; box-shadow: var(--sh-card), var(--sh-inset); }
 .mo-dash .hero-greet::after { content: ""; position: absolute; top: -80px; right: -60px; width: 260px; height: 260px; border-radius: 50%;
     background: radial-gradient(circle, rgba(0,123,127,0.10), transparent 65%); pointer-events: none; }
 .mo-dash .greet-date { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--t-muted); margin-bottom: 10px; }
@@ -72,7 +72,7 @@
 .mo-dash .greet-sub b.warn { color: var(--red); }
 .mo-dash .greet-actions { display: flex; gap: 8px; position: relative; z-index: 1; }
 .mo-dash .hero-focus { position: relative; overflow: hidden; background: var(--bg-card);
-    border: 1px solid var(--bd-hair); border-radius: var(--r-lg); padding: 18px 20px;
+    border: 1px solid var(--bd-hair); border-radius: var(--r-lg); padding: 16px 20px;
     box-shadow: var(--sh-card), var(--sh-inset); display: flex; flex-direction: column; }
 .mo-dash .hero-focus::after { content: ""; position: absolute; top: -40px; right: -40px; width: 150px; height: 150px; border-radius: 50%;
     background: radial-gradient(circle, rgba(180,35,24,0.07), transparent 70%); pointer-events: none; }
@@ -85,7 +85,7 @@
 .mo-dash .focus-code { font-family: var(--font-mono); font-size: 10.5px; color: var(--t-muted); margin-top: 4px; }
 .mo-dash .focus-link { margin-top: auto; padding-top: 12px; font-size: 12px; font-weight: 550; color: var(--teal-deep); cursor: pointer; }
 .mo-dash .action-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
-.mo-dash .action-tile { display: flex; align-items: center; gap: 12px; padding: 14px 16px; cursor: pointer; }
+.mo-dash .action-tile { display: flex; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; }
 .mo-dash .action-tile:hover { box-shadow: var(--sh-hover); }
 .mo-dash .action-ic { width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .mo-dash .action-ic svg { width: 17px; height: 17px; }
@@ -148,17 +148,6 @@
 .mo-list .filter-btn .x { color: var(--teal-deep); }
 .mo-list .chips { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
 .mo-list .mtable th { background: #FAFBFA; }
-.mo-list .mtable tbody tr.spine-row { position: static; }
-.mo-list .mtable tbody tr.spine-row::before { content: none; }
-.mo-list .mtable tbody tr.spine-row > td:first-child { position: relative; }
-.mo-list .mtable tbody tr.spine-row > td:first-child::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px;
-    border-radius: 0 2px 2px 0; background: var(--bd-default); }
-.mo-list .mtable tbody tr.sp-green > td:first-child::before { background: var(--green); }
-.mo-list .mtable tbody tr.sp-blue  > td:first-child::before { background: var(--blue); }
-.mo-list .mtable tbody tr.sp-amber > td:first-child::before { background: var(--amber); }
-.mo-list .mtable tbody tr.sp-red   > td:first-child::before { background: var(--red); }
-.mo-list .mtable tbody tr.sp-teal  > td:first-child::before { background: var(--teal); }
-.mo-list .mtable tbody tr.sp-slate > td:first-child::before { background: var(--t-faint); }
 .mo-list .matter-name { font-weight: 600; font-size: 13px; letter-spacing: -0.005em; }
 .mo-list .matter-cause { font-size: 11px; color: var(--t-muted); margin-top: 2px; display: flex; align-items: center; gap: 5px; }
 .mo-list .matter-code { font-family: var(--font-mono); font-size: 11px; color: var(--t-muted); margin-top: 2px; }
@@ -181,7 +170,7 @@
 .mo-list .pg.active { background: var(--bg-card); border-color: var(--bd-subtle); box-shadow: var(--sh-card); color: var(--t-primary); font-weight: 600; }
 
 /* ---------- 04 案件工作台（04-matter-detail.html） ---------- */
-.mo-matter .ctx-head { padding: 18px 22px 16px; }
+.mo-matter .ctx-head { padding: 16px 22px 12px; }
 .mo-matter .ctx-top { display: flex; align-items: flex-start; gap: 16px; }
 .mo-matter .ctx-back { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--t-muted); cursor: pointer; margin-bottom: 10px; }
 .mo-matter .ctx-back:hover { color: var(--t-primary); }
@@ -195,7 +184,7 @@
 .mo-matter .ctx-meta .m .v.mono { font-weight: 500; }
 .mo-matter .ctx-actions { margin-left: auto; display: flex; gap: 8px; flex-shrink: 0; }
 .mo-matter .signal-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 0 0 14px; }
-.mo-matter .signal { padding: 13px 16px; display: flex; flex-direction: column; gap: 8px; }
+.mo-matter .signal { padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
 .mo-matter .signal.hot { border-color: var(--red-line); background: linear-gradient(180deg, #FFF, var(--red-bg) 160%); }
 .mo-matter .signal-label { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--t-muted); }
 .mo-matter .signal-main { display: flex; align-items: baseline; gap: 7px; }
@@ -203,7 +192,7 @@
 .mo-matter .signal-unit { font-size: 11px; color: var(--t-muted); }
 .mo-matter .signal-sub { font-size: 11px; color: var(--t-muted); }
 .mo-matter .signal-foot { font-size: 11px; color: var(--t-faint); display: flex; align-items: center; gap: 6px; }
-.mo-matter .chain-card { padding: 14px 20px 10px; margin-bottom: 14px; }
+.mo-matter .chain-card { padding: 12px 20px 10px; margin-bottom: 14px; }
 .mo-matter .chain-top { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .mo-matter .chain-top .t { font-size: 12.5px; font-weight: 650; }
 .mo-matter .prog-switch { margin-left: auto; display: flex; gap: 6px; }
@@ -265,11 +254,11 @@
 .mo-matter .fin-row .v { font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
 
 /* ---------- 05 新建收案（05-intake-wizard.html） ---------- */
-.mo-intake .bk-page { padding: 24px; max-width: 1200px; }
-.mo-intake .bk-row { display: flex; align-items: center; gap: 16px; padding: 13px 18px; border-bottom: 1px solid var(--bd-hair); position: relative; }
+.mo-intake .bk-page { padding: 20px 24px; max-width: 1200px; }
+.mo-intake .bk-row { display: flex; align-items: center; gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--bd-hair); position: relative; }
 .mo-intake .bk-title { font-size: 13px; font-weight: 600; }
 .mo-intake .intake-drawer { width: 780px; }
-.mo-intake .id-head { padding: 18px 24px 0; }
+.mo-intake .id-head { padding: 16px 24px 0; }
 .mo-intake .id-top { display: flex; align-items: center; gap: 12px; }
 .mo-intake .id-title { font-size: 17px; font-weight: 700; letter-spacing: -0.015em; }
 .mo-intake .id-close { margin-left: auto; }
@@ -286,13 +275,13 @@
 .mo-intake .id-progress { height: 3px; background: var(--bg-sunken); border-radius: 2px; overflow: hidden; margin-bottom: 4px; }
 .mo-intake .id-progress i { display: block; height: 100%; width: 38%; background: var(--teal); border-radius: 2px; }
 .mo-intake .id-hint { font-size: 11px; color: var(--t-faint); margin-bottom: 14px; display: flex; justify-content: space-between; }
-.mo-intake .id-body { flex: 1; overflow-y: auto; padding: 6px 24px 20px; background: var(--bg-canvas); }
+.mo-intake .id-body { flex: 1; overflow-y: auto; padding: 6px 24px 16px; background: var(--bg-canvas); }
 .mo-intake .fsec { background: var(--bg-card); border: 1px solid var(--bd-hair); border-radius: var(--r-lg); margin-bottom: 14px; overflow: hidden; box-shadow: var(--sh-card); }
 .mo-intake .fsec-head { padding: 12px 18px 10px; display: flex; align-items: center; gap: 8px; }
 .mo-intake .fsec-head .t { font-size: 13px; font-weight: 650; }
 .mo-intake .fsec-head .req { font-size: 11px; color: var(--t-faint); }
 .mo-intake .fsec-head .aside { margin-left: auto; }
-.mo-intake .fsec-body { padding: 4px 18px 16px; }
+.mo-intake .fsec-body { padding: 4px 18px 12px; }
 .mo-intake .frow { display: flex; gap: 12px; margin-bottom: 12px; }
 .mo-intake .fitem { flex: 1; min-width: 0; }
 .mo-intake .flabel { display: block; font-size: 12px; font-weight: 600; color: var(--t-secondary); margin-bottom: 6px; }
@@ -321,14 +310,14 @@
     display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; }
 .mo-intake .entity-name { font-size: 13px; font-weight: 600; }
 .mo-intake .entity-meta { font-size: 11px; color: var(--t-muted); margin-top: 2px; font-family: var(--font-mono); }
-.mo-intake .id-foot { padding: 13px 24px; border-top: 1px solid var(--bd-hair); display: flex; align-items: center; gap: 10px; background: var(--bg-card); }
+.mo-intake .id-foot { padding: 12px 24px; border-top: 1px solid var(--bd-hair); display: flex; align-items: center; gap: 10px; background: var(--bg-card); }
 .mo-intake .ai-note { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--violet); margin-left: auto; }
 
 /* ---------- 06 冲突检索（06-conflict-check.html） ---------- */
 .mo-conflict .page-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 16px; }
 .mo-conflict .ph-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 4px; }
 .mo-conflict .ph-sub { font-size: 12.5px; color: var(--t-muted); max-width: 640px; line-height: 1.6; }
-.mo-conflict .subject { display: flex; gap: 13px; padding: 14px 16px; align-items: flex-start; }
+.mo-conflict .subject { display: flex; gap: 13px; padding: 12px 16px; align-items: flex-start; }
 .mo-conflict .subject + .subject { border-top: 1px solid var(--bd-hair); }
 .mo-conflict .sub-logo { width: 38px; height: 38px; border-radius: 9px; flex-shrink: 0;
     display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 14px; }
@@ -340,10 +329,10 @@
 .mo-conflict .sub-field .v.mask { background: var(--bg-sunken); border-radius: 4px; padding: 0 6px; }
 .mo-conflict .id-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; padding: 2px 8px; border-radius: var(--r-full);
     background: var(--teal-soft); color: var(--teal-deep); font-weight: 550; }
-.mo-conflict .run-bar { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.mo-conflict .run-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
 .mo-conflict .run-note { font-size: 11.5px; color: var(--t-muted); display: flex; align-items: center; gap: 6px; }
 .mo-conflict .risk-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0; }
-.mo-conflict .risk-cell { padding: 13px 16px; display: flex; align-items: center; gap: 12px; }
+.mo-conflict .risk-cell { padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
 .mo-conflict .risk-cell .rn { font-family: var(--font-mono); font-size: 22px; font-weight: 650; line-height: 1; }
 .mo-conflict .risk-cell .rl { font-size: 11.5px; color: var(--t-muted); margin-top: 3px; }
 .mo-conflict .risk-ic { width: 32px; height: 32px; border-radius: 9px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
@@ -369,14 +358,14 @@
 .mo-conflict .concl-opt.sel .radio { border-color: var(--teal); border-width: 4.5px; }
 .mo-conflict .concl-opt .t { font-size: 12.75px; font-weight: 600; }
 .mo-conflict .concl-opt .d { font-size: 11.5px; color: var(--t-muted); margin-top: 2px; }
-.mo-conflict .side-note { display: flex; gap: 9px; padding: 13px 15px; font-size: 11.5px; color: var(--t-muted); line-height: 1.7; background: var(--bg-sunken); border-radius: var(--r-lg); }
+.mo-conflict .side-note { display: flex; gap: 9px; padding: 12px 15px; font-size: 11.5px; color: var(--t-muted); line-height: 1.7; background: var(--bg-sunken); border-radius: var(--r-lg); }
 .mo-conflict .side-note svg { width: 15px; height: 15px; flex-shrink: 0; margin-top: 1px; color: var(--t-muted); }
 
 /* ---------- 07 审批审阅（07-approvals.html） ---------- */
-.mo-approval .bk { padding: 24px; max-width: 1240px; }
-.mo-approval .bk-row { display: flex; align-items: center; gap: 14px; padding: 13px 18px; border-bottom: 1px solid var(--bd-hair); }
+.mo-approval .bk { padding: 20px 24px; max-width: 1240px; }
+.mo-approval .bk-row { display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--bd-hair); }
 .mo-approval .review { width: 1120px; max-height: calc(100vh - 56px); left: 50%; top: 28px; transform: translateX(-50%); }
-.mo-approval .rv-head { padding: 18px 22px 14px; border-bottom: 1px solid var(--bd-hair); }
+.mo-approval .rv-head { padding: 16px 22px 12px; border-bottom: 1px solid var(--bd-hair); }
 .mo-approval .rv-top { display: flex; align-items: flex-start; gap: 14px; }
 .mo-approval .rv-title { font-size: 17px; font-weight: 700; letter-spacing: -0.015em; }
 .mo-approval .rv-code { font-family: var(--font-mono); font-size: 11.5px; color: var(--t-muted); margin-top: 3px; }
@@ -387,7 +376,7 @@
 .mo-approval .rv-summary .s .v.mono { font-family: var(--font-mono); font-weight: 600; }
 .mo-approval .rv-alert { display: flex; align-items: center; gap: 7px; margin-left: auto; font-size: 11.5px; color: var(--amber); font-weight: 550; }
 .mo-approval .rv-body { display: grid; grid-template-columns: 1fr 312px; flex: 1; min-height: 0; }
-.mo-approval .rv-main { overflow-y: auto; padding: 0 0 18px; border-right: 1px solid var(--bd-hair); background: var(--bg-canvas); }
+.mo-approval .rv-main { overflow-y: auto; padding: 0 0 16px; border-right: 1px solid var(--bd-hair); background: var(--bg-canvas); }
 .mo-approval .rv-main .tabs { padding: 0 20px; background: var(--bg-card); }
 .mo-approval .rv-section { background: var(--bg-card); border-radius: var(--r-lg); margin: 14px 20px 0; border: 1px solid var(--bd-hair); box-shadow: var(--sh-card); overflow: hidden; }
 .mo-approval .rv-sec-head { padding: 11px 15px; border-bottom: 1px solid var(--bd-hair); font-size: 12.5px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
@@ -417,8 +406,8 @@
 .mo-approval .conf-sum .cs-d { font-size: 11.5px; color: var(--t-muted); margin-top: 2px; line-height: 1.6; }
 .mo-approval .conf-sum .link { margin-left: auto; font-size: 11.5px; color: var(--teal-deep); font-weight: 550; cursor: pointer; flex-shrink: 0; }
 .mo-approval .rv-side { background: var(--bg-card); display: flex; flex-direction: column; }
-.mo-approval .rv-side-head { padding: 13px 18px; border-bottom: 1px solid var(--bd-hair); font-size: 13px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
-.mo-approval .rv-side-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
+.mo-approval .rv-side-head { padding: 12px 18px; border-bottom: 1px solid var(--bd-hair); font-size: 13px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
+.mo-approval .rv-side-body { padding: 12px 18px; overflow-y: auto; flex: 1; }
 .mo-approval .status-line { display: flex; align-items: center; gap: 9px; padding: 10px 12px; border-radius: 10px; background: var(--amber-bg); border: 1px solid var(--amber-line); }
 .mo-approval .status-line .t { font-size: 12.5px; font-weight: 650; color: #7A5205; }
 .mo-approval .status-line .d { font-size: 11px; color: #8A6420; margin-top: 1px; }
@@ -428,7 +417,7 @@
 .mo-approval .op-check .box { width: 15px; height: 15px; border-radius: 4px; border: 1.4px solid var(--bd-strong); flex-shrink: 0; margin-top: 2px; }
 .mo-approval .op-check .box.checked { background: var(--teal); border-color: var(--teal); display: flex; align-items: center; justify-content: center; color: #fff; }
 .mo-approval .op-check .box.checked svg { width: 9px; height: 9px; }
-.mo-approval .rv-side-foot { padding: 14px 18px 18px; border-top: 1px solid var(--bd-hair); display: flex; flex-direction: column; gap: 8px; }
+.mo-approval .rv-side-foot { padding: 12px 18px 16px; border-top: 1px solid var(--bd-hair); display: flex; flex-direction: column; gap: 8px; }
 .mo-approval .side-note { display: flex; gap: 8px; font-size: 11px; color: var(--t-muted); line-height: 1.65; background: var(--bg-sunken); border-radius: 9px; padding: 9px 11px; }
 .mo-approval .side-note svg { width: 13px; height: 13px; flex-shrink: 0; margin-top: 1px; }
 
@@ -437,7 +426,7 @@
 .mo-finance .ph-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 4px; }
 .mo-finance .ph-sub { font-size: 12.5px; color: var(--t-muted); }
 .mo-finance .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
-.mo-finance .kpi-card { padding: 15px 17px; }
+.mo-finance .kpi-card { padding: 12px 17px; }
 .mo-finance .kpi-top { display: flex; align-items: flex-start; justify-content: space-between; }
 .mo-finance .fin-tabs { margin-bottom: 14px; }
 .mo-finance .fin-grid { display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; margin-bottom: 14px; }
@@ -492,7 +481,7 @@
 .mo-schedule .today-item .tm { font-size: 11px; color: var(--t-muted); margin-top: 2px; }
 
 /* ---------- 10 客户详情（10-clients.html） ---------- */
-.mo-client .merge-banner { display: flex; gap: 13px; padding: 14px 18px; border-radius: var(--r-lg); margin-bottom: 14px;
+.mo-client .merge-banner { display: flex; gap: 13px; padding: 12px 18px; border-radius: var(--r-lg); margin-bottom: 14px;
     background: linear-gradient(180deg, #FFFDF6, var(--amber-bg)); border: 1px solid var(--amber-line);
     align-items: center; box-shadow: var(--sh-card); }
 .mo-client .merge-banner .ic-wrap { width: 34px; height: 34px; border-radius: 9px; background: #fff; border: 1px solid var(--amber-line); color: var(--amber); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
@@ -500,14 +489,14 @@
 .mo-client .merge-t { font-size: 13px; font-weight: 650; color: #7A5205; }
 .mo-client .merge-d { font-size: 12px; color: #8A6420; margin-top: 2px; line-height: 1.6; }
 .mo-client .merge-d .mono { font-weight: 600; }
-.mo-client .client-hero { padding: 20px 22px 18px; margin-bottom: 14px; }
+.mo-client .client-hero { padding: 16px 22px 16px; margin-bottom: 14px; }
 .mo-client .ch-top { display: flex; gap: 16px; align-items: flex-start; }
 .mo-client .ch-logo { width: 52px; height: 52px; border-radius: 13px; background: linear-gradient(150deg, #16324F, var(--navy) 60%, #0C1927);
     color: #fff; display: flex; align-items: center; justify-content: center; font-size: 20px; font-weight: 700; flex-shrink: 0;
     box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08), var(--sh-card); }
 .mo-client .ch-name { font-size: 20px; font-weight: 700; letter-spacing: -0.015em; }
 .mo-client .ch-badges { display: flex; gap: 6px; margin-top: 7px; align-items: center; flex-wrap: wrap; }
-.mo-client .ch-meta { display: flex; gap: 22px; margin-top: 13px; padding-top: 13px; border-top: 1px solid var(--bd-hair); flex-wrap: wrap; }
+.mo-client .ch-meta { display: flex; gap: 22px; margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--bd-hair); flex-wrap: wrap; }
 .mo-client .ch-meta .m { display: flex; align-items: baseline; gap: 7px; font-size: 12px; }
 .mo-client .ch-meta .m .k { color: var(--t-muted); }
 .mo-client .ch-meta .m .v { font-weight: 600; }
@@ -520,7 +509,6 @@
 .mo-client .mrow { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-bottom: 1px solid var(--bd-hair); position: relative; cursor: pointer; }
 .mo-client .mrow:last-child { border-bottom: none; }
 .mo-client .mrow:hover { background: var(--bg-hover); }
-.mo-client .mrow::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 0 2px 2px 0; }
 .mo-client .mr-name { font-size: 12.75px; font-weight: 600; }
 .mo-client .mr-meta { font-size: 11px; color: var(--t-muted); margin-top: 2px; }
 .mo-client .mr-money { margin-left: auto; font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; flex-shrink: 0; }
@@ -528,7 +516,7 @@
 .mo-client .contact:last-child { border-bottom: none; }
 .mo-client .ct-name { font-size: 12.75px; font-weight: 600; }
 .mo-client .ct-meta { font-size: 11px; color: var(--t-muted); margin-top: 2px; font-family: var(--font-mono); }
-.mo-client .src-bars { padding: 12px 16px 14px; }
+.mo-client .src-bars { padding: 12px 16px 12px; }
 .mo-client .src-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .mo-client .src-bar:last-child { margin-bottom: 0; }
 .mo-client .src-bar .n { font-size: 12px; color: var(--t-secondary); width: 70px; flex-shrink: 0; }
@@ -538,7 +526,7 @@
 
 /* ---------- 11 全局搜索（11-global-search.html） ---------- */
 .mo-search .palette { width: 700px; max-height: calc(100vh - 120px); left: 50%; top: 90px; transform: translateX(-50%); }
-.mo-search .gs-input { display: flex; align-items: center; gap: 12px; padding: 15px 18px; border-bottom: 1px solid var(--bd-hair); }
+.mo-search .gs-input { display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--bd-hair); }
 .mo-search .gs-input svg { width: 18px; height: 18px; color: var(--t-muted); flex-shrink: 0; }
 .mo-search .gs-input .q { font-size: 16px; font-weight: 500; flex: 1; }
 .mo-search .gs-caret { width: 1.5px; height: 20px; background: var(--teal); display: inline-block; }
@@ -550,7 +538,7 @@
 .mo-search .gs-body { overflow-y: auto; padding: 6px 0 10px; }
 .mo-search .gs-group { padding: 9px 16px 4px; font-size: 10.5px; font-weight: 650; letter-spacing: 0.06em; color: var(--t-faint); text-transform: uppercase; display: flex; align-items: center; gap: 7px; }
 .mo-search .gs-item { display: flex; gap: 12px; padding: 9px 16px; cursor: pointer; align-items: flex-start; }
-.mo-search .gs-item:hover, .mo-search .gs-item.sel { background: var(--bg-hover); box-shadow: inset 2px 0 0 var(--teal); }
+.mo-search .gs-item:hover, .mo-search .gs-item.sel { background: var(--bg-hover); }
 .mo-search .gs-ic { width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; margin-top: 1px; }
 .mo-search .gs-ic svg { width: 14px; height: 14px; }
 .mo-search .gi-blue { background: var(--blue-bg);   color: var(--blue); }
@@ -580,7 +568,7 @@
 .mo-rules .ph-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; margin: 0; }
 .mo-rules .ph-sub { font-size: 12.5px; color: var(--t-muted); margin-top: 4px; max-width: 640px; line-height: 1.6; }
 .mo-rules .flow-strip { display: grid; grid-template-columns: 1fr 28px 1fr 28px 1fr; gap: 0; align-items: stretch; margin-bottom: 16px; }
-.mo-rules .flow-card { padding: 14px 16px; display: flex; gap: 12px; align-items: flex-start; }
+.mo-rules .flow-card { padding: 12px 16px; display: flex; gap: 12px; align-items: flex-start; }
 .mo-rules .flow-ic { width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
 .mo-rules .flow-ic svg { width: 16px; height: 16px; }
 .mo-rules .flow-t { font-size: 12.75px; font-weight: 650; }
@@ -615,7 +603,7 @@
 /* 07 审阅窗口 · 实现补充：Radix 弹窗内的滚动与窄屏堆叠 */
 .mo-approval .rv-body { overflow: hidden; }
 .mo-approval .rv-main { min-height: 0; }
-.mo-approval .rv-main [role="tabpanel"] { overflow-y: auto; padding-bottom: 18px; }
+.mo-approval .rv-main [role="tabpanel"] { overflow-y: auto; padding-bottom: 16px; }
 .mo-approval .rv-main .tabs { flex-shrink: 0; height: auto; }
 .mo-approval .rv-side { min-height: 0; }
 .mo-approval .op-area { resize: vertical; outline: none; }
@@ -632,6 +620,13 @@
   .mo-approval .rv-alert { margin-left: 0; }
 }
 .mo-list-row { display: flex; align-items: center; gap: 14px; padding: 12px 18px 12px 22px; border-bottom: 1px solid var(--bd-hair); width: 100%; text-align: left; background: transparent; transition: background .12s; font-family: inherit; }
+.mo-list-row.approval-work-row .rm { font-size: 12px; }
+@media (max-width: 640px) {
+  .mo-list-row.approval-work-row { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 8px; padding: 10px 12px; }
+  .approval-work-row > div { grid-column: 1 / -1; grid-row: 2; }
+  .approval-work-row .rt, .approval-work-row .rm { white-space: normal; overflow-wrap: anywhere; }
+  .approval-work-row > .badge { justify-self: start; }
+}
 .mo-list-row:last-child { border-bottom: none; }
 .mo-list-row:hover { background: var(--bg-hover); }
 .mo-list-row .rt { font-size: 13px; font-weight: 600; color: var(--t-primary); }
@@ -650,7 +645,7 @@
   .mo-intake .fitem { max-width: none !important; }
   .mo-intake .id-step .lbl { display: none; }
   .mo-intake .id-head, .mo-intake .id-foot { padding-left: 16px; padding-right: 16px; }
-  .mo-intake .id-body { padding: 6px 12px 16px; }
+  .mo-intake .id-body { padding: 6px 12px 12px; }
 }
 
 /* 02 工作台 · 实现补充：Link 容器与窄屏堆叠 */
@@ -662,13 +657,20 @@
   .mo-dash .action-grid { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 560px) {
-  .mo-dash .action-grid { grid-template-columns: 1fr; }
+  .mo-dash .action-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .mo-dash .action-tile { gap: 8px; padding: 10px; overflow-wrap: anywhere; }
+  .mo-dash .action-ic { width: 26px; height: 26px; }
+  .mo-dash .action-arrow { display: none; }
+  .mo-dash .action-num { font-size: 17px; }
+  .mo-dash .main-grid > .desk-queue { grid-row: 1; }
+  .mo-dash .desk-queue .panel-head { padding-inline: 12px; }
+  .mo-dash .desk-queue .segmented { flex-wrap: wrap; }
+  .mo-dash .desk-queue .segmented .seg { min-height: 32px; }
   .mo-dash .greet-actions { flex-wrap: wrap; }
 }
 
 /* 08 财务 · 实现补充 */
-.mo-finance .kpi-grid > .card { padding: 15px 17px; }
-.mo-finance .mo-table tbody tr[data-spine="violet"] > td:first-child::before { background: var(--violet); }
+.mo-finance .kpi-grid > .card { padding: 12px 17px; }
 @media (max-width: 1180px) { .mo-finance .kpi-grid { grid-template-columns: repeat(2, 1fr) !important; } .mo-finance .fin-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 560px) { .mo-finance .kpi-grid { grid-template-columns: 1fr !important; } }
 
@@ -681,11 +683,29 @@
 @media (max-width: 720px) { .mo-schedule .cell { min-height: 72px; padding: 5px; } .mo-schedule .ev .t { display: none; } }
 .mo-schedule .cells, .mo-schedule .dow { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .mo-schedule .cell { min-width: 0; }
+.mo-schedule .week-cells .cell { min-height: 420px; }
+.mo-schedule .week-date, .mo-schedule .cal-day-count { display: none; }
+@media (max-width: 720px) {
+  .mo-schedule .week-days, .mo-schedule .cal-out-month,
+  .mo-schedule .cells:not(.week-cells) .ev, .mo-schedule .cells:not(.week-cells) button.more { display: none; }
+  .mo-schedule .cal-day-count {
+    display: block; margin-top: 4px; width: 100%; padding: 5px 0; border-radius: 5px;
+    background: var(--teal-soft); color: var(--teal-deep); font-size: 12px; font-weight: 600;
+  }
+  .mo-schedule .cal-day-count[data-hearing="true"] { color: var(--blue); background: var(--blue-bg); }
+  .mo-schedule .cal-day-count[data-risk="true"] { color: var(--red); background: var(--red-bg); }
+  .mo-schedule .cal-day-head button, .mo-schedule .week-cells .more { opacity: 1; }
+  .mo-schedule .week-cells { display: block; }
+  .mo-schedule .week-date { display: inline; }
+  .mo-schedule .week-cells .cell { min-height: auto; padding: 8px 12px; border-right: 0; }
+  .mo-schedule .week-cells .ev { font-size: 13px; padding: 7px 8px; }
+  .mo-schedule .week-cells .ev .t { display: inline; font-size: 12px; }
+  .mo-schedule .week-cells .more { font-size: 12px; margin-top: 0; }
+}
 
 /* 10 客户详情 · 实现补充 */
 .mo-client .mo-back { margin-bottom: 10px; }
 .mo-client a.mrow:hover .mr-name { color: var(--teal-deep); }
-.mo-client .mrow.mo-spine::before { top: 9px; bottom: 9px; }
 @media (max-width: 1100px) { .mo-client .ch-stats { margin-left: 0; width: 100%; } .mo-client .ch-stat:first-child { padding-left: 0; } .mo-client .ch-stat { text-align: left; } }
 /* 05 收案 · 实现补充：全局 .cd（倒计时）padding 会把 chip 圆点拉成椭圆 */
 .mo-intake .chip .cd { padding: 0; margin-left: 0; flex-shrink: 0; }
@@ -722,7 +742,7 @@
 @media (max-width: 720px) {
   .mo-matter .ctx-top { flex-wrap: wrap; }
   .mo-matter .ctx-actions { margin-left: 0; flex-wrap: wrap; order: -1; width: 100%; }
-  .mo-matter .ctx-head { padding: 14px 16px; }
+  .mo-matter .ctx-head { padding: 12px 16px; }
   .mo-matter .ctx-title { font-size: 20px; }
   .mo-matter .signal-strip, .mo-conflict .risk-strip { grid-template-columns: repeat(2, 1fr); }
 }
@@ -738,96 +758,326 @@
 .mo-matter .ws-grid > * { min-width: 0; }
 
 /* ==================================================================
-   案件详情「案卷工作台」（docs/UI-MATTER-DOSSIER-PLAN.md）
+   案件详情「案卷工作台」· 方案 A：白底青脊卷宗卡 + 卡内程序底栏（2026-12-25）
    ================================================================== */
-.mo-dossier .dos-head { padding: 0; overflow: hidden; }
-.mo-dossier .dos-head-top { display: flex; align-items: flex-start; gap: 16px; padding: 16px 22px 14px; }
-.mo-dossier .dos-eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 11.5px; color: var(--t-muted); }
-.mo-dossier .dos-eyebrow .ctx-back { margin: 0 4px 0 0; }
-.mo-dossier .dos-eyebrow .code { font-family: var(--font-mono); color: var(--t-secondary); font-variant-numeric: tabular-nums; }
-.mo-dossier .dos-title { margin: 8px 0 0; font-size: 24px; text-wrap: balance; }
-.mo-dossier .dos-head .ctx-badges .mono { font-family: var(--font-mono); margin-left: 3px; }
+.mo-dossier .dos-head {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  background: #FFFFFF;
+  border: 1px solid #DCE3E1;
+  border-radius: 12px;
+  color: var(--t-primary);
+  box-shadow: 0 1px 2px rgba(16, 32, 36, 0.04);
+}
 
-.mo-dossier .dos-versus { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, 0.95fr); border-top: 1px solid var(--bd-hair); background: #F6F8F7; }
-.mo-dossier .dos-versus.plain { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.mo-dossier .dos-versus .side { padding: 11px 22px 12px; min-width: 0; }
-.mo-dossier .dos-versus .side + .side { border-left: 1px solid var(--bd-hair); }
-.mo-dossier .dos-versus.plain .side + .side, .mo-dossier .dos-versus .vs + .side { border-left: 1px solid var(--bd-hair); }
-.mo-dossier .dos-versus .role { font-size: 11px; color: var(--t-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mo-dossier .dos-versus .ours .role { color: var(--teal-deep); font-weight: 600; }
-.mo-dossier .dos-versus .who { font-size: 14px; font-weight: 650; color: var(--t-primary); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mo-dossier .dos-versus .court .who { font-size: 13px; }
-.mo-dossier .dos-versus .who.mono { font-family: var(--font-mono); font-size: 13px; }
-.mo-dossier .dos-versus .sub { font-size: 11.5px; color: var(--t-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mo-dossier .dos-versus .sub.mono { font-family: var(--font-mono); }
-.mo-dossier .dos-versus .vs { display: flex; align-items: center; padding: 0 8px; border-left: 1px solid var(--bd-hair); font-family: var(--font-sans); font-size: 15px; color: var(--t-faint); }
+.mo-dossier .dos-head-main {
+  padding: 12px 20px 12px;
+}
+.mo-dossier .dos-crumb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.mo-dossier .dos-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--t-muted);
+}
+.mo-dossier .dos-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: #4E5E63;
+  font-size: 12px;
+  font-weight: 500;
+  transition: color 140ms var(--ease-out);
+}
+.mo-dossier .dos-code-tag {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: #55666B;
+  background: #F1F4F3;
+  padding: 1px 7px;
+  border-radius: 5px;
+  line-height: 1.55;
+}
+.mo-dossier .dos-cat-tag {
+  font-size: 11.5px;
+  color: var(--teal);
+  background: #E6F3F3;
+  padding: 1px 8px;
+  border-radius: 5px;
+  font-weight: 500;
+  line-height: 1.55;
+}
+.mo-dossier .dos-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mo-dossier .dos-badges .mono {
+  font-family: var(--font-mono);
+  margin-left: 3px;
+}
+.mo-dossier .dos-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.mo-dossier .btn-tonal-teal {
+  background: #E6F3F3;
+  border-color: #B6DCDE;
+  color: #006266;
+  box-shadow: none;
+}
+.mo-dossier .dos-head .dos-title {
+  margin: 8px 0 0;
+  font-family: var(--font-sans);
+  font-size: 19.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: #132024;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.mo-dossier .dos-parties-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 13px;
+  color: #132024;
+}
+.mo-dossier .dos-party-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.mo-dossier .dos-party-k {
+  color: #7C8B90;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.mo-dossier .dos-party-v {
+  color: #132024;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mo-dossier .dos-party-v.strong {
+  font-weight: 600;
+}
+.mo-dossier .dos-party-v.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.mo-dossier .dos-party-sep {
+  width: 1px;
+  height: 12px;
+  background: #DCE3E1;
+  flex-shrink: 0;
+}
+.mo-dossier .dos-meta-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #4E5E63;
+}
+.mo-dossier .dos-meta-inline .k {
+  color: #7C8B90;
+  margin-right: 4px;
+}
+.mo-dossier .dos-meta-inline .mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
+  color: #132024;
+}
 
-/* 程序栏：浅色程序卡片 */
-.mo-dossier .dos-head-top { padding-bottom: 16px; }
-.mo-dossier .dos-sides { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 8px; font-size: 13px; }
-.mo-dossier .dos-sides .k { font-size: 11.5px; color: var(--t-muted); }
-.mo-dossier .dos-sides .v { font-weight: 600; color: var(--t-primary); margin-right: 12px; }
-.mo-dossier .dos-sides .v.mono { font-family: var(--font-mono); font-weight: 500; }
-.mo-dossier .dos-procs { margin-top: 14px; }
-.mo-dossier .dos-procs-h { display: flex; align-items: baseline; gap: 10px; margin: 0 2px 8px; }
-.mo-dossier .dos-procs-h .t { font-size: 13px; font-weight: 650; }
-.mo-dossier .dos-procs-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 10px; }
-.mo-dossier .dos-proc { position: relative; display: flex; background: var(--bg-card); border: 1px solid var(--bd-subtle); border-radius: var(--r-lg); box-shadow: var(--sh-card); transition: border-color .15s, box-shadow .15s; }
-.mo-dossier .dos-proc:hover { border-color: var(--bd-strong); box-shadow: var(--sh-hover); }
-.mo-dossier .dos-proc.on { border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
-.mo-dossier .dos-proc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 11px 14px 12px; text-align: left; background: none; border: 0; cursor: pointer; border-radius: var(--r-lg); color: inherit; }
-.mo-dossier .dos-proc-main:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
-.mo-dossier .dos-proc-main .top { display: flex; align-items: center; gap: 8px; padding-right: 18px; }
-.mo-dossier .dos-proc-main .nm { font-family: var(--font-sans); font-size: 15px; font-weight: 700; color: var(--t-primary); }
-.mo-dossier .dos-proc.on .dos-proc-main .nm { color: var(--teal-deep); }
-.mo-dossier .dos-proc-main .no { font-family: var(--font-mono); font-size: 12px; color: var(--t-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mo-dossier .dos-proc-main .ag { font-size: 11.5px; color: var(--t-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mo-dossier .dos-proc-del { position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: none; color: var(--t-faint); cursor: pointer; opacity: 0; }
-.mo-dossier .dos-proc:hover .dos-proc-del, .mo-dossier .dos-proc-del:focus-visible { opacity: 1; }
-.mo-dossier .dos-proc-del:hover { background: var(--red-bg); color: var(--red); }
-.mo-dossier .dos-proc.add { flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 76px; border-style: dashed; box-shadow: none; background: transparent; color: var(--teal-deep); font-size: 13px; font-weight: 600; cursor: pointer; }
-.mo-dossier .dos-proc.add:hover { background: var(--teal-soft); border-color: var(--teal-line); }
+/* 下层：卡内内嵌浅灰程序切换底栏 */
+.mo-dossier .dos-proc-strip {
+  background: #F8FAFA;
+  border-top: 1px solid #E7ECEB;
+  padding: 10px 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+.mo-dossier .dos-proc-strip-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #7C8B90;
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+.mo-dossier .dos-proc-strip-list {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.mo-dossier .dos-proc-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  background: #FFFFFF;
+  border: 1px solid #DCE3E1;
+  border-radius: 9px;
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+.mo-dossier .dos-proc-pill.on {
+  border: 1.5px solid var(--teal);
+  box-shadow: 0 1px 2px rgba(0, 123, 127, 0.08);
+}
+.mo-dossier .dos-proc-pill-static {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  max-width: 100%;
+  padding: 6px 12px;
+}
+.mo-dossier .dos-proc-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  max-width: 100%;
+  padding: 6px 12px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform var(--motion-press, 100ms) var(--ease-out);
+}
+.mo-dossier .dos-proc-pill-btn:active {
+  transform: scale(0.985);
+}
+.mo-dossier .dos-proc-pill-btn:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 1px;
+}
+.mo-dossier .dos-proc-pill.has-del .dos-proc-pill-btn {
+  padding-right: 4px;
+}
+.mo-dossier .dos-proc-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: #132024;
+  white-space: nowrap;
+}
+.mo-dossier .dos-proc-pill.on .dos-proc-name {
+  color: var(--teal-deep);
+}
+.mo-dossier .dos-proc-state {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #EEF1F0;
+  color: #4A5560;
+  font-weight: 600;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+.mo-dossier .dos-proc-state.is-in_progress {
+  background: #E6F3F3;
+  color: var(--teal);
+}
+.mo-dossier .dos-proc-state.is-suspended {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+.mo-dossier .dos-proc-meta {
+  font-size: 12px;
+  color: #4E5E63;
+  border-left: 1px solid #E3E9E8;
+  padding-left: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mo-dossier .dos-proc-pill-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t-faint);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.6;
+  transition: opacity 140ms var(--ease-out), background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.mo-dossier .dos-proc-pill-del:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--teal);
+}
+.mo-dossier .dos-proc-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px dashed #B9C8C6;
+  background: rgba(255, 255, 255, 0.6);
+  color: #3E5458;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform var(--motion-press, 100ms) var(--ease-out);
+}
+.mo-dossier .dos-proc-add:active {
+  transform: scale(0.985);
+}
+.mo-dossier .dos-proc-add:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 1px;
+}
+.mo-dossier .dos-proc-add-hint {
+  color: #7C8B90;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mo-dossier .dos-back-link:hover { color: var(--teal); }
+  .mo-dossier .btn-tonal-teal:hover { background: #D7ECEC; border-color: #96C9CC; color: #004E52; }
+  .mo-dossier .dos-proc-pill:not(.on):hover { border-color: #9EC5C6; background: #FCFDFD; }
+  .mo-dossier .dos-proc-pill:hover .dos-proc-pill-del { opacity: 1; }
+  .mo-dossier .dos-proc-pill-del:hover { background: var(--red-bg); color: var(--red); }
+  .mo-dossier .dos-proc-add:hover { border-color: var(--teal); background: #E6F3F3; color: #006266; }
+  .mo-dossier .dos-proc-add:hover .dos-proc-add-hint { color: #006266; }
+}
 
 /* 环节线（浅色） */
-.mo-dossier .dos-line { padding: 12px 16px 8px; }
-.mo-dossier .dos-line-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
-.mo-dossier .dos-line-head .t { font-size: 13px; font-weight: 650; }
-.mo-dossier .dos-rail-scroll { overflow-x: auto; margin: 4px -6px 0; padding: 0 6px; }
-.mo-dossier .dos-rail-track { display: grid; list-style: none; margin: 0; padding: 0; min-width: min-content; }
-.mo-dossier .dos-node { position: relative; text-align: center; min-width: 0; }
-.mo-dossier .dos-node::before { content: ""; position: absolute; top: 31px; left: 0; right: 0; height: 2px; background: var(--bd-subtle); }
-.mo-dossier .dos-node:first-child::before { left: 50%; }
-.mo-dossier .dos-node:last-child::before { right: 50%; }
-.mo-dossier .dos-node.done::before, .mo-dossier .dos-node.passed::before { background: var(--teal); }
-.mo-dossier .dos-node.cur::before { background: linear-gradient(90deg, var(--teal) 50%, var(--bd-subtle) 50%); }
-.mo-dossier .dos-node.add::before { background: repeating-linear-gradient(90deg, var(--bd-subtle) 0 4px, transparent 4px 8px); }
-.mo-dossier .dos-flag-slot { display: block; height: 19px; }
-.mo-dossier .dos-flag { display: inline-block; font-size: 10.5px; font-weight: 600; line-height: 17px; padding: 0 6px; border-radius: 4px; white-space: nowrap; }
-.mo-dossier .dos-flag.red { background: var(--red-bg); color: var(--red); }
-.mo-dossier .dos-flag.amber { background: var(--amber-bg); color: var(--amber); }
-.mo-dossier .dos-flag.blue { background: var(--blue-bg); color: var(--blue); }
-.mo-dossier .dos-flag.now { background: var(--teal-soft); color: var(--teal-deep); }
-.mo-dossier .dos-node-btn { position: relative; display: flex; flex-direction: column; align-items: center; width: 100%; padding: 4px 4px 6px; background: none; border: 0; color: inherit; cursor: pointer; border-radius: 8px; }
-.mo-dossier .dos-node-btn:hover { background: var(--bg-hover); }
-.mo-dossier .dos-node-btn:focus-visible { outline: 2px solid var(--teal); outline-offset: 0; }
-.mo-dossier .dos-node .pin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--bd-strong); background: var(--bg-card); display: flex; align-items: center; justify-content: center; color: #fff; }
-.mo-dossier .dos-node .pin svg { width: 9px; height: 9px; }
-.mo-dossier .dos-node.done .pin { background: var(--teal); border-color: var(--teal); }
-.mo-dossier .dos-node.risk .pin { border-color: var(--amber); }
-.mo-dossier .dos-node.cur .pin { width: 18px; height: 18px; margin-top: -2px; margin-bottom: -2px; background: #fff; border: 4px solid var(--teal); box-shadow: 0 0 0 4px var(--teal-soft); }
-.mo-dossier .dos-node.add .pin { width: 18px; height: 18px; margin: -2px 0; border: 1.5px dashed var(--teal); color: var(--teal-deep); background: var(--bg-card); }
-.mo-dossier .dos-node.add .pin svg { width: 11px; height: 11px; }
-.mo-dossier .dos-node.add .nm { color: var(--teal-deep); font-weight: 600; }
-.mo-dossier .dos-node .nm { margin-top: 7px; font-size: 11.5px; color: var(--t-secondary); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.mo-dossier .dos-node.cur .nm { color: var(--t-primary); font-weight: 650; }
-.mo-dossier .dos-node.sel .dos-node-btn { background: var(--teal-soft); }
-.mo-dossier .dos-node.sel .nm { color: var(--teal-deep); font-weight: 650; }
-.mo-dossier .dos-node .dt { font-family: var(--font-mono); font-size: 10.5px; color: var(--t-faint); }
 
 /* 案件档案 */
-.mo-dossier .dos-party-groups { display: flex; flex-direction: column; gap: 12px; }
-.mo-dossier .dos-party-group-h { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 650; letter-spacing: .04em; color: var(--t-muted); margin-bottom: 6px; }
-.mo-dossier .dos-party-group-h span { font-family: var(--font-mono); font-weight: 500; color: var(--t-faint); }
 .mo-dossier .dos-party-list { display: flex; flex-direction: column; gap: 6px; }
 /* 当事人紧凑卡片（沿用 v1.3.2） */
 .mo-dossier .dos-pb { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; background: #F4F7F6; transition: background .15s; }
@@ -846,32 +1096,6 @@
 .mo-dossier .dos-pb-sub { margin-top: 2px; font-size: 11px; line-height: 16px; color: var(--t-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mo-dossier .dos-pb-standing { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; align-self: center; flex-shrink: 0; }
 .mo-dossier .dos-pb-st { display: inline-flex; align-items: center; justify-content: center; min-width: 42px; min-height: 22px; padding: 1px 9px; border: 1px solid; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
-.mo-dossier .dos-eng-list { display: flex; flex-direction: column; gap: 10px; }
-.mo-dossier .dos-eng { display: flex; gap: 10px; }
-.mo-dossier .dos-eng-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
-.mo-dossier .dos-eng-text { font-size: 12.5px; color: var(--t-secondary); margin-top: 2px; }
-.mo-dossier .dos-fee-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 12px; border: 1px solid var(--bd-subtle); border-radius: 10px; overflow: hidden; }
-.mo-dossier .dos-fee { padding: 9px 12px; display: flex; flex-direction: column; gap: 2px; }
-.mo-dossier .dos-fee + .dos-fee { border-left: 1px solid var(--bd-hair); }
-.mo-dossier .dos-fee .k { font-size: 11px; color: var(--t-muted); }
-.mo-dossier .dos-fee .v { font-family: var(--font-mono); font-size: 14px; font-weight: 650; }
-.mo-dossier .dos-team { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
-.mo-dossier .dos-member { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border: 1px solid var(--bd-hair); border-radius: 10px; }
-.mo-dossier .dos-member .n { font-size: 13px; font-weight: 600; }
-.mo-dossier .dos-member .r { font-size: 11px; color: var(--t-muted); }
-.mo-dossier .dos-glance-alert { margin: 8px 14px 0; padding: 4px 8px; border-radius: 6px; background: var(--red-bg); color: var(--red); font-size: 11.5px; font-weight: 600; }
-.mo-dossier .dos-glance-row { display: flex; gap: 10px; width: 100%; padding: 8px 14px; border: 0; border-top: 1px solid var(--bd-hair); background: none; text-align: left; cursor: pointer; font-size: 12.5px; color: var(--t-primary); }
-.mo-dossier .rail-sec-head + .dos-glance-row, .mo-dossier .dos-glance-alert + .dos-glance-row { border-top: 0; }
-.mo-dossier .dos-glance-row:hover { background: var(--bg-hover); }
-.mo-dossier .dos-glance-row .w { flex-shrink: 0; min-width: 58px; font-family: var(--font-mono); font-size: 11.5px; font-weight: 650; color: var(--t-secondary); }
-.mo-dossier .dos-glance-row .w.red { color: var(--red); }
-.mo-dossier .dos-glance-row .w.amber { color: var(--amber); }
-.mo-dossier .dos-glance-row .w.blue { color: var(--blue); }
-.mo-dossier .dos-glance-row .w.teal { color: var(--teal-deep); }
-.mo-dossier .dos-glance-row .t { min-width: 0; font-weight: 550; }
-.mo-dossier .dos-glance-row.col { flex-direction: column; gap: 2px; }
-.mo-dossier .dos-glance-row .b { font-size: 12px; color: var(--t-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.mo-dossier .dos-glance-row .m { font-size: 11px; color: var(--t-muted); }
 
 /* 视图页签 */
 .mo-dossier .dos-views { display: flex; gap: 2px; margin: 16px 0 12px; border-bottom: 1px solid var(--bd-subtle); overflow-x: auto; }
@@ -880,48 +1104,13 @@
 .mo-dossier .dos-view.on { color: var(--t-primary); font-weight: 650; border-bottom-color: var(--teal); }
 .mo-dossier .dos-view .n { margin-left: 5px; font-family: var(--font-mono); font-size: 11px; color: var(--t-faint); }
 
-/* 办案视图 */
-.mo-dossier .dos-work { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; align-items: start; }
+/* 办案视图（一页式双栏） */
+.mo-dossier .dos-work { display: grid; grid-template-columns: minmax(0, 1fr) 356px; gap: 12px; align-items: start; }
 .mo-dossier .dos-main > .dos-work { margin: 0; }
-.mo-dossier .dos-main, .mo-dossier .dos-view-stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.mo-dossier .dos-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .mo-dossier .dos-rail { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-
-.mo-dossier .dos-stage { padding: 0; }
-.mo-dossier .dos-stage-head { display: flex; align-items: center; gap: 11px; padding: 13px 16px 4px; }
-.mo-dossier .dos-stage-head .ic-wrap { width: 34px; height: 34px; border-radius: 9px; background: var(--teal-soft); color: var(--teal-deep); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-.mo-dossier .dos-stage-head .ic-wrap svg { width: 17px; height: 17px; }
-.mo-dossier .dos-stage-name { margin: 0; font-family: var(--font-sans); font-size: 16px; font-weight: 700; }
-.mo-dossier .dos-stage-meta { margin-top: 2px; font-size: 11.5px; color: var(--t-muted); }
 .mo-dossier .link-inline { border: 0; background: none; padding: 0; color: var(--teal-deep); font-size: inherit; cursor: pointer; }
 .mo-dossier .link-inline:hover { text-decoration: underline; }
-.mo-dossier .dos-stage-summary { margin: 4px 16px 0 61px; font-size: 12px; line-height: 1.7; color: var(--t-secondary); }
-.mo-dossier .dos-stage-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px 12px 61px; }
-
-.mo-dossier .dos-lane { padding: 2px 0 4px; }
-.mo-dossier .dos-lane + .dos-lane { border-top: 1px solid var(--bd-hair); }
-.mo-dossier .dos-lane-h { display: block; width: 100%; text-align: left; padding: 9px 16px 3px; font-size: 11px; font-weight: 650; letter-spacing: 0.05em; color: var(--t-muted); background: none; border: 0; }
-.mo-dossier .dos-lane-h.red { color: var(--red); }
-.mo-dossier .dos-lane-h.as-btn { cursor: pointer; }
-.mo-dossier .dos-lane-h.as-btn:hover { color: var(--t-primary); }
-.mo-dossier .dos-act { display: grid; grid-template-columns: 3px 76px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px 16px 8px 0; }
-.mo-dossier .dos-act + .dos-act { border-top: 1px dashed var(--bd-hair); }
-.mo-dossier .dos-act .sev { align-self: stretch; border-radius: 0 3px 3px 0; background: var(--bd-subtle); }
-.mo-dossier .dos-act.red .sev { background: var(--red); }
-.mo-dossier .dos-act.amber .sev { background: var(--amber); }
-.mo-dossier .dos-act.blue .sev { background: var(--blue); }
-.mo-dossier .dos-act.teal .sev { background: var(--teal); }
-.mo-dossier .dos-act.done .sev { background: var(--bd-hair); }
-.mo-dossier .dos-act .when { text-align: right; line-height: 1.3; }
-.mo-dossier .dos-act .when b { display: block; font-family: var(--font-mono); font-size: 12.5px; font-weight: 650; color: var(--t-secondary); white-space: nowrap; }
-.mo-dossier .dos-act.red .when b { color: var(--red); }
-.mo-dossier .dos-act.amber .when b { color: var(--amber); }
-.mo-dossier .dos-act.blue .when b { color: var(--blue); }
-.mo-dossier .dos-act.teal .when b { color: var(--teal-deep); }
-.mo-dossier .dos-act .when span { font-size: 10.5px; color: var(--t-muted); font-family: var(--font-mono); }
-.mo-dossier .dos-act .what { min-width: 0; }
-.mo-dossier .dos-act .what .t { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--t-primary); }
-.mo-dossier .dos-act .what .d { font-size: 11.5px; color: var(--t-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mo-dossier .dos-act .op { display: flex; gap: 6px; }
 
 .mo-dossier .dos-log-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px; border-bottom: 1px solid var(--bd-hair); }
 .mo-dossier .dos-filter { display: inline-flex; align-items: center; gap: 5px; height: 25px; padding: 0 10px; border-radius: var(--r-full); border: 1px solid var(--bd-subtle); background: var(--bg-card); font-size: 11.5px; color: var(--t-secondary); cursor: pointer; }
@@ -929,181 +1118,31 @@
 .mo-dossier .dos-filter:hover { border-color: var(--bd-strong); }
 .mo-dossier .dos-filter.on { background: var(--t-primary); border-color: var(--t-primary); color: #fff; }
 .mo-dossier .dos-filter.on span { color: rgba(255,255,255,0.7); }
-.mo-dossier .dos-seg-h { display: flex; align-items: center; gap: 9px; padding: 13px 16px 5px; }
-.mo-dossier .dos-seg-h .nm { font-family: var(--font-sans); font-size: 13.5px; font-weight: 700; color: var(--t-primary); white-space: nowrap; }
-.mo-dossier .dos-seg-h .st { font-size: 11px; color: var(--t-muted); white-space: nowrap; }
-.mo-dossier .dos-seg-h .rule { flex: 1; height: 1px; background: var(--bd-hair); }
-.mo-dossier .dos-seg-h .pd { font-family: var(--font-mono); font-size: 10.5px; color: var(--t-faint); white-space: nowrap; }
-.mo-dossier .dos-seg.focus .dos-seg-h .nm { color: var(--teal-deep); }
-.mo-dossier .dos-seg.focus { background: linear-gradient(180deg, rgba(0,123,127,0.035), transparent 120px); }
-.mo-dossier .dos-seg .rec { border-bottom: 0; }
-.mo-dossier .dos-seg .doc-row { padding-left: 16px; }
-.mo-dossier .dos-note-text { font-size: 12.5px; color: var(--t-secondary); line-height: 1.65; margin-top: 3px; }
 .mo-dossier .dos-more { display: block; width: 100%; padding: 10px; border: 0; border-top: 1px solid var(--bd-hair); background: none; font-size: 12.5px; font-weight: 550; color: var(--teal-deep); cursor: pointer; border-radius: 0 0 var(--r-lg) var(--r-lg); }
 .mo-dossier .dos-more:hover { background: var(--bg-hover); }
 
-.mo-dossier .dos-request { font-size: 12.5px; line-height: 1.75; color: var(--t-secondary); }
-.mo-dossier .dos-request p { margin: 0; }
-.mo-dossier .dos-seal-row { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-top: 1px solid var(--bd-hair); }
-.mo-dossier .rail-sec-head + .dos-seal-row { border-top: 0; }
-
 /* 材料视图 */
-.mo-dossier .dos-docs { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 14px; align-items: start; }
-.mo-dossier .dos-docs-nav { padding: 8px; position: sticky; top: 64px; }
 
 @media (max-width: 1180px) {
   .mo-dossier .dos-work { grid-template-columns: minmax(0, 1fr); }
   .mo-dossier .dos-rail { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; }
 }
-@media (max-width: 900px) {
-  .mo-dossier .dos-versus, .mo-dossier .dos-versus.plain { grid-template-columns: minmax(0, 1fr); }
-  .mo-dossier .dos-versus .vs { display: none; }
-  .mo-dossier .dos-versus .side + .side, .mo-dossier .dos-versus .vs + .side { border-left: 0; border-top: 1px solid var(--bd-hair); }
-  .mo-dossier .dos-docs { grid-template-columns: minmax(0, 1fr); }
-  .mo-dossier .dos-fee-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .mo-dossier .dos-docs-nav { position: static; display: flex; overflow-x: auto; gap: 4px; }
-  .mo-dossier .dos-docs-nav .sn-item { width: auto !important; flex-shrink: 0; }
-  .mo-dossier .dos-head-top { flex-direction: column; }
-  .mo-dossier .dos-head-top .ctx-actions { margin-left: 0; order: 2; }
-}
-@media (max-width: 640px) {
-  .mo-dossier .dos-act { grid-template-columns: 3px 62px minmax(0, 1fr); }
-  .mo-dossier .dos-act .op { grid-column: 3; }
-  .mo-dossier .dos-stage-summary { margin-left: 16px; }
-  .mo-dossier .dos-stage-acts { padding-left: 16px; }
-}
-
-.mo-dossier .dos-others { display: block; width: calc(100% - 32px); margin: 10px 16px 0; padding: 6px 10px; border: 1px dashed var(--bd-default); border-radius: 8px; background: var(--bg-card); text-align: left; font-size: 12px; color: var(--t-secondary); cursor: pointer; }
-.mo-dossier .dos-others:hover { border-color: var(--teal-line); color: var(--teal-deep); }
-.mo-dossier .dos-others.hot { border-color: var(--red-line); background: var(--red-bg); color: var(--red); }
-.mo-dossier .dos-log-ops { display: flex; gap: 2px; margin-left: auto; align-self: center; opacity: 0; transition: opacity .15s; }
-.mo-dossier .rec:hover .dos-log-ops, .mo-dossier .dos-log-ops:focus-within { opacity: 1; }
-.mo-dossier .dos-stage-head .segmented { flex-shrink: 0; }
 
 /* 办案进程：环节竖排（圆形节点 + 竖向连线），窄屏变回横向滚动（2026-09-14 用户确认） */
-.mo-dossier .dos-flow { display: grid; grid-template-columns: 188px minmax(0, 1fr); gap: 14px; align-items: start; }
-.mo-dossier .dos-vline { position: sticky; top: 104px; max-height: calc(100vh - 120px); overflow-y: auto; padding: 0 0 6px; }
-.mo-dossier .dos-vline-head { display: flex; flex-direction: column; gap: 1px; padding: 12px 14px 8px; border-bottom: 1px solid var(--bd-hair); }
-.mo-dossier .dos-vline-head .t { font-size: 13px; font-weight: 650; }
-.mo-dossier .dos-vline-list { list-style: none; margin: 0; padding: 6px 6px 0; }
-.mo-dossier .dos-vnode { position: relative; }
-.mo-dossier .dos-vnode::before { content: ""; position: absolute; left: 17px; top: 26px; bottom: -8px; width: 2px; background: var(--bd-subtle); }
-.mo-dossier .dos-vnode:last-child::before { display: none; }
-.mo-dossier .dos-vnode.done::before, .mo-dossier .dos-vnode.passed::before { background: var(--teal); }
-.mo-dossier .dos-vnode.add::before { display: none; }
-.mo-dossier .dos-vnode:has(+ .dos-vnode.add)::before { background: repeating-linear-gradient(180deg, var(--bd-subtle) 0 4px, transparent 4px 8px); }
-.mo-dossier .dos-vnode button { position: relative; display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 7px 8px 8px 10px; border: 0; border-radius: 8px; background: none; color: inherit; text-align: left; cursor: pointer; }
-.mo-dossier .dos-vnode button:hover { background: var(--bg-hover); }
-.mo-dossier .dos-vnode button:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
-.mo-dossier .dos-vnode.sel button { background: var(--teal-soft); }
-.mo-dossier .dos-vnode .pin { position: relative; z-index: 1; flex-shrink: 0; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; border: 2px solid var(--bd-strong); background: var(--bg-card); display: flex; align-items: center; justify-content: center; color: #fff; }
-.mo-dossier .dos-vnode .pin svg { width: 10px; height: 10px; }
-.mo-dossier .dos-vnode.done .pin { background: var(--teal); border-color: var(--teal); }
-.mo-dossier .dos-vnode.risk .pin { border-color: var(--amber); }
-.mo-dossier .dos-vnode.cur .pin { border: 4px solid var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
-.mo-dossier .dos-vnode.add .pin { border: 1.5px dashed var(--teal); color: var(--teal-deep); }
-.mo-dossier .dos-vnode .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.mo-dossier .dos-vnode .nm { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--t-secondary); line-height: 18px; }
-.mo-dossier .dos-vnode.cur .nm, .mo-dossier .dos-vnode.sel .nm { color: var(--t-primary); font-weight: 650; }
-.mo-dossier .dos-vnode.sel .nm { color: var(--teal-deep); }
-.mo-dossier .dos-vnode.add .nm { color: var(--teal-deep); font-weight: 600; }
-.mo-dossier .dos-vnode .now { font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 4px; background: var(--teal-soft); color: var(--teal-deep); line-height: 15px; }
-.mo-dossier .dos-vnode.sel .now { background: #fff; }
-.mo-dossier .dos-vnode .sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.mo-dossier .dos-vnode .dt { font-family: var(--font-mono); font-size: 10.5px; color: var(--t-faint); }
-@media (max-width: 1100px) {
-  .mo-dossier .dos-flow { grid-template-columns: minmax(0, 1fr); }
-  .mo-dossier .dos-vline { position: static; max-height: none; overflow: visible; }
-  .mo-dossier .dos-vline-head { flex-direction: row; align-items: baseline; gap: 8px; }
-  .mo-dossier .dos-vline-list { display: flex; overflow-x: auto; padding: 6px; gap: 2px; }
-  .mo-dossier .dos-vnode { flex: 0 0 auto; }
-  .mo-dossier .dos-vnode::before { left: 26px; right: -2px; top: 17px; bottom: auto; width: auto; height: 2px; }
-  .mo-dossier .dos-vnode button { flex-direction: column; align-items: flex-start; min-width: 96px; }
-}
-.mo-dossier .dos-flow .doc-row .btn { padding: 0 6px; }
 @media (max-width: 640px) {
-  .mo-dossier .dos-stage-head { flex-wrap: wrap; }
-  .mo-dossier .dos-stage-head > .min-w-0 { flex-basis: calc(100% - 50px); }
-  .mo-dossier .dos-stage-head .segmented { margin-left: 45px; }
   .mo-dossier .panel-title > .t-xs { display: none; }
 }
 
-/* 材料行：性质 / 来源 / 证据要点标签（证据链并入材料） */
-.mo-dossier .dos-doc { border-bottom: 1px solid var(--bd-hair); }
-.mo-dossier .dos-doc:last-child { border-bottom: 0; }
-.mo-dossier .dos-doc .doc-row { border-bottom: 0; align-items: flex-start; }
-.mo-dossier .dos-doc-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 3px; min-width: 0; }
-.mo-dossier .dos-doc-tags .doc-meta { margin: 0; flex: 1 1 160px; min-width: 0; }
-.mo-dossier .dos-doc-cat { display: inline-flex; align-items: center; padding: 0 6px; border-radius: 4px; border: 1px solid var(--bd-subtle); background: var(--bg-sunken); font-size: 10px; line-height: 16px; color: var(--t-secondary); white-space: nowrap; }
-.mo-dossier .dos-doc-cat.ev { border-color: var(--teal-line); background: var(--teal-soft); color: var(--teal-deep); font-weight: 600; }
-.mo-dossier .dos-doc-ev { display: inline-flex; align-items: center; gap: 3px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--violet-line); background: var(--violet-bg); color: var(--violet); font-size: 10px; font-weight: 600; line-height: 16px; cursor: pointer; white-space: nowrap; }
-.mo-dossier .dos-doc-ev span { font-weight: 500; }
-.mo-dossier .dos-doc.open .dos-doc-ev { background: var(--violet); color: #fff; border-color: var(--violet); }
-.mo-dossier .dos-doc-ops { display: flex; flex-shrink: 0; align-items: center; }
-.mo-dossier .dos-doc-ops .btn { padding: 0 6px; }
-.mo-dossier .dos-doc-evbox { margin: 0 14px 10px 50px; border-left: 2px solid var(--violet-line); padding-left: 10px; }
-.mo-dossier .dos-doc-evbox.flat { margin: 4px 16px 10px; }
-.mo-dossier .dos-ev-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.mo-dossier .dos-ev-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.mo-dossier .dos-ev-title { font-size: 12.5px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mo-dossier .dos-ev-page { font-family: var(--font-mono); font-size: 10.5px; color: var(--t-muted); flex-shrink: 0; }
-.mo-dossier .dos-ev-text { margin: 2px 0 0; font-size: 12px; line-height: 1.6; color: var(--t-secondary); white-space: pre-wrap; }
-.mo-dossier .dos-ev-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; font-size: 10.5px; color: var(--t-muted); }
-@media (max-width: 640px) {
-  .mo-dossier .dos-doc .doc-row { flex-wrap: wrap; }
-  .mo-dossier .dos-doc-ops { width: 100%; padding-left: 38px; }
-  .mo-dossier .dos-doc-evbox { margin-left: 20px; }
-}
-
-.mo-dossier .dos-mat-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--bd-hair); background: #FAFBFB; }
-.mo-dossier .dos-mat-sep { width: 1px; height: 14px; background: var(--bd-subtle); margin: 0 2px; }
+/* 材料行：性质 / 来源 */
 
 /* ==================================================================
-   案卷工作台视觉层次（2026-09-14 用户确认完整升级，仅案件详情页）
-   深墨头版 → 压边程序卡 → 吸顶胶囊页签 → 宋体区块标题与柔和阴影 → 内容上的强调色
+   案卷工作台视觉层次（2026-09-14 用户确认，2026-12-25 头部升级为方案 A）
+   白底青脊卷宗卡 + 卡内浅灰程序底栏 → 吸顶胶囊页签 → 无衬线标题与柔和阴影
    ================================================================== */
-
-/* 深墨头版 */
-.mo-dossier .dos-head {
-  position: relative; border: 0; border-radius: 16px; color: #E6EEF3;
-  background:
-    radial-gradient(120% 140% at 100% 0%, rgba(79, 195, 192, 0.16) 0%, rgba(79, 195, 192, 0) 46%),
-    linear-gradient(135deg, #0F2236 0%, #10233A 55%, #0C1A2B 100%);
-  box-shadow: 0 18px 40px -24px rgba(12, 25, 39, 0.55);
-}
-.mo-dossier .dos-head::after { content: ""; position: absolute; left: 22px; right: 22px; top: 0; height: 2px; border-radius: 0 0 2px 2px; background: linear-gradient(90deg, #4FC3C0, rgba(79, 195, 192, 0)); opacity: .7; }
-.mo-dossier .dos-head-top { padding: 20px 26px 74px; }
-.mo-dossier .dos-head .dos-eyebrow { color: #8FA3B5; }
-.mo-dossier .dos-head .dos-eyebrow .code { color: #C5D3DD; }
-.mo-dossier .dos-head .ctx-back { color: #8FA3B5; }
-.mo-dossier .dos-head .ctx-back:hover { color: #fff; }
-.mo-dossier .dos-head .dos-title { color: #fff; font-size: 26px; letter-spacing: .015em; margin-top: 10px; }
-.mo-dossier .dos-head .dos-sides { font-size: 13.5px; }
-.mo-dossier .dos-head .dos-sides .k { color: #8FA3B5; }
-.mo-dossier .dos-head .dos-sides .v { color: #F2F6F9; }
-.mo-dossier .dos-head .ctx-badges { margin-top: 12px; gap: 7px; }
-.mo-dossier .dos-head .badge { height: 23px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.07); color: #DDE7EE; font-weight: 550; }
-.mo-dossier .dos-head .badge .mono { color: #fff; }
-.mo-dossier .dos-head .badge.b-blue, .mo-dossier .dos-head .badge.b-teal { background: rgba(79, 195, 192, 0.18); border-color: rgba(79, 195, 192, 0.42); color: #9FE3E0; }
-.mo-dossier .dos-head .badge.b-red { background: rgba(240, 98, 83, 0.18); border-color: rgba(240, 98, 83, 0.45); color: #FFB4A9; }
-.mo-dossier .dos-head .badge.b-bronze, .mo-dossier .dos-head .badge.b-amber { background: rgba(242, 198, 107, 0.15); border-color: rgba(242, 198, 107, 0.4); color: #F2C66B; }
-.mo-dossier .dos-head .badge.b-green { background: rgba(94, 200, 130, 0.15); border-color: rgba(94, 200, 130, 0.4); color: #9EE0B4; }
-.mo-dossier .dos-head .ctx-actions .btn-secondary, .mo-dossier .dos-head .ctx-actions .btn { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.2); color: #F2F6F9; box-shadow: none; }
-.mo-dossier .dos-head .ctx-actions .btn:hover { background: rgba(255, 255, 255, 0.16); }
-
-/* 程序卡压在头版底边 */
-.mo-dossier .dos-procs { position: relative; z-index: 1; margin: -60px 18px 0; }
-.mo-dossier .dos-procs-h { margin-bottom: 10px; }
-.mo-dossier .dos-procs-h .t { color: #fff; letter-spacing: .06em; }
-.mo-dossier .dos-procs-h .t-mute { color: #8FA3B5 !important; }
-.mo-dossier .dos-proc { border-color: transparent; box-shadow: 0 1px 2px rgba(12, 25, 39, 0.06), 0 10px 24px -14px rgba(12, 25, 39, 0.35); }
-.mo-dossier .dos-proc.on { border-color: var(--teal); box-shadow: 0 0 0 3px rgba(0, 123, 127, 0.14), 0 12px 26px -14px rgba(0, 80, 84, 0.45); }
-.mo-dossier .dos-proc.on::before { content: ""; position: absolute; left: 14px; right: 14px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: var(--teal); }
-.mo-dossier .dos-proc.add { background: rgba(255, 255, 255, 0.72); border-color: var(--teal-line); backdrop-filter: blur(6px); }
 
 /* 胶囊页签（吸顶） */
 .mo-dossier .dos-views {
-  position: sticky; top: 100px; z-index: 9; margin: 18px 0 14px; padding: 5px; gap: 4px; border: 0;
+  position: sticky; top: 100px; z-index: 9; margin: 12px 0 12px; padding: 5px; gap: 4px; border: 0;
   border-radius: 14px; background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(10px);
   box-shadow: 0 1px 2px rgba(12, 25, 39, 0.05), 0 8px 22px -14px rgba(12, 25, 39, 0.28);
   width: fit-content; max-width: 100%;
@@ -1120,7 +1159,7 @@
 
 /* 区块：去灰边框、柔和阴影、宋体标题 + 图标方块 */
 .mo-dossier .dos-main .card, .mo-dossier .dos-rail .card { border-color: transparent; border-radius: 14px; box-shadow: 0 1px 2px rgba(12, 25, 39, 0.04), 0 6px 18px -12px rgba(12, 25, 39, 0.18); }
-.mo-dossier .dos-main .panel-head { padding: 13px 18px; }
+.mo-dossier .dos-main .panel-head { padding: 12px 18px; }
 .mo-dossier .dos-main .panel-title { font-family: var(--font-sans); font-size: 15.5px; font-weight: 700; color: var(--t-primary); gap: 9px; }
 .mo-dossier .dos-main .panel-title > .t-xs, .mo-dossier .dos-main .panel-title > .badge { font-family: var(--font-sans); }
 .mo-dossier .dos-main .panel-title .ic { width: 28px; height: 28px; padding: 6.5px; border-radius: 8px; background: var(--teal-soft); color: var(--teal-deep); flex-shrink: 0; }
@@ -1128,46 +1167,22 @@
 .mo-dossier .dos-rail .rail-sec-head > .t-xs, .mo-dossier .dos-rail .rail-sec-head .link { font-family: var(--font-sans); }
 .mo-dossier .dos-rail .rail-sec-head > svg { width: 24px; height: 24px; padding: 5px; border-radius: 7px; background: var(--bg-sunken); color: var(--t-secondary); }
 
-/* 当事人：诉讼地位色条 */
-.mo-dossier .dos-pb { background: var(--bg-card); border: 1px solid var(--bd-hair); border-left-width: 4px; padding: 8px 12px; }
-.mo-dossier .dos-pb:hover { background: #FAFBFB; box-shadow: 0 4px 14px -10px rgba(12, 25, 39, 0.3); }
-.mo-dossier .dos-pb.line-teal { border-left-color: #2C9C9F; }
-.mo-dossier .dos-pb.line-amber { border-left-color: #D98A3A; }
-.mo-dossier .dos-pb.line-violet { border-left-color: #8B5CC9; }
-.mo-dossier .dos-pb.line-green { border-left-color: #3AA468; }
-.mo-dossier .dos-pb.line-slate { border-left-color: #B4BFB9; }
+/* 当事人：地位以头像底色与地位胶囊区分（不加左侧色条） */
+.mo-dossier .dos-pb { background: transparent; padding: 8px 0; }
+.mo-dossier .dos-pb:hover { background: var(--bg-hover); }
 .mo-dossier .dos-pb-name { font-size: 13.5px; }
-.mo-dossier .dos-party-group-h { font-family: var(--font-sans); font-size: 12.5px; letter-spacing: .06em; color: var(--t-secondary); }
 
 /* 待办：更粗的紧迫色带与大号倒计时 */
-.mo-dossier .dos-act { grid-template-columns: 4px 84px minmax(0, 1fr) auto; padding: 10px 18px 10px 0; transition: background .15s; }
-.mo-dossier .dos-act:hover { background: #FAFBFB; }
-.mo-dossier .dos-act .when b { font-size: 15px; }
-.mo-dossier .dos-act.red { background: linear-gradient(90deg, rgba(180, 35, 24, 0.05), transparent 45%); }
-.mo-dossier .dos-lane-h { padding: 11px 18px 4px; }
-.mo-dossier .dos-lane-h.red { display: inline-flex; width: auto; margin: 10px 0 2px 18px; padding: 2px 9px; border-radius: 999px; background: var(--red-bg); }
 
-/* 竖排环节：当前节点光晕、选中行左侧色条 */
-.mo-dossier .dos-flow .dos-vline { top: 160px; max-height: calc(100vh - 176px); }
-.mo-dossier .dos-vnode.cur .pin { box-shadow: 0 0 0 4px rgba(0, 123, 127, 0.14), 0 0 14px rgba(0, 123, 127, 0.45); }
-.mo-dossier .dos-vnode.sel button { background: linear-gradient(90deg, var(--teal-soft), rgba(228, 241, 240, 0.35)); box-shadow: inset 3px 0 0 var(--teal); }
-.mo-dossier .dos-vline-head .t { font-family: var(--font-sans); font-size: 14px; font-weight: 700; }
+/* 竖排环节：当前节点光晕、选中行浅青底 */
 
 /* 环节操作条 */
-.mo-dossier .dos-stage { background: linear-gradient(180deg, #F3F9F8 0%, #FFFFFF 58%); }
-.mo-dossier .dos-stage-name { font-size: 18px; }
-.mo-dossier .dos-stage-head .ic-wrap { width: 38px; height: 38px; border-radius: 10px; background: var(--teal); color: #fff; box-shadow: 0 6px 14px -8px rgba(0, 123, 127, 0.8); }
 
 /* 侧栏：最近待办紧迫度胶囊 */
-.mo-dossier .dos-glance-row .w { min-width: 0; padding: 1px 7px; border-radius: 999px; background: var(--bg-sunken); font-size: 11px; line-height: 17px; height: fit-content; }
-.mo-dossier .dos-glance-row .w.red { background: var(--red-bg); }
-.mo-dossier .dos-glance-row .w.amber { background: var(--amber-bg); }
-.mo-dossier .dos-glance-row .w.blue { background: var(--blue-bg); }
-.mo-dossier .dos-glance-row .w.teal { background: var(--teal-soft); }
 .mo-dossier .dos-rail .member .role-tag.b-teal { background: var(--teal); border-color: var(--teal); color: #fff; }
 
 /* 委托与财务：收费概览 */
-.mo-dossier .dos-fin-hero { padding: 18px 20px; background: linear-gradient(180deg, #FFFFFF 0%, #F7FAF9 100%); }
+.mo-dossier .dos-fin-hero { padding: 16px 20px; background: linear-gradient(180deg, #FFFFFF 0%, #F7FAF9 100%); }
 .mo-dossier .dos-fin-cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
 .mo-dossier .dos-fin-cell { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 12px; background: var(--bg-card); border: 1px solid var(--bd-hair); }
 .mo-dossier .dos-fin-cell .k { font-size: 11.5px; color: var(--t-muted); }
@@ -1187,38 +1202,34 @@
 .mo-dossier .dos-fin-bar .dot.due { background: #E2C27E; }
 
 @media (max-width: 900px) {
-  .mo-dossier .dos-head-top { padding: 18px 18px 70px; }
-  .mo-dossier .dos-head .dos-title { font-size: 21px; }
-  .mo-dossier .dos-procs { margin: -58px 10px 0; }
   .mo-dossier .dos-views { position: static; width: 100%; overflow-x: auto; }
-  .mo-dossier .dos-flow .dos-vline { top: auto; }
 }
 @media (max-width: 640px) {
+  .mo-dossier .dos-head-main { padding: 12px 14px 12px; }
+  .mo-dossier .dos-head-actions { margin-left: 0; width: 100%; }
+  .mo-dossier .dos-head .dos-title { font-size: 17.5px; }
+  .mo-dossier .dos-parties-bar { flex-direction: column; align-items: flex-start; gap: 5px; }
+  .mo-dossier .dos-party-sep { display: none; }
+  .mo-dossier .dos-proc-strip { padding: 10px 14px; align-items: flex-start; }
+  .mo-dossier .dos-proc-strip-list { width: 100%; }
+  .mo-dossier .dos-proc-add-hint { display: none; }
   .mo-dossier .dos-view { padding: 7px 11px; font-size: 13px; }
-  .mo-dossier .dos-act { grid-template-columns: 4px 66px minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .mo-dossier .dos-view, .mo-dossier .dos-act, .mo-dossier .dos-pb { transition: none; }
+  .mo-dossier .dos-view, .mo-dossier .dos-pb, .mo-dossier .dos-proc-pill, .mo-dossier .dos-proc-pill-btn, .mo-dossier .dos-proc-add {
+    transition: none;
+    transform: none !important;
+  }
 }
 
 /* 案件详情页不用宋体（2026-09-14 用户反馈宋体显得廉价）：标题统一无衬线粗体，靠字重与字距拉开层次 */
-.mo-dossier .ctx-title, .mo-dossier .dos-head .dos-title { font-family: var(--font-sans); font-weight: 650; letter-spacing: -0.01em; }
-.mo-dossier .dos-head .dos-title { font-size: 25px; line-height: 1.35; }
+.mo-dossier .ctx-title { font-family: var(--font-sans); font-weight: 650; letter-spacing: -0.01em; }
 .mo-dossier .dos-main .panel-title { font-size: 15px; font-weight: 650; letter-spacing: -0.005em; }
 .mo-dossier .dos-rail .rail-sec-head { font-size: 13.5px; font-weight: 650; }
-.mo-dossier .dos-proc-main .nm { font-size: 15px; font-weight: 650; }
-.mo-dossier .dos-stage-name { font-size: 17px; font-weight: 650; letter-spacing: -0.005em; }
-.mo-dossier .dos-seg-h .nm { font-size: 13px; font-weight: 650; }
-.mo-dossier .dos-party-group-h { font-size: 11.5px; font-weight: 650; letter-spacing: .08em; color: var(--t-muted); }
-.mo-dossier .dos-vline-head .t { font-size: 13.5px; font-weight: 650; }
 
 /* 环节竖列首项「总览」：与环节同样式，不接入环节连线 */
 
 /* 委托与收费：合同、补充协议与合同材料——与字段表同样的框线表格样式 */
-.mo-dossier .dos-bill-list { margin-top: 12px; border: 1px solid var(--bd-subtle); border-radius: 10px; overflow: hidden; background: var(--bg-card); }
-.mo-dossier .dos-sub-h { display: flex; align-items: center; gap: 6px; padding: 7px 12px; background: #F4F7F6; border-bottom: 1px solid var(--bd-hair); font-size: 11.5px; font-weight: 650; color: var(--t-muted); }
-.mo-dossier .dos-sub-h span { font-family: var(--font-mono); font-weight: 500; color: var(--t-faint); }
-.mo-dossier .dos-bill-list > p { margin: 0; padding: 10px 12px; }
 .mo-dossier .dos-bill { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--bd-hair); font-size: 12.5px; }
 .mo-dossier .dos-bill:first-of-type { border-top: 0; }
 .mo-dossier .dos-bill.row { padding: 9px 18px; }
@@ -1227,16 +1238,10 @@
 .mo-dossier .dos-bill .m { font-size: 11px; color: var(--t-muted); }
 .mo-dossier .dos-bill .link-inline { font-size: 12px; margin-left: auto; }
 .mo-dossier .dos-bill:has(.v) .m { flex-basis: 100%; }
-.mo-dossier .dos-bill-div { padding: 5px 12px; background: #FAFBFB; border-top: 1px solid var(--bd-hair); font-size: 10.5px; font-weight: 650; letter-spacing: .06em; color: var(--t-faint); }
-
 
 /* 案件档案密度（2026-09-16 用户反馈页面偏空）：合同与材料两列、自定义字段并入基本信息。
    当事人两列已随 2026-09-19 重排作废——我方/对方各占整行，第三人（dos-party-list）
    保持单列全宽（基础样式 line 831），单个第三人不允许只占半行。 */
-@media (min-width: 1280px) {
-  .mo-dossier .dos-two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
-}
-.mo-dossier .dos-custom-edit { display: flex; justify-content: flex-end; margin-top: -6px; }
 .mo-dossier .dos-main > .card + .card { margin-top: 0; }
 
 /* 案件档案重排（2026-09-16）：当事人对阵区 + 案件要素两栏小表 */
@@ -1246,92 +1251,254 @@
 .mo-dossier .dos-vs .panel-head { border-bottom: 0; padding-bottom: 4px; }
 .mo-dossier .dos-vs .dos-vs-body { display: flex; flex-direction: column; }
 .mo-dossier .dos-vs-side { padding: 8px 14px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.mo-dossier .dos-vs-h { font-size: 11px; font-weight: 650; letter-spacing: .08em; color: var(--t-muted); line-height: 14px; }
-.mo-dossier .dos-vs-h.ours { color: var(--teal-deep); }
 .mo-dossier .dos-vs-others { padding: 6px 14px 10px; border-top: 1px dashed var(--bd-hair); display: flex; flex-direction: column; gap: 6px; }
-.mo-dossier .dos-arch { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
-.mo-dossier .dos-arch-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.mo-dossier .dos-arch .mo-field-k { width: 88px; }
-.mo-dossier .dos-arch .panel-body { padding: 14px 16px; }
-@media (max-width: 1100px) {
-  .mo-dossier .dos-arch { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 760px) {
-}
-.mo-dossier .dos-arch .panel-head { flex-wrap: nowrap; gap: 8px; }
-.mo-dossier .dos-arch .panel-head .panel-title { min-width: 0; flex-wrap: nowrap; }
-.mo-dossier .dos-arch .panel-head .panel-title > .t-xs { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mo-dossier .dos-arch .panel-head > *:last-child { flex-shrink: 0; white-space: nowrap; }
-.mo-dossier .dos-arch .panel-title { white-space: nowrap; }
 /* 委托与收费：合同与扫描件以行内片呈现，并入字段表，不再单独成框 */
-.mo-dossier .dos-ct { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.mo-dossier .dos-ct .it, .mo-dossier .dos-ct a { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 3px 9px; border: 1px solid var(--bd-subtle); border-radius: 999px; background: #FBFCFC; font-size: 11.5px; font-weight: 500; color: var(--t-secondary); text-decoration: none; }
-.mo-dossier .dos-ct a:hover { border-color: var(--teal); color: var(--teal-deep); background: var(--teal-soft); }
-.mo-dossier .dos-ct .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--t-primary); }
-.mo-dossier .dos-ct .amt { font-family: var(--font-mono); font-size: 12px; font-weight: 650; color: var(--t-primary); }
-.mo-dossier .dos-ct .mt { font-size: 11px; color: var(--t-muted); }
-.mo-dossier .dos-ct .badge { font-size: 10px; }
-.mo-dossier .dos-foot-note { margin: 12px 0 0; font-size: 11px; line-height: 1.7; color: var(--t-muted); }
 .mo-dossier .dos-bill .m { flex-basis: auto; }
 .mo-dossier .dos-bill:has(.link-inline) .m { margin-right: auto; }
 
 /* 案件要素：一张卡片内按主题分区（2026-09-16 版式重排） */
+.mo-dossier .dos-party-details summary { cursor: pointer; list-style: none; padding-bottom: 12px; }
+.mo-dossier .dos-party-details summary::-webkit-details-marker { display: none; }
+.mo-dossier .dos-party-details[open] summary .a { transform: rotate(180deg); }
+.mo-dossier .dos-party-details .dos-vs-body { padding: 10px 18px 12px; gap: 6px; }
+.mo-dossier .dos-party-details :is(.dos-vs-side, .dos-vs-others) { padding: 0; }
+.mo-dossier .dos-party-details .dos-pb {
+  padding: 9px 12px; background: color-mix(in srgb, var(--teal-soft) 62%, var(--bg-card));
+}
+.mo-dossier .dos-party-details .dos-opposing .dos-pb { background: color-mix(in srgb, var(--amber-bg) 60%, var(--bg-card)); }
+.mo-dossier .dos-party-details .dos-vs-others .dos-pb { background: var(--bg-sunken); }
+.mo-dossier .dos-party-details .dos-pb-sub { font-size: 12px; line-height: 19px; color: var(--t-secondary); }
+.mo-dossier .dos-party-details :is(.dos-pb-name, .dos-pb-sub) { white-space: normal; overflow-wrap: anywhere; }
+.mo-dossier .dos-party-details .dos-pb-standing { flex-shrink: 1; }
 .mo-dossier .dos-facts { padding: 0; }
+/* 长字段单独换行，前后两段各自平分余宽，不产生孤立空格。 */
+.mo-dossier .dos-facts .mo-field-grid-auto { display: flex; flex-wrap: wrap; }
+.mo-dossier .dos-facts .mo-field-grid-auto > .mo-field {
+  flex: 1 1 max(33.333%, 260px); max-width: 100%; box-shadow: none;
+  outline: 1px solid var(--bd-hair);
+}
+.mo-dossier .dos-facts .mo-field-grid-auto > .mo-field-wide { flex-basis: 100%; }
+.mo-dossier .dos-facts .mo-field-grid-auto > .mo-field-grow { flex-grow: 2; }
+.mo-dossier .dos-party-details :is(.dos-vs-side, .dos-vs-others, .dos-pb) { border-block: none; }
 .mo-dossier .dos-group + .dos-group { border-top: 1px solid var(--bd-hair); }
 .mo-dossier .dos-group-h { display: flex; align-items: center; gap: 8px; padding: 12px 18px 8px; }
 .mo-dossier .dos-group-h .ic { width: 24px; height: 24px; padding: 5px; border-radius: 7px; background: var(--teal-soft); color: var(--teal-deep); flex-shrink: 0; }
 .mo-dossier .dos-group-h .t { font-size: 14px; font-weight: 650; color: var(--t-primary); white-space: nowrap; }
 .mo-dossier .dos-group-h .h { font-size: 11.5px; color: var(--t-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mo-dossier .dos-group-h .a { margin-left: auto; flex-shrink: 0; }
-.mo-dossier .dos-group-b { padding: 0 18px 14px; }
+.mo-dossier .dos-group-b { padding: 0 18px 12px; }
 .mo-dossier .dos-facts .mo-field-k { width: 80px; padding-left: 10px; padding-right: 10px; }
 .mo-dossier .dos-facts .mo-field-v { padding-left: 12px; padding-right: 12px; }
-.mo-dossier .dos-facts .dos-bill-list { margin-top: 12px; }
-.mo-dossier .dos-facts .dos-two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 24px; }
 
 /* 侧栏待办：色条 + 类型图标 + 倒计时胶囊（2026-09-16 加强对比度） */
-.mo-dossier .dos-todo-rail .dos-lane { padding: 0 0 6px; }
-.mo-dossier .dos-todo-rail .dos-lane + .dos-lane { border-top: 1px solid var(--bd-hair); }
-.mo-dossier .dos-todo-rail .dos-others { width: calc(100% - 24px); margin: 8px 12px 0; font-size: 11.5px; }
-.mo-dossier .dos-lane-h.chip { display: inline-flex; align-items: center; gap: 5px; width: auto; margin: 10px 0 4px 12px; padding: 2px 9px; border-radius: 999px; background: var(--bg-sunken); color: var(--t-secondary); font-size: 10.5px; letter-spacing: .04em; }
-.mo-dossier .dos-lane-h.chip.red { background: var(--red); color: #fff; }
-.mo-dossier .dos-lane-h.chip.amber { background: var(--amber-bg); color: var(--amber); }
-.mo-dossier .dos-lane-h.chip.teal { background: var(--teal-soft); color: var(--teal-deep); }
-.mo-dossier .dos-lane-h.chip.slate { background: var(--bg-sunken); color: var(--t-muted); }
-.mo-dossier .dos-act-c { position: relative; display: flex; align-items: flex-start; gap: 9px; padding: 9px 12px 9px 15px; border-radius: 10px; margin: 2px 8px; transition: background .15s; }
-.mo-dossier .dos-act-c:hover { background: var(--bg-hover); }
-.mo-dossier .dos-act-c .bar { position: absolute; left: 6px; top: 10px; bottom: 10px; width: 3px; border-radius: 3px; background: var(--bd-default); }
-.mo-dossier .dos-act-c.red { background: linear-gradient(90deg, rgba(180,35,24,.07), rgba(180,35,24,0) 70%); }
-.mo-dossier .dos-act-c.red .bar { background: var(--red); }
-.mo-dossier .dos-act-c.amber .bar { background: var(--amber); }
-.mo-dossier .dos-act-c.blue .bar { background: var(--blue); }
-.mo-dossier .dos-act-c.teal .bar { background: var(--teal); }
-.mo-dossier .dos-act-c .ki { flex-shrink: 0; width: 22px; height: 22px; border-radius: 7px; display: flex; align-items: center; justify-content: center; }
-.mo-dossier .dos-act-c .ki svg { width: 12px; height: 12px; }
-.mo-dossier .dos-act-c .ki.k-task { background: var(--teal-soft); color: var(--teal-deep); }
-.mo-dossier .dos-act-c .ki.k-deadline { background: var(--red-bg); color: var(--red); }
-.mo-dossier .dos-act-c .ki.k-hearing { background: var(--blue-bg); color: var(--blue); }
-.mo-dossier .dos-act-c .ki.k-memo { background: var(--slate-bg); color: var(--slate); }
-.mo-dossier .dos-act-c .ki.k-approval { background: var(--bronze-bg); color: var(--bronze); }
-.mo-dossier .dos-act-c .body { min-width: 0; flex: 1; }
-.mo-dossier .dos-act-c .top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.mo-dossier .dos-act-c .t { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--t-primary); line-height: 1.45; }
-.mo-dossier .dos-act-c .w { flex-shrink: 0; padding: 1px 8px; border-radius: 999px; background: var(--bg-sunken); color: var(--t-secondary); font-family: var(--font-mono); font-size: 10.5px; font-weight: 650; line-height: 17px; }
-.mo-dossier .dos-act-c.red .w { background: var(--red); color: #fff; }
-.mo-dossier .dos-act-c.amber .w { background: var(--amber-bg); color: var(--amber); }
-.mo-dossier .dos-act-c.blue .w { background: var(--blue-bg); color: var(--blue); }
-.mo-dossier .dos-act-c.teal .w { background: var(--teal-soft); color: var(--teal-deep); }
-.mo-dossier .dos-act-c .bot { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
-.mo-dossier .dos-act-c .m { flex: 1; min-width: 0; font-size: 11px; color: var(--t-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mo-dossier .dos-act-c .ops { display: flex; gap: 2px; flex-shrink: 0; opacity: 0; transition: opacity .15s; }
-.mo-dossier .dos-act-c:hover .ops, .mo-dossier .dos-act-c:focus-within .ops { opacity: 1; }
-.mo-dossier .dos-act-c .ops .btn { height: 22px; padding: 0 7px; font-size: 11.5px; }
-.mo-dossier .dos-act-c.other { opacity: .9; }
-.mo-dossier .dos-act-c.other .t { font-weight: 550; color: var(--t-secondary); }
 /* 侧栏待办：其他环节分区（同一模块内弱化陈列） */
-.mo-dossier .dos-lane.others { background: #FAFBFB; border-top: 1px solid var(--bd-hair); }
-.mo-dossier .dos-others-h { display: flex; align-items: center; gap: 8px; padding: 9px 12px 5px; }
-.mo-dossier .dos-others-h .chip { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; background: var(--bg-sunken); color: var(--t-muted); font-size: 10.5px; font-weight: 650; letter-spacing: .04em; }
-.mo-dossier .dos-others-h .chip.hot { background: var(--red-bg); color: var(--red); }
-.mo-dossier .dos-others-h .more { margin-left: auto; border: 0; background: none; color: var(--teal-deep); font-size: 11.5px; cursor: pointer; }
-.mo-dossier .dos-others-h .more:hover { text-decoration: underline; }
+
+/* ==================================================================
+   案件节点清单与台账行（2026-12-26，docs/UI-DESIGN.md §九）
+   ================================================================== */
+.mo-dossier .nd-row { display: grid; grid-template-columns: 104px minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 12px 18px; }
+.mo-dossier .nd-row + .nd-row { border-top: 1px solid var(--bd-hair); }
+.mo-dossier .nd-when .d { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; color: var(--t-primary); line-height: 20px; }
+.mo-dossier .nd-when .l { font-size: 11.5px; color: var(--t-muted); line-height: 18px; }
+.mo-dossier .nd-when .l.red { color: var(--red); font-weight: 600; }
+.mo-dossier .nd-when .l.amber { color: var(--amber); font-weight: 600; }
+.mo-dossier .nd-body { min-width: 0; }
+.mo-dossier .nd-body .t { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--t-primary); line-height: 20px; }
+.mo-dossier .nd-body .m { font-size: 12px; color: var(--t-muted); line-height: 18px; overflow-wrap: anywhere; }
+.mo-dossier .nd-body .m.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.mo-dossier .nd-acts { display: flex; align-items: center; gap: 4px; }
+.mo-dossier .nd-comps { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; }
+.mo-dossier .nd-comp { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; font-size: 12px; line-height: 20px; color: var(--t-secondary); }
+.mo-dossier .nd-comp i { width: 7px; height: 7px; border-radius: 50%; background: var(--bd-strong); flex-shrink: 0; }
+.mo-dossier .nd-comp.is-none { color: var(--t-muted); }
+.mo-dossier .nd-comp.is-open i { background: var(--blue); }
+.mo-dossier .nd-comp.is-done i { background: var(--green); }
+.mo-dossier button.nd-comp { cursor: pointer; text-decoration: underline; text-decoration-color: var(--bd-strong); text-underline-offset: 3px; }
+.mo-dossier button.nd-comp:hover { color: var(--teal-deep); text-decoration-color: currentColor; }
+.mo-dossier button.nd-comp:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; border-radius: 4px; }
+
+.mo-dossier .nd-line { display: flex; align-items: center; gap: 10px; padding: 8px 18px; min-height: 45px; border-top: 1px solid var(--bd-hair); font-size: 12.5px; }
+.mo-dossier .panel-head + .nd-line, .mo-dossier .dos-log-filters + .nd-line { border-top: 0; }
+.mo-dossier .nd-line .k { width: 104px; flex-shrink: 0; font-size: 12px; color: var(--t-muted); overflow-wrap: anywhere; }
+.mo-dossier .nd-line .v { flex: 1; min-width: 0; font-weight: 550; color: var(--t-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mo-dossier .nd-line .v a:hover { color: var(--teal-deep); text-decoration: underline; }
+.mo-dossier .nd-line .r { display: flex; align-items: center; gap: 10px; flex-shrink: 0; font-size: 12px; }
+.mo-dossier .nd-line .r .btn, .mo-dossier .nd-line > .btn { margin-right: -8px; }
+.mo-dossier .nd-line.wrap { align-items: baseline; }
+.mo-dossier .nd-line.wrap .v { white-space: normal; font-weight: 400; line-height: 1.7; }
+.mo-dossier .nd-group + .nd-group { border-top: 6px solid var(--bg-canvas); }
+.mo-dossier .nd-group-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 18px; min-height: 45px; font-size: 12.5px; }
+.mo-dossier .nd-group-h .btn { margin-left: auto; margin-right: -8px; }
+
+.mo-dossier .nd-log { display: grid; grid-template-columns: 124px minmax(0, 1fr) auto; gap: 14px; padding: 10px 18px; font-size: 12.5px; }
+.mo-dossier .nd-log + .nd-log { border-top: 1px solid var(--bd-hair); }
+.mo-dossier .nd-log time { font-family: var(--font-mono); font-size: 12px; color: var(--t-muted); line-height: 20px; }
+.mo-dossier .nd-log .t { color: var(--t-primary); line-height: 20px; overflow-wrap: anywhere; }
+.mo-dossier .nd-log .b { margin: 2px 0 0; color: var(--t-secondary); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mo-dossier .nd-log .m { font-size: 12px; color: var(--t-muted); line-height: 20px; white-space: nowrap; }
+.mo-dossier #matter-followups { scroll-margin-top: 164px; }
+/* 一页式紧凑补充样式：静音空态、内嵌折叠条、紧凑指标带与档案键值表 */
+.mo-dossier .nd-empty { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 12px 18px; font-size: 12.5px; color: var(--t-muted); }
+.mo-dossier .nd-fold { border-top: 1px solid var(--bd-hair); }
+.mo-dossier .nd-fold-sum { display: flex; align-items: center; gap: 7px; padding: 9px 18px; font-size: 12.5px; font-weight: 600; color: var(--t-secondary); cursor: pointer; user-select: none; list-style: none; }
+.mo-dossier .nd-fold-sum::-webkit-details-marker { display: none; }
+.mo-dossier .nd-fold-sum::after { content: "▾"; margin-left: auto; font-size: 12px; color: var(--t-muted); transition: transform 140ms var(--ease-out); }
+.mo-dossier .nd-fold[open] > .nd-fold-sum::after { transform: rotate(180deg); }
+.mo-dossier .nd-fold-sum:hover { background: var(--bg-hover); color: var(--t-primary); }
+.mo-dossier .nd-fold-hint { font-size: 11.5px; font-weight: 400; color: var(--t-muted); }
+.mo-dossier .nd-fold-body { padding: 8px 18px 12px; background: #FAFBFB; border-top: 1px dashed var(--bd-hair); }
+
+.mo-dossier .dos-fin-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 1px; border-bottom: 1px solid var(--bd-hair); background: var(--bd-hair); }
+.mo-dossier .dos-fin-metric { display: flex; flex-direction: column; gap: 2px; padding: 10px 18px; background: #FAFBFB; }
+.mo-dossier .dos-fin-metric .k { font-size: 11px; color: var(--t-muted); }
+.mo-dossier .dos-fin-metric .v { font-family: var(--font-mono); font-size: 15.5px; font-weight: 650; color: var(--t-primary); font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) {
+  .mo-dossier .dos-fin-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mo-dossier .dos-fin-metric { padding: 8px 12px; overflow-wrap: anywhere; }
+  .mo-dossier .dos-fin-metric:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+.mo-dossier .dos-fin-metric.green .v { color: var(--green); }
+.mo-dossier .dos-fin-metric.amber .v { color: var(--amber); }
+.mo-dossier .dos-fin-metric.blue .v { color: var(--blue); }
+.mo-dossier .dos-fin-metric.red .v { color: var(--red); }
+
+.mo-dossier .dos-kv-list { margin: 0; }
+.mo-dossier .dos-kv { display: flex; align-items: baseline; gap: 10px; padding: 7px 16px; border-top: 1px solid var(--bd-hair); font-size: 12.5px; }
+.mo-dossier .dos-kv:first-child { border-top: 0; }
+.mo-dossier .dos-kv-k { width: 68px; flex-shrink: 0; font-size: 12px; color: var(--t-muted); }
+.mo-dossier .dos-kv-v { flex: 1; min-width: 0; font-weight: 550; color: var(--t-primary); overflow-wrap: anywhere; }
+.mo-dossier .dos-kv-v.mono { font-family: var(--font-mono); font-weight: 500; font-size: 12px; }
+.mo-dossier .dos-clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+
+.mo-dossier .dos-close-toggle { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 0; border: 0; background: none; font-family: var(--font-sans); font-size: 15px; cursor: pointer; text-align: left; }
+.mo-dossier .dos-close-toggle .ic { width: 28px; height: 28px; padding: 6.5px; border-radius: 8px; background: var(--teal-soft); color: var(--teal-deep); flex-shrink: 0; }
+.mo-dossier .dos-archive-chip {
+  display: inline-flex; align-items: center; gap: 5px; color: var(--t-secondary); font-size: 12px;
+  background: var(--bg-sunken); padding: 3px 8px; border-radius: 6px;
+}
+.dos-archive-chip svg { width: 14px; height: 14px; }
+.mo-dossier .dos-close-body { border-radius: 0 0 14px 14px; overflow-wrap: anywhere; }
+.mo-dossier .dos-close-body > .card {
+  border: none; border-top: 1px solid var(--bd-hair); border-radius: 0; box-shadow: none; font-size: 13px;
+}
+.mo-dossier .dos-close-body > .card:last-child { border-radius: 0 0 14px 14px; padding-bottom: 12px; }
+.mo-dossier .dos-close-body :is(.dos-closure, #handover) { padding: 12px 18px; }
+.dos-close-body h2 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; font-weight: 600; }
+.dos-close-body h2 svg { color: var(--teal-deep); }
+.dos-closure h2 { margin-bottom: 12px; }
+.dos-checks, .dos-balances dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.dos-checks > div {
+  display: grid; align-items: center; grid-template-columns: auto 1fr; gap: 2px 10px; background: var(--bg-sunken);
+  border-radius: 8px; padding: 9px 12px; color: var(--t-secondary); font-size: 12px;
+}
+.dos-checks svg { grid-row: span 2; }
+.dos-checks strong { color: var(--t-primary); font-size: 13px; font-weight: 600; }
+.dos-checks [data-done=true] { background: var(--teal-soft); color: var(--teal-deep); }
+.dos-blockers, .dos-pending-work { padding: 8px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.7; }
+.dos-blockers { background: var(--amber-bg); color: var(--amber); list-style: disc inside; }
+.dos-pending-work { background: var(--teal-soft); }
+.dos-pending-work > div { display: flex; flex-wrap: wrap; gap: 4px; justify-content: space-between; }
+.dos-pending-work time { color: var(--t-secondary); font-variant-numeric: tabular-nums; }
+.dos-balances summary, .dos-work-list summary { cursor: pointer; color: var(--t-secondary); font-size: 12.5px; font-weight: 550; }
+.dos-balances dl { margin-top: 8px; font-size: 12px; }
+.dos-balances dt { color: var(--t-secondary); }
+.dos-work-list > summary { display: flex; align-items: center; gap: 8px; }
+.dos-work-list > summary::-webkit-details-marker { display: none; }
+.dos-work-list[open] > summary svg { transform: rotate(180deg); }
+.dos-work-list > :is(article, [role=group], p) { padding-top: 10px; font-size: 13px; margin-top: 6px; }
+.dos-work-list article > p { color: var(--t-secondary); font-size: 12px; }
+.dos-prep-group { display: grid; grid-template-columns: 62px 1fr; padding: 5px 18px; gap: 8px; font-size: 12px; }
+.dos-prep-group strong { color: var(--t-secondary); font-weight: 500; padding-top: 3px; }
+.dos-prep-group > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.dos-prep-group span { padding: 3px 8px; border-radius: 5px; background: var(--bg-sunken); }
+@container active-matter (max-width: 674px) {
+  .dos-checks, .dos-balances dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 640px) {
+  .mo-dossier .nd-row { grid-template-columns: 88px minmax(0, 1fr); gap: 8px 12px; padding: 12px 14px; }
+  .mo-dossier .nd-acts { grid-column: 2; }
+  .mo-dossier .nd-line { flex-wrap: wrap; gap: 4px 10px; padding: 8px 14px; }
+  .mo-dossier .nd-line .k { width: 100%; }
+  .mo-dossier .nd-line .v { white-space: normal; overflow-wrap: anywhere; }
+  .mo-dossier .nd-line .r { flex-wrap: wrap; width: 100%; }
+  .mo-dossier .nd-group-h { padding: 8px 14px; }
+  .mo-dossier .nd-log { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 14px; }
+  .mo-dossier .nd-log > .min-w-0 { grid-column: 1 / -1; grid-row: 2; }
+}
+
+/* 时限与记录使用主栏实际宽度决定并排或顺排。 */
+.mo-dossier .dos-main:has(> .dos-activity) { container: active-matter / inline-size; }
+.mo-dossier .dos-activity { display: grid; grid-template-columns: 1.08fr 1fr; align-items: stretch; gap: 12px; }
+.mo-dossier .dos-activity > .card { min-width: 0; container: activity-panel / inline-size; }
+.mo-dossier .dos-activity .panel-head { padding: 10px 14px; gap: 6px; flex-wrap: wrap; }
+.mo-dossier .dos-activity .nd-row { grid-template-columns: 84px minmax(0, 1fr) auto; padding: 11px 14px; gap: 8px; }
+.mo-dossier .dos-activity .nd-when .d { font-size: 12px; }
+.mo-dossier .dos-activity .nd-body .t { overflow-wrap: anywhere; }
+.mo-dossier .dos-activity .nd-comps { gap: 3px 10px; margin-top: 4px; }
+.mo-dossier .dos-activity .nd-acts { display: grid; grid-template-columns: 66px 28px; gap: 2px; justify-items: center; }
+.mo-dossier .dos-activity .nd-acts .btn-secondary { width: 100%; }
+.mo-dossier .dos-activity .dos-log-hint { font-size: 11.5px; color: var(--t-secondary); padding: 7px 14px; border-bottom: 1px solid var(--bd-hair); }
+.mo-dossier .dos-log-kind { color: var(--teal-deep); background: var(--teal-soft); border-radius: 4px; font-size: 11px; padding: 1px 5px; }
+@container active-matter (min-width: 800px) {
+  .mo-dossier .dos-activity > .card { max-height: 500px; overflow-y: auto; scroll-padding-top: 54px; }
+  .mo-dossier .dos-activity > .card > .panel-head { position: sticky; top: 0; z-index: 2; }
+}
+.mo-dossier .dos-activity .nd-acts .btn { padding-inline: 7px; }
+.mo-dossier .dos-activity .nd-log { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; padding: 10px 14px; }
+.mo-dossier .dos-activity .nd-log > div { grid-row: 1; grid-column: 1; }
+.mo-dossier .dos-activity .nd-log .t { font-weight: 600; font-size: 13px; }
+.mo-dossier .dos-activity .nd-log .b { grid-column: 1 / -1; margin: 1px 0; font-size: 12.5px; }
+.mo-dossier .dos-activity .nd-log time { grid-row: 1; grid-column: 2; font-size: 11.5px; color: var(--t-muted); }
+.mo-dossier .dos-activity .nd-log .m { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; display: flex; align-items: center; flex-wrap: wrap; gap: 3px 8px; }
+.mo-dossier .dos-activity .nd-log .link-inline { margin-left: auto; font-size: 12px; }
+.mo-dossier .dos-activity .nd-fold-body { padding: 8px 12px; overflow-wrap: anywhere; }
+.mo-dossier .dos-activity .nd-fold-sum { flex-wrap: wrap; padding-inline: 14px; }
+/* 详情页各区统一使用浅灰青标题，正文保留白底。 */
+.mo-dossier :is(.dos-main, .dos-rail) .card > :is(.panel-head, .rail-sec-head),
+.mo-dossier .dos-facts .dos-group-h {
+  background: color-mix(in srgb, var(--teal-soft) 58%, var(--bg-hover));
+  border-bottom: 1px solid var(--bd-hair);
+}
+.mo-dossier :is(.dos-main, .dos-rail) .card > :is(.panel-head, .rail-sec-head):first-child,
+.mo-dossier .dos-facts .dos-group:first-child > .dos-group-h { border-radius: 13px 13px 0 0; }
+.mo-dossier .dos-party-details:not([open]) > summary { border-radius: 0 0 13px 13px; border-bottom: none; }
+.mo-dossier .dos-facts .dos-group-h { flex-wrap: wrap; padding-block: 10px; }
+.mo-dossier .dos-facts .dos-group-b { padding-top: 12px; }
+.mo-dossier .dos-main .panel-title .ic, .mo-dossier .dos-group-h .ic, .mo-dossier .dos-rail .rail-sec-head > svg {
+  background: var(--bg-card); color: var(--teal-deep);
+}
+.mo-dossier .dos-approvals ul { list-style: none; margin: 0; padding: 0; }
+.mo-dossier .dos-approvals li + li, .mo-dossier .dos-approvals details { border-top: 1px solid var(--bd-hair); }
+.mo-dossier .dos-approval-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px;
+  padding: 10px 16px; font-size: 13px; font-weight: 550; color: var(--t-primary); text-decoration: none;
+}
+.mo-dossier .dos-approval-row:hover, .mo-dossier .dos-approvals summary:hover { background: var(--bg-hover); }
+.mo-dossier .dos-approval-row:focus-visible { outline: 2px solid var(--teal-deep); outline-offset: -2px; }
+.mo-dossier .dos-approval-title { display: flex; min-width: 0; align-items: center; gap: 7px; }
+.mo-dossier .dos-approval-title b { flex: none; color: var(--teal-deep); font-size: 12px; font-weight: 600; }
+.mo-dossier :is(.dos-approval-meta, .dos-approval-note) {
+  grid-column: 1 / -1; font-size: 12px; color: var(--t-secondary); font-weight: 400; overflow-wrap: anywhere;
+}
+.mo-dossier .dos-approval-meta { display: flex; justify-content: space-between; gap: 8px; }
+.mo-dossier .dos-approval-meta time { color: var(--t-muted); flex: none; }
+.mo-dossier .dos-approvals summary, .mo-dossier .dos-refile {
+  cursor: pointer; padding: 8px 16px; font-size: 12px; color: var(--teal-deep);
+}
+.mo-dossier .dos-refile { display: inline-block; padding-top: 0; }
+.mo-dossier .dos-facts .mo-field-k { align-self: stretch; display: grid; align-content: center; }
+.mo-dossier .dos-facts .mo-field-v { padding-block: 7px; }
+@container active-matter (max-width: 654px) {
+  .mo-dossier .dos-activity { grid-template-columns: minmax(0, 1fr); }
+  .mo-dossier .dos-party-details .dos-vs-body { padding-inline: 12px; }
+}
+@container activity-panel (max-width: 405px) {
+  .mo-dossier .dos-activity .nd-row { grid-template-columns: minmax(0, 1fr) auto; gap: 5px 8px; }
+  .mo-dossier .dos-activity .nd-when { display: flex; gap: 8px; flex-wrap: wrap; }
+  .mo-dossier .dos-activity .nd-acts { grid-row: 1; grid-column: 2; }
+  .mo-dossier .dos-activity .nd-body { grid-column: 1 / -1; }
+  .mo-dossier .dos-activity .nd-log > div { grid-row: 2; grid-column: 1 / -1; }
+  .mo-dossier .dos-activity .nd-log time { grid-column: 1 / -1; }
+  .mo-dossier .dos-activity .panel-head .btn { padding-inline: 6px; }
+}

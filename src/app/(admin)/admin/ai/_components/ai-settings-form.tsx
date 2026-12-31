@@ -105,7 +105,7 @@ export function AiSettingsForm({
   };
 
   const clearKey = async () => {
-    if (!(await confirmDialog({ title: "清除 AI API key？", description: "所有依赖 AI 的功能（识别、推荐、审查）将停止工作。", confirmText: "清除", danger: true }))) return;
+    if (!(await confirmDialog({ title: "清除 AI API key？", description: "所有依赖 AI 的功能（识别、解析、推荐）将停止工作。", confirmText: "清除", danger: true }))) return;
     startTransition(async () => {
       try {
         await clearAiKeyAction({ confirm: true });
@@ -223,7 +223,7 @@ export function AiSettingsForm({
           </div>
         </div>
 
-        <div className="mt-4 flex items-center gap-2">
+        <div className="mt-4 flex flex-wrap items-center gap-2">
           <Button onClick={save} disabled={pending} className="gap-1.5">
             {pending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             保存配置

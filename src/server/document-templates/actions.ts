@@ -14,6 +14,7 @@ import { decryptBuffer, encryptBuffer, sha256 } from "@/lib/storage/crypto";
 import { buildContext, renderDocxBuffer, detectMissing, extractDocxVariables } from "@/lib/template-engine";
 import { suggestFolderByTemplateCategory } from "@/lib/default-folders";
 import {
+  templateCategorySchema,
   templateListFilterSchema,
   templateToggleSchema,
   templateRenderSchema
@@ -21,13 +22,14 @@ import {
 import { revalidateMatter } from "@/server/matters/route";
 import { ActionError } from "@/lib/action-error";
 
+const activeCategories = { in: [...templateCategorySchema.options] };
+
 export async function listTemplates(input?: z.input<typeof templateListFilterSchema>) {
   await requireSession("personal");
   const filter = templateListFilterSchema.parse(input ?? {});
 
-  const where: Prisma.DocumentTemplateWhereInput = {};
+  const where: Prisma.DocumentTemplateWhereInput = { category: filter.category ?? activeCategories };
   if (filter.onlyEnabled) where.enabled = true;
-  if (filter.category) where.category = filter.category;
   if (filter.matterCategory) {
     // applicableCategories 为空数组 = 全适用；包含目标也匹配
     where.OR = [
@@ -56,7 +58,7 @@ export async function listTemplates(input?: z.input<typeof templateListFilterSch
 export async function getTemplate(id: string) {
   await requireSession("personal");
   return prisma.documentTemplate.findUnique({
-    where: { id },
+    where: { id, category: activeCategories },
     include: {
       docxBlob: { select: { id: true, name: true, size: true } },
       createdBy: { select: { id: true, name: true } }
@@ -69,7 +71,7 @@ export async function toggleTemplate(input: z.infer<typeof templateToggleSchema>
   const data = templateToggleSchema.parse(input);
 
   await prisma.documentTemplate.update({
-    where: { id: data.id },
+    where: { id: data.id, category: activeCategories },
     data: { enabled: data.enabled }
   });
 
@@ -81,8 +83,7 @@ export async function toggleTemplate(input: z.infer<typeof templateToggleSchema>
     detail: { enabled: data.enabled }
   });
 
-  revalidatePath("/admin/templates");
-  revalidatePath("/admin/templates");
+  revalidatePath("/admin/document-templates");
   return { ok: true };
 }
 
@@ -103,7 +104,7 @@ export async function renderTemplate(input: z.infer<typeof templateRenderSchema>
 
   // 取模板 + docxBlob
   const tmpl = await prisma.documentTemplate.findUnique({
-    where: { id: data.templateId },
+    where: { id: data.templateId, category: activeCategories },
     include: { docxBlob: true }
   });
   if (!tmpl || !tmpl.enabled) throw new ActionError("模板不存在或已禁用");
@@ -201,10 +202,7 @@ export async function renderTemplate(input: z.infer<typeof templateRenderSchema>
 
 const uploadTemplateSchema = z.object({
   name: z.string().min(1, "模板名称必填").max(80),
-  category: z.enum([
-    "INTAKE", "RETAINER", "LITIGATION", "HEARING",
-    "WORK_PRODUCT", "ARCHIVE", "CLOSING", "BLANK"
-  ]),
+  category: templateCategorySchema,
   description: z.string().max(300).optional().or(z.literal("")),
   applicableCategories: z.array(z.enum([
     "CIVIL_COMMERCIAL", "LABOR_ARBITRATION", "COMMERCIAL_ARBITRATION", "CRIMINAL",
@@ -292,6 +290,7 @@ export async function uploadDocumentTemplate(formData: FormData) {
 export async function listTemplatesForAdmin() {
   await requireSystemAdmin();
   return prisma.documentTemplate.findMany({
+    where: { category: activeCategories },
     orderBy: [{ isBuiltIn: "asc" }, { category: "asc" }, { updatedAt: "desc" }],
     select: {
       id: true, name: true, category: true, description: true,

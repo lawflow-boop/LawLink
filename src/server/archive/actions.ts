@@ -1,10 +1,16 @@
 "use server";
+import { verifyForms } from "./admin-forms";
+import { shDayKey } from "@/lib/ui/sh-time";
+import { draftAccess,restoreDraft,writeDraft } from "./drafts";
+import { draftSaveSchema } from "./schemas";
 import {assertClosureReady,closureReady} from "./closure";
 import {buildArchiveManifest} from "./export";
-import {scopeFor} from "@/lib/roles/catalog";
+import {hasCustomPermission, scopeFor} from "@/lib/roles/catalog";
 import { roleMutation, checkRoleMutation, resolveRoleUser } from "@/lib/roles/service";
 
 import { approvalTransaction, approvalAudit, assertApprovalItem, requireApprovalRoute } from "@/lib/approvals/service";
+import { canUserActOnApprovalRequest, isUnifiedApprovalEnabled, resolveApprovalPlan } from "@/lib/approvals/engine";
+import { createApprovalRequestTx, decideApprovalStepTx, notifyApprovalUsersTx } from "@/server/approvals/runtime";
 
 
 import { revalidatePath } from "next/cache";
@@ -14,7 +20,11 @@ import { requireSession } from "@/lib/auth/session";
 import { audit } from "@/server/audit";
 import { notifyRoleApprovers } from "@/server/notifications/approval";
 import { createNotification } from "@/server/notifications/create";
-import { checklistForCategory } from "@/lib/archive/checklists";
+import { procedureTypeLabel } from "@/lib/enums";
+import { canReadDocument } from "@/lib/approvals/documents";
+import { taggedAssignments, type ArchiveFile } from "@/lib/archive/matching";
+import { restoreArchiveSelection } from "@/lib/archive/preparation";
+import { submissionChecklist } from "@/lib/archive/checklists";
 import {
   ARCHIVE_MANUAL_CHECKS,
   ARCHIVE_SNAPSHOT_VERSION,
@@ -22,11 +32,13 @@ import {
   parseArchiveSnapshot,
   type ArchiveReviewSnapshot
 } from "@/lib/archive/snapshot";
+import { archiveGapCounts,archiveHistory, validateSupplement, supplementChecks } from "@/lib/archive/supplement";
 import { nextArchiveNo } from "@/lib/archive/archive-no";
-import { assertMatterWritable } from "@/lib/archive/guard";
-import { assertCanLeadMatter, matterReadVisibilityFilter } from "@/lib/permissions";
-import { renderArchiveCover, renderArchiveCatalog } from "./render";
-import { archiveApproveSchema, archiveSubmitSchema, type ArchiveApproveInput, type ArchiveSubmitInput, CLOSED_REASON_CN } from "./schemas";
+import { assertMatterWritable, isArchiveFolderName } from "@/lib/archive/guard";
+import { assertCanLeadMatter, matterExportFilter, matterReadVisibilityFilter } from "@/lib/permissions";
+import { archiveTemplateIssue, renderArchiveCover, renderArchiveCatalog } from "./render";
+import { buildArchiveCatalog } from "./catalog";
+import { archiveApproveSchema, archivePreviewSchema, archiveSubmitSchema, type ArchiveApproveInput, type ArchiveSubmitInput, CLOSED_REASON_CN } from "./schemas";
 import { getArchivePolicy } from "./policy";
 import { createArchiveDocumentSnapshots, verifyArchivePolicySource, verifyArchiveSnapshotDocuments } from "./verification";
 import { matterHref } from "@/lib/matters/route";
@@ -34,17 +46,40 @@ import { revalidateMatter } from "@/server/matters/route";
 import { recordTimelineEvent } from "@/server/timeline/record";
 import { ActionError } from "@/lib/action-error";
 
-/**
- * v0.9.4 归档：完整流程
- *   1. 权限：本案主办 / 协办提交，审批人按事项授权
- *   2. 校验 checklist 缺必填项 → 若有且未 forceWithMissing 则拒绝
- *   3. 生成 archiveNo
- *   4. 渲染卷宗封皮 → 入 ARCHIVE 卷宗
- *   5. 渲染卷宗目录（含已生成的封皮自身可选不入目录）
- *   6. 创建 ArchiveRecord
- *   7. Matter status=ARCHIVED + archivedAt + closedAt
- *   8. TimelineEvent + audit
- */
+async function approvedHistory(matterId:string) {
+  const records = await prisma.archiveRecord.findMany({
+    where:{matterId,status:"APPROVED"}, orderBy:[{archivedAt:"asc"},{id:"asc"}],
+    select:{id:true,archiveNo:true,supplementOfId:true,checklistJson:true,summary:true,closedReason:true,completedAt:true,judgmentSummary:true}
+  });
+  return { ...archiveHistory(records), root:records.find(r=>!r.supplementOfId)! };
+}
+
+/** 只读预览，不占用归档号或创建封皮、目录。送审必须重算同一份目录。 */
+export async function previewArchiveCatalog(input: ReturnType<typeof archivePreviewSchema.parse>) {
+  const session = await requireSession("archive.submit");
+  const { matterId, assignments, order, supplement, fields } = archivePreviewSchema.parse(input);
+  await assertCanLeadMatter(session.user.id, matterId, "仅案件主办/协办可以预览归档目录");
+  const matter = await prisma.matter.findFirst({
+    where: { id: matterId, deletedAt: null }, select: { category: true, status: true }
+  });
+  if (!matter || !["CLOSED", "ARCHIVED"].includes(matter.status)) throw new ActionError("请先完成结案");
+  if (matter.status === "ARCHIVED" && scopeFor(session.user, "archive.supplement") !== "OWN") {
+    throw new ActionError("补充归档须独立授权");
+  }
+  const policy = await getArchivePolicy();
+  if (!policy.configured || !policy.sourceFileSha256) throw new ActionError("请先配置归档制度");
+  const { rows, fingerprint, documents } = await buildArchiveCatalog({
+    matterId, category: matter.category, userId: session.user.id, assignments, order, supplement, facts:fields,
+    policyHash: policy.sourceFileSha256, policyVersion: policy.version
+  });
+  if (matter.status==="ARCHIVED") validateSupplement(await approvedHistory(matterId),supplement,documents);
+  if (matter.status==="CLOSED") {
+    if(!fields)throw new ActionError("请重新核对结案信息");
+    await verifyForms(prisma,{matterId,...fields},order,assignments);
+  }
+  return { rows, fingerprint };
+}
+
 export async function archiveMatter(input: ArchiveSubmitInput) {
   const session = await requireSession("archive.submit");
   const data = archiveSubmitSchema.parse(input);
@@ -57,12 +92,30 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
 
   const matter = await prisma.matter.findUnique({
     where: { id: data.matterId },
-    select: { id: true, status: true, category: true, internalCode: true, title: true }
+    select: { id: true, closedAt:true, status: true, category: true, internalCode: true, title: true }
   });
   if (!matter) throw new ActionError("案件不存在");
-  await requireApprovalRoute({ action: "ARCHIVE_APPROVE", category: matter.category, requesterId: session.user.id });
-  const parent=supplement?await prisma.archiveRecord.findFirst({where:{matterId:matter.id,status:"APPROVED"},orderBy:{archivedAt:"asc"},select:{id:true}}):null;
-  if(supplement&&!parent)throw new ActionError("缺少已批准原归档");
+  if (!supplement && matter.status !== "CLOSED") throw new ActionError("请先结案并提交结案证明，再申请归档");
+  const unified = await isUnifiedApprovalEnabled("ARCHIVE_APPROVE");
+  if (unified) {
+    await resolveApprovalPlan(prisma, {
+      requesterId: session.user.id,
+      matterId: matter.id,
+      items: [{ key: "archive", action: "ARCHIVE_APPROVE", label: "归档审批", matterCategory: matter.category }]
+    });
+  } else {
+    await requireApprovalRoute({ action: "ARCHIVE_APPROVE", category: matter.category, requesterId: session.user.id });
+  }
+  const history = supplement ? await approvedHistory(matter.id) : null;
+  const parent = history?.root;
+  if (parent) {
+    if (!parent.completedAt || !parent.closedReason) throw new ActionError("原卷缺少结案日期");
+    const original=parseArchiveSnapshot(parent.checklistJson);
+    Object.assign(data,{reasonDetail:original?.reasonDetail??"",originals:original?.originals??"",summary:parent.summary,completedAt:parent.completedAt,closedReason:parent.closedReason,judgmentSummary:parent.judgmentSummary});
+  } else if (data.supplement) throw new ActionError("本案尚未归档");
+  if (!supplement && (!matter.closedAt || shDayKey(matter.closedAt)!==shDayKey(data.completedAt))) throw new ActionError("请核对案件实际结案日期");
+  if(!data.summary.trim())throw new ActionError("结案小结必填");
+  if(data.closedReason!=="OTHER")data.reasonDetail="";
   await assertClosureReady(prisma,matter.id,undefined,{supplement});
 
   const pending = await prisma.archiveRecord.findFirst({
@@ -76,8 +129,8 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
     throw new ActionError("律所尚未配置可核验的归档制度，请管理员先在“管理后台—归档制度”完成配置");
   }
 
-  const checklist = checklistForCategory(matter.category);
-  const submittedItems = checklist.items.filter((item) => !item.autoGenerated).map((item) => {
+  const checklist = submissionChecklist(matter.category,supplement);
+  const submittedItems = checklist.items.filter((item) => !item.autoGenerated && (!supplement || data.checklistItems[item.id]?.documentIds.length)).map((item) => {
     const submitted = data.checklistItems[item.id] ?? {
       status: "MISSING" as const,
       documentIds: [],
@@ -108,29 +161,39 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
     };
   });
 
-  const manualChecks = ARCHIVE_MANUAL_CHECKS.map((item) => {
+  const manualChecks = (supplement ? supplementChecks : ARCHIVE_MANUAL_CHECKS).map((item) => {
     const submitted = data.manualChecks[item.id];
     if (!submitted?.confirmed) throw new ActionError(`请完成归档核验：“${item.label}”`);
     return { id: item.id, label: item.label, confirmed: true, note: submitted.note };
   });
-  const selectedDocumentIds = [...new Set(submittedItems.flatMap((item) => item.documentIds))];
-  const itemIdsByDocumentId = new Map<string, string[]>();
-  for (const item of submittedItems) {
-    for (const documentId of item.documentIds) {
-      const itemIds = itemIdsByDocumentId.get(documentId) ?? [];
-      itemIdsByDocumentId.set(documentId, [...itemIds, item.id]);
-    }
+  const facts={summary:data.summary,closedReason:data.closedReason,reasonDetail:data.reasonDetail,
+    originals:data.originals,judgmentSummary:data.judgmentSummary??""};
+  const catalog = await buildArchiveCatalog({
+    facts:supplement?undefined:facts,
+    matterId: matter.id, category: matter.category, userId: session.user.id,
+    assignments: Object.fromEntries(submittedItems.map(item => [item.id, item.documentIds])),
+    order: data.order, supplement:data.supplement, policyHash: policy.sourceFileSha256, policyVersion: policy.version
+  });
+  if (catalog.fingerprint !== data.catalogFingerprint) {
+    throw new ActionError("材料、顺序或归档制度已变化，请重新预览目录并核对");
   }
+  const fields={matterId:matter.id,...facts};
+  const selected=Object.fromEntries(submittedItems.map(i=>[i.id,i.documentIds]));
+  await verifyForms(prisma,fields,data.order,selected);
+  const itemIdsByDocumentId = new Map(catalog.documents.map(doc => [doc.id, doc.checklistItemIds]));
+  const selectedDocumentIds = data.order;
   const missingItems = submittedItems
     .filter((item) => item.required && item.status !== "ATTACHED")
     .map((item) => item.id);
 
   // 渲染必须在事务外（涉及文件系统 + 加密）。先渲染再事务里建记录。
   const now = new Date();
-  const archiveNo = await nextArchiveNo(prisma, matter.category, now);
+  const change = history ? validateSupplement(history,data.supplement,catalog.documents) : undefined;
+  const archiveNo = parent ? parent.archiveNo+"-补"+String(1+await prisma.archiveRecord.count({where:{supplementOfId:parent.id}})).padStart(2,"0") : await nextArchiveNo(prisma, matter.category, now);
 
   const extras = {
     archiveNo,
+    reasonDetail:data.reasonDetail,
     closedReason: data.closedReason,
     completedAt: data.completedAt,
     archivedAt: now,
@@ -145,7 +208,8 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
       extras
     });
   } catch (err) {
-    throw new ActionError(`渲染卷宗封皮失败：${err instanceof Error ? err.message : String(err)}`);
+    if (err instanceof ActionError) throw err;
+    throw new ActionError("生成卷宗封皮失败，请联系管理员检查模板和存储配置。");
   }
 
   let catalogDocId: string;
@@ -154,8 +218,7 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
       matterId: matter.id,
       userId: session.user.id,
       extras,
-      excludeDocIds: [coverDocId],
-      documentIds: selectedDocumentIds
+      entries: catalog.rows
     });
   } catch (err) {
     // 封皮已落库；目录失败时回滚封皮文档（标记软删）。律师重试可重新生成。
@@ -163,7 +226,8 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
       where: { id: coverDocId },
       data: { deletedAt: new Date() }
     })).catch(() => null);
-    throw new ActionError(`渲染卷宗目录失败：${err instanceof Error ? err.message : String(err)}`);
+    if (err instanceof ActionError) throw err;
+    throw new ActionError("生成卷宗目录失败，请联系管理员检查模板和存储配置。");
   }
 
   itemIdsByDocumentId.set(coverDocId, ["archive_cover"]);
@@ -171,11 +235,10 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
   const allDocumentIds = [...selectedDocumentIds, coverDocId, catalogDocId];
   let documents;
   try {
-    documents = await createArchiveDocumentSnapshots({
-      matterId: matter.id,
-      orderedDocumentIds: allDocumentIds,
-      itemIdsByDocumentId
+    const generated = await createArchiveDocumentSnapshots({
+      matterId: matter.id, orderedDocumentIds: [coverDocId, catalogDocId], itemIdsByDocumentId
     });
+    documents = [...catalog.documents, ...generated.map(doc => ({ ...doc, order: selectedDocumentIds.length + doc.order }))];
   } catch (error) {
     await roleMutation(session.user, "archive.submit", async roleDb => roleDb.document.updateMany({
       where: { id: { in: [coverDocId, catalogDocId] } },
@@ -184,7 +247,7 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
     throw error;
   }
   const previousRecord = await prisma.archiveRecord.findFirst({
-    where: { matterId: matter.id, status: "REJECTED" },
+    where: { matterId: matter.id, status: "REJECTED", ...(await closureReady(prisma) ? { supplementOfId: parent?.id ?? null } : {}) },
     orderBy: { archivedAt: "desc" },
     select: { id: true }
   });
@@ -208,6 +271,8 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
     documentIds: item.id === "archive_cover" ? [coverDocId] : [catalogDocId]
   }));
   const snapshot: ArchiveReviewSnapshot = {
+    reasonDetail:data.reasonDetail, originals:data.originals,
+    supplement: change,
     schemaVersion: ARCHIVE_SNAPSHOT_VERSION,
     policy: {
       configured: true,
@@ -221,7 +286,7 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
     checklist: { kind: checklist.kind, title: checklist.title, items: [...submittedItems, ...autoItems] },
     manualChecks,
     documents,
-    excludedDocuments: excludedDocuments.map((document) => ({ id: document.id, name: document.name, folderName: document.folder?.name ?? null, size: document.size })),
+    excludedDocuments: supplement ? [] : excludedDocuments.map((document) => ({ id: document.id, name: document.name, folderName: document.folder?.name ?? null, size: document.size })),
     documentIds: allDocumentIds,
     submittedAt: now.toISOString(),
     previousRecordId: previousRecord?.id ?? null
@@ -237,16 +302,36 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
   }
 
   let submitted;
+  let unifiedAssignees: string[] = [];
   try {
-    submitted = await prisma.$transaction(async (tx) => {
+    submitted = await approvalTransaction(async (tx) => {
     await checkRoleMutation(tx, session.user, "archive.submit");
     if(supplement){const actor=await tx.user.findUniqueOrThrow({where:{id:session.user.id},select:{role:true}});if(scopeFor(await resolveRoleUser(session.user.id,actor.role,tx),'archive.supplement')!=='OWN')throw new ActionError('补充归档须独立授权');}
+      const current = await tx.matter.findUnique({ where: { id: matter.id, deletedAt: null }, select: { status: true,closedAt:true,category:true } });
+      if(current?.category!==matter.category || current.closedAt?.getTime()!==matter.closedAt?.getTime())throw new ActionError("案件类别或结案时间已变化，请重新核对");
+      if (current?.status !== (supplement ? "ARCHIVED" : "CLOSED")) throw new ActionError("案件状态已变化，请重新核对结案状态");
+      const liveRows = await tx.document.findMany({
+        where: { matterId: matter.id, id: { in: selectedDocumentIds }, deletedAt: null },
+        select: { id: true, name: true, status: true, version: true, sha256: true, isLatest: true, category: true }
+      });
+      const live = new Map(liveRows.map(doc => [doc.id, doc]));
+      for (const doc of catalog.documents) {
+        const row = live.get(doc.id);
+        if (!row || row.name !== doc.name || row.version !== doc.version || row.isLatest !== doc.isLatest ||
+            row.status !== doc.workflowStatus || row.category !== doc.category || (row.sha256 && row.sha256 !== doc.sha256)) {
+          throw new ActionError("目录材料已发生变化，请重新核对");
+        }
+      }
       const workflow=await assertClosureReady(tx,matter.id,undefined,{supplement});
       const alreadyPending = await tx.archiveRecord.findFirst({
         where: { matterId: matter.id, status: "PENDING_REVIEW" },
         select: { archiveNo: true }
       });
       if (alreadyPending) throw new ActionError(`本案已有待审归档申请 ${alreadyPending.archiveNo}`);
+      if (history && await tx.archiveRecord.count({where:{matterId:matter.id,status:"APPROVED"}})!==history.summary.batches.length)
+        throw new ActionError("卷宗批次已变化，请重新整理");
+      await verifyForms(tx,fields,data.order,selected);
+      await writeDraft(tx,session.user,matter.id,data.draftRevision,null);
       const record = await tx.archiveRecord.create({
         data: {
           matterId: matter.id,
@@ -266,16 +351,32 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
           reviewedAt: null
         }
       });
+      if (unified) {
+        const prevApproval = previousRecord
+          ? await tx.archiveRecord.findUnique({ where: { id: previousRecord.id }, select: { approvalRequestId: true } })
+          : null;
+        const created = await createApprovalRequestTx(tx, {
+          title: `归档审批 · ${matter.title} (${archiveNo})`,
+          requesterId: session.user.id,
+          matterId: matter.id,
+          priorRequestId: prevApproval?.approvalRequestId ?? null,
+          bizType: "ARCHIVE_RECORD",
+          bizId: record.id,
+          items: [{ key: "archive", action: "ARCHIVE_APPROVE", label: "归档审批", matterCategory: matter.category }]
+        });
+        await tx.archiveRecord.update({ where: { id: record.id }, data: { approvalRequestId: created.requestId } });
+        unifiedAssignees = created.activeAssigneeIds;
+      }
       if(workflow)await tx.$executeRaw`UPDATE "ArchiveRecord" SET "workflowSnapshot"=${JSON.stringify(workflow)}::jsonb,"supplementOfId"=${parent?.id??null} WHERE id=${record.id}`;
       await recordTimelineEvent(tx, {
           matterId: matter.id,
           eventType: "MATTER_ARCHIVE_REQUESTED",
           title: `归档申请已提交（${archiveNo}，待审批）`,
-          content: `结案方式：${CLOSED_REASON_CN[data.closedReason]}。送审材料 ${documents.length} 份；${missingItems.length ? `必交缺项 ${missingItems.length} 项。` : "必交项均已关联材料。"}${data.summary}`,
+          content: change ? `补充归档：${change.targetLabel}。原因：${change.reason}` : `结案方式：${CLOSED_REASON_CN[data.closedReason]}。送审材料 ${documents.length} 份；${missingItems.length ? `必交缺项 ${missingItems.length} 项。` : "必交项均已关联材料。"}${data.summary}`,
           occurredAt: now
         });
       return record;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    });
   } catch (error) {
     await roleMutation(session.user, "archive.submit", async roleDb => roleDb.document.updateMany({
       where: { id: { in: [coverDocId, catalogDocId] } },
@@ -284,7 +385,22 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
     throw error;
   }
 
-  await notifyRoleApprovers({ roles: ["PRINCIPAL_LAWYER"], excludeUserId: session.user.id, title: "新的归档申请待审批", content: archiveNo, href: "/approvals", refType: "ArchiveRecord", refId: submitted.id });
+  if (unified) {
+    await approvalTransaction(async (tx) => {
+      await notifyApprovalUsersTx(tx, {
+        userIds: unifiedAssignees,
+        excludeUserId: session.user.id,
+        title: "新的归档申请待审批",
+        content: `${matter.title} · ${archiveNo}`,
+        href: `/approvals?type=ARCHIVE_APPROVE&id=${submitted.id}`,
+        refType: "ArchiveRecord",
+        refId: submitted.id,
+        priority: "HIGH"
+      });
+    });
+  } else {
+    await notifyRoleApprovers({ roles: ["PRINCIPAL_LAWYER"], excludeUserId: session.user.id, title: "新的归档申请待审批", content: archiveNo, href: "/approvals", refType: "ArchiveRecord", refId: submitted.id });
+  }
 
   await audit({
     userId: session.user.id,
@@ -314,7 +430,6 @@ export async function archiveMatter(input: ArchiveSubmitInput) {
 export async function approveArchiveRecord(input: ArchiveApproveInput) {
   const session = await requireSession("approval");
   const data = archiveApproveSchema.parse(input);
-  await assertApprovalItem(session.user.id, "ARCHIVE_APPROVE", data.archiveId);
 
   const record = await prisma.archiveRecord.findUnique({
     where: { id: data.archiveId },
@@ -327,10 +442,18 @@ export async function approveArchiveRecord(input: ArchiveApproveInput) {
       coverDocId: true,
       catalogDocId: true,
       checklistJson: true,
-      archivedById: true
+      archivedById: true,
+      approvalRequestId: true
     }
   });
   if (!record) throw new ActionError("归档记录不存在");
+  if (record.approvalRequestId) {
+    if (!(await canUserActOnApprovalRequest(session.user.id, record.approvalRequestId))) {
+      throw new ActionError("当前未轮到你审批，或你已处理此步骤");
+    }
+  } else {
+    await assertApprovalItem(session.user.id, "ARCHIVE_APPROVE", data.archiveId);
+  }
   if (record.status !== "PENDING_REVIEW") throw new ActionError("此归档申请已审批");
   const snapshot = parseArchiveSnapshot(record.checklistJson);
   if (!snapshot) throw new ActionError("该历史归档申请没有固定实际材料，请驳回后重新提交");
@@ -339,8 +462,42 @@ export async function approveArchiveRecord(input: ArchiveApproveInput) {
   await verifyArchiveSnapshotDocuments(snapshot, record.matterId);
 
   const now = new Date();
+  let finalApproved = true;
   await approvalTransaction(async (tx) => {
-    await assertApprovalItem(session.user.id, "ARCHIVE_APPROVE", data.archiveId, tx);
+    if (record.approvalRequestId) {
+      const res = await decideApprovalStepTx(tx, {
+        approvalRequestId: record.approvalRequestId,
+        userId: session.user.id,
+        decision: "APPROVE",
+        note: data.note
+      });
+      if (res.outcome === "STEP_PARTIAL" || res.outcome === "STEP_ADVANCED") {
+        finalApproved = false;
+        await approvalAudit(tx, session.user.id, "ARCHIVE_APPROVE", data.archiveId, {
+          note: data.note?.trim() ?? "",
+          stepOrder: res.stepOrder,
+          pendingNextStep: true,
+          attachmentIds: snapshot.documentIds,
+          verificationIds: requiredIds,
+          exceptionApproved: data.exceptionApproved
+        });
+        if (res.nextAssigneeIds.length) {
+          await notifyApprovalUsersTx(tx, {
+            userIds: res.nextAssigneeIds,
+            excludeUserId: session.user.id,
+            title: "归档审批已流转至您处理",
+            content: record.archiveNo,
+            href: `/approvals?type=ARCHIVE_APPROVE&id=${record.id}`,
+            refType: "ArchiveRecord",
+            refId: record.id,
+            priority: "HIGH"
+          });
+        }
+        return;
+      }
+    } else {
+      await assertApprovalItem(session.user.id, "ARCHIVE_APPROVE", data.archiveId, tx);
+    }
     let supplementOfId:string|null=null;
     if(await closureReady(tx)){
       const [saved]=await tx.$queryRaw<{workflowSnapshot:{fingerprint:string}|null;supplementOfId:string|null}[]>`SELECT "workflowSnapshot","supplementOfId" FROM "ArchiveRecord" WHERE id=${record.id}`;
@@ -365,7 +522,7 @@ export async function approveArchiveRecord(input: ArchiveApproveInput) {
       }
     });
     if(!supplementOfId)await tx.matter.update({
-      where: { id: record.matterId },
+      where: { id: record.matterId, status: "CLOSED" },
       data: { status: "ARCHIVED", archivedAt: now, closedAt: record.completedAt }
     });
     await recordTimelineEvent(tx, {
@@ -377,6 +534,12 @@ export async function approveArchiveRecord(input: ArchiveApproveInput) {
       });
     if(await closureReady(tx)){const frozen=await buildArchiveManifest(tx,record.id);await tx.$executeRaw`UPDATE "ArchiveRecord" SET "frozenManifest"=${JSON.stringify(frozen)}::jsonb WHERE id=${record.id}`;}
   });
+
+  if (!finalApproved) {
+    revalidatePath("/archive");
+    revalidatePath("/approvals");
+    return { ok: true, pendingNextStep: true };
+  }
 
   // v0.18: 通知申请人
   if (record.archivedById && record.archivedById !== session.user.id) {
@@ -428,23 +591,45 @@ export async function rejectArchiveRecord(input: { archiveId: string; note: stri
       coverDocId: true,
       catalogDocId: true,
       checklistJson: true,
-      archivedById: true
+      archivedById: true,
+      approvalRequestId: true
     }
   });
   if (!record) throw new ActionError("归档记录不存在");
   if (record.status !== "PENDING_REVIEW") throw new ActionError("此归档申请已审批");
 
   await approvalTransaction(async tx => {
-    await assertApprovalItem(session.user.id, "ARCHIVE_APPROVE", input.archiveId, tx);
-  await tx.archiveRecord.update({
-    where: { id: record.id, status: "PENDING_REVIEW" },
-    data: {
-      status: "REJECTED",
-      reviewedById: session.user.id,
-      reviewedAt: new Date(),
-      reviewNote: input.note.trim()
+    if (record.approvalRequestId) {
+      const res = await decideApprovalStepTx(tx, {
+        approvalRequestId: record.approvalRequestId,
+        userId: session.user.id,
+        decision: "REJECT",
+        note: input.note
+      });
+      if (res.cancelledAssigneeIds.length) {
+        await notifyApprovalUsersTx(tx, {
+          userIds: res.cancelledAssigneeIds,
+          excludeUserId: session.user.id,
+          title: "归档待办已终止（已被驳回）",
+          content: record.archiveNo,
+          href: `/approvals?type=ARCHIVE_APPROVE&id=${record.id}`,
+          refType: "ArchiveRecord",
+          refId: record.id,
+          priority: "NORMAL"
+        });
+      }
+    } else {
+      await assertApprovalItem(session.user.id, "ARCHIVE_APPROVE", input.archiveId, tx);
     }
-  });
+    await tx.archiveRecord.update({
+      where: { id: record.id, status: "PENDING_REVIEW" },
+      data: {
+        status: "REJECTED",
+        reviewedById: session.user.id,
+        reviewedAt: new Date(),
+        reviewNote: input.note.trim()
+      }
+    });
     const snapshot = parseArchiveSnapshot(record.checklistJson);
     await approvalAudit(tx, session.user.id, "ARCHIVE_REJECT", input.archiveId, {
       note: input.note.trim(),
@@ -481,9 +666,17 @@ export async function rejectArchiveRecord(input: { archiveId: string; note: stri
 /**
  * 获取案件的归档准备数据：当前 checklist 模板 + 已有 ArchiveRecord（若有）
  */
+export async function saveArchiveDraft(input:ReturnType<typeof draftSaveSchema.parse>){
+  const session=await requireSession("personal");
+  const {matterId,revision,payload}=draftSaveSchema.parse(input);
+  return approvalTransaction(db=>writeDraft(db,session.user,matterId,revision,payload));
+}
+
 export async function getArchivePrepData(matterId: string) {
-  const session = await requireSession("archive.submit");
-  await assertCanLeadMatter(session.user.id, matterId, "仅案件主办/协办可以准备归档");
+  const session = await requireSession("personal");
+  const access=await draftAccess(prisma,session.user,matterId);
+  const draft=await prisma.archiveDraft.findUnique({where:{matterId},include:{updatedBy:{select:{name:true}}}});
+  const withClosure = await closureReady(prisma);
   const matter = await prisma.matter.findUnique({
     where: { id: matterId },
     select: {
@@ -498,33 +691,46 @@ export async function getArchivePrepData(matterId: string) {
         orderBy: { archivedAt: "desc" },
         take: 1,
         select: {
-          archiveNo: true,
-          summary: true,
-          judgmentSummary: true,
-          closedReason: true,
-          completedAt: true,
-          checklistJson: true,
-          missingItems: true,
-          coverDocId: true,
-          catalogDocId: true,
-          archivedBy: true,
-          archivedAt: true
+          status: true, reviewNote: true,
+          ...(withClosure ? { supplementOfId: true } : {}),
+          summary: true, judgmentSummary: true, closedReason: true,
+          completedAt: true, checklistJson: true
         }
       }
     }
   });
   if (!matter) throw new ActionError("案件不存在");
 
-  const checklist = checklistForCategory(matter.category);
+  const supplement = matter.status === "ARCHIVED";
+  const checklist = submissionChecklist(matter.category,supplement);
+  if (supplement && scopeFor(session.user, "archive.supplement") !== "OWN") {
+    throw new ActionError("补充归档须独立授权");
+  }
+  const { archiveRecords, ...matterInfo } = matter;
+  const latest = archiveRecords[0];
+  const rejected = access.submit && latest?.status === "REJECTED" && Boolean(latest.supplementOfId) === supplement ? latest : null;
+  let closureIssue: string | null = null;
+  if (!access.submit || !["CLOSED","ARCHIVED"].includes(matter.status)) {
+    closureIssue = null;
+  } else if (latest?.status === "PENDING_REVIEW") {
+    closureIssue = "本案已有待审归档申请，请先完成该申请。";
+  } else {
+    try {
+      await assertClosureReady(prisma, matterId, undefined, { supplement });
+    } catch (error) {
+      if (!(error instanceof ActionError)) throw error;
+      closureIssue = error.message;
+    }
+  }
 
   // v0.11: 取最近一次结案事件的 content 作为预填小结
   const lastCloseEvent = await prisma.timelineEvent.findFirst({
     where: { matterId, eventType: "MATTER_CLOSED" },
     orderBy: { occurredAt: "desc" },
-    select: { content: true }
+    select: { content: true, refType: true, refId: true }
   });
 
-  const [availableDocuments, policy] = await Promise.all([
+  const [availableDocuments, policy, templateIssue, folders] = await Promise.all([
     prisma.document.findMany({
       where: {
         matterId,
@@ -537,39 +743,74 @@ export async function getArchivePrepData(matterId: string) {
         category: true,
         mimeType: true,
         size: true,
-        archiveChecklistItemId: true,
+        templateContextSnapshot:true, archiveChecklistItemId: true, version: true, sha256: true, isLatest: true, familyId: true,
+        matterId: true, intakeId: true, uploadedById: true, sourceOrigin: true,
+        procedure: {select:{matterId:true,type:true,customLabel:true,caseNumber:true}},
+        sealAsStamped: {select:{matterId:true,status:true,sealDocTypeLabel:true}},
+        sealAsDraft: {select:{id:true}},
+        smsInboundFiles: {where:{matterId},select:{id:true},take:1},
         folder: { select: { name: true } },
         createdAt: true
       },
       orderBy: [{ folder: { orderIndex: "asc" } }, { createdAt: "asc" }]
     }),
-    getArchivePolicy()
+    getArchivePolicy(),
+    archiveTemplateIssue(prisma),
+    supplement ? prisma.documentFolder.findMany({
+      where: { matterId }, select: { id: true, name: true }, orderBy: { orderIndex: "asc" }
+    }) : []
   ]);
 
-  // 兼容已有一对一关联，作为新材料选择器的预选值；正式送审仍以本次快照为准。
-  const linkedDocs = availableDocuments.filter((doc) => !!doc.archiveChecklistItemId);
-
-  // itemId → 关联材料列表（保留全部，UI 展示首条 + 余数）
-  const docsByItem: Record<string, { id: string; name: string }[]> = {};
-  for (const d of linkedDocs) {
-    const key = d.archiveChecklistItemId!;
-    (docsByItem[key] ??= []).push({ id: d.id, name: d.name });
+  const history = supplement ? await approvedHistory(matterId) : null;
+  const frozen = history?.frozen ?? new Set<string>();
+  const files: ArchiveFile[] = [];
+  for (const doc of availableDocuments) {
+    // 已核实主办/协办。用章附件仍须按具体用章申请校验。
+    if ((!access.submit || doc.sealAsDraft || doc.sealAsStamped || !hasCustomPermission(session.user,"documents.read"))
+        && !await canReadDocument(session.user.id,doc,"preview")) continue;
+    const proof = lastCloseEvent?.refType === "Document" && lastCloseEvent.refId === doc.id;
+    const stamped = doc.sealAsStamped?.matterId === matterId && doc.sealAsStamped.status === "STAMPED";
+    const proc = doc.procedure?.matterId === matterId ? doc.procedure : null;
+    files.push({
+      id: doc.id, name: doc.name, category: doc.category, mimeType: doc.mimeType, size: doc.size,
+      folderName: doc.folder?.name ?? null, familyId: doc.familyId, archiveChecklistItemId: doc.archiveChecklistItemId,
+      version: doc.version, sha256: doc.sha256, isLatest: doc.isLatest,
+      generatedForm:(doc.templateContextSnapshot as {archiveForm?:boolean}|null)?.archiveForm===true,
+      source: proof ? "结案证明" : stamped ? "用章回填" : doc.sealAsDraft ? "用章申请" :
+        doc.smsInboundFiles.length || doc.sourceOrigin === "COURT_SERVED" ? "法院来件" :
+        doc.intakeId ? "收案材料" : doc.folder?.name ?? "案件材料",
+      procedure: proc ? [proc.customLabel || procedureTypeLabel[proc.type],proc.caseNumber].filter(Boolean).join(" ") : null,
+      fromIntake: Boolean(doc.intakeId), closingProof: proof, unsafeDraft: !!doc.sealAsDraft,
+      inOriginal: frozen.has(doc.id) || (!!doc.sha256 && frozen.has(doc.sha256)),
+      stampedType: stamped ? doc.sealAsStamped?.sealDocTypeLabel ?? null : null
+    });
   }
-
+  const available=files.filter(doc=>!doc.inOriginal);
+  const resumed=restoreDraft(draft?.payload,available,draft?.updatedById===session.user.id,access.submit,matter.status);
+  const assignments = !supplement && !rejected ? taggedAssignments(checklist, files) : {};
+  const restored = rejected ? restoreArchiveSelection(rejected.checklistJson, checklist, files) : null;
   return {
-    matter,
+    access, draftRevision:draft?.revision??0, resumed,
+    savedBy:resumed?draft?.updatedBy.name:null,
+    pending:latest?.status==="PENDING_REVIEW",
+    history: history ? {...history.summary,reasonDetail:parseArchiveSnapshot(history.root.checklistJson)?.reasonDetail,completedAt:history.root.completedAt,summary:history.root.summary,
+      closedReason:history.root.closedReason,judgmentSummary:history.root.judgmentSummary} : null,
+    priorDetails: rejected ? {reasonDetail:parseArchiveSnapshot(rejected.checklistJson)?.reasonDetail,originals:parseArchiveSnapshot(rejected.checklistJson)?.originals} : null,
+    change: rejected ? parseArchiveSnapshot(rejected.checklistJson)?.supplement : undefined,
+    matter: matterInfo,
+    closureIssue,
+    templateIssue,
+    uploadFolderId: folders.find((folder) => isArchiveFolderName(folder.name))?.id ?? null,
+    revision: rejected ? {
+      reviewNote: rejected.reviewNote, summary: rejected.summary, judgmentSummary: rejected.judgmentSummary,
+      completedAt: rejected.completedAt, closedReason: rejected.closedReason, restored
+    } : null,
+    assignments: resumed?.assignments ?? restored?.assignments ?? assignments,
     checklist,
     policy,
-    existingSummary: lastCloseEvent?.content ?? null,
-    docsByItem,
-    availableDocuments: availableDocuments.map((doc) => ({
-      id: doc.id,
-      name: doc.name,
-      category: doc.category,
-      mimeType: doc.mimeType,
-      size: doc.size,
-      folderName: doc.folder?.name ?? null
-    }))
+    existingSummary: access.submit ? lastCloseEvent?.content ?? null : null,
+    previousClosedReason: supplement && latest?.status === "APPROVED" ? latest.closedReason : null,
+    availableDocuments: available
   };
 }
 
@@ -596,6 +837,7 @@ export async function listArchivedMatters() {
       archivedById: true,
       missingItems: true,
       checklistJson: true,
+      supplements:{where:{status:"APPROVED"},select:{matterId:true,checklistJson:true}},
       matter: {
         select: {
           id: true,
@@ -608,11 +850,32 @@ export async function listArchivedMatters() {
       }
     }
   });
-  return rows.map((row) => ({
-    ...row,
-    materialSnapshotVerified: !!parseArchiveSnapshot(row.checklistJson),
-    checklistJson: undefined
-  }));
+  // 台账可见不代表能导出整卷。按当前页的案件批量核对，下载时接口再次授权。
+  const user = session.user;
+  const eligible = rows.length && hasCustomPermission(user, "matters.export") &&
+    hasCustomPermission(user, "matters.read") && hasCustomPermission(user, "documents.download")
+    ? await prisma.matter.findMany({
+        where: {
+          id: { in: rows.map(row => row.matter.id) },
+          status: "ARCHIVED",
+          ...matterExportFilter(user)
+        },
+        select: { id: true }
+      })
+    : [];
+  const exportIds = new Set(eligible.map(item => item.id));
+  return rows.map(({supplements,...row}) => {
+    const parsed=parseArchiveSnapshot(row.checklistJson);
+    return {
+      ...row,
+      gaps:archiveGapCounts(parsed,supplements.filter(child=>child.matterId===row.matter.id).map(child=>child.checklistJson)),
+      reasonDetail:parsed?.reasonDetail,
+      supplementKind:parsed?.supplement?.kind,
+      materialSnapshotVerified: !!parsed,
+      canExport: exportIds.has(row.matter.id),
+      checklistJson: undefined
+    };
+  });
 }
 
 /**
@@ -624,6 +887,7 @@ export async function listRejectedArchiveRecords() {
   return prisma.archiveRecord.findMany({
     where: {
       archivedById: session.user.id,
+      matter: matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions),
       status: "REJECTED"
     },
     orderBy: { archivedAt: "desc" },
@@ -653,9 +917,9 @@ export async function listRejectedArchiveRecords() {
  * 案件详情页展示"归档中/已驳回"状态 banner 用
  */
 export async function getLatestArchiveRecord(matterId: string) {
-  await requireSession("archive.read");
+  const { user } = await requireSession("archive.read");
   return prisma.archiveRecord.findFirst({
-    where: { matterId },
+    where: { matterId, matter: matterReadVisibilityFilter(user.id, user.role, user.rolePermissions) },
     orderBy: { archivedAt: "desc" },
     select: {
       id: true,

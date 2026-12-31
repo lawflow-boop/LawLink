@@ -4,8 +4,8 @@ import Link from "next/link";
 export default function AppNotFound() {
   return (
     <div className="flex min-h-[60vh] items-center justify-center">
-      <div className="card max-w-md px-8 py-10 text-center">
-        <div className="font-mono text-[13px] text-[var(--t-faint)]">404</div>
+      <div className="oa-error card max-w-md px-8 py-10 text-center">
+        <div className="oa-error-code">404</div>
         <h1 className="mt-2 text-[20px] font-bold text-[var(--t-primary)]">页面不存在或无权查看</h1>
         <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--t-muted)]">
           该记录可能已被删除、链接有误，或当前账号没有查看权限。需要处理审批事项时，请从「审批」工作台进入。

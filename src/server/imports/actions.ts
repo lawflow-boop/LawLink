@@ -30,7 +30,7 @@ import { ActionError } from "@/lib/action-error";
 async function requireManager() {
   const session = await requireSession();
   if (!isSystemAdmin(session.user) && !isManager(session.user)) {
-    throw new ActionError("仅系统超级管理员 / 主任律师可批量导入案件");
+    throw new ActionError("仅系统超级管理员或具备行政职务人员可批量导入案件");
   }
   return session;
 }

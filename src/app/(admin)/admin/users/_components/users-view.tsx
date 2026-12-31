@@ -5,9 +5,17 @@ import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
-import { Plus, KeyRound, CircleOff, CircleDot, Loader2, LockOpen, ShieldCheck, ShieldOff, Smartphone } from "lucide-react";
+import { Plus, KeyRound, CircleOff, CircleDot, Loader2, LockOpen, MoreHorizontal, ShieldCheck, ShieldOff, Smartphone } from "lucide-react";
 import type { SystemRole, UserRole } from "@prisma/client";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +48,7 @@ import {
   updateUserSystemRole,
   setUserActive,
   setUserManagerAuthorized,
+  setUserConflictReviewer,
   unlockUserLogin,
   resetUserPassword,
   forceEnforceTotp
@@ -67,13 +76,21 @@ const createSchema = z.object({
 });
 type CreateValues = z.infer<typeof createSchema>;
 
+import type { HandoverCounts } from "@/server/reminders/offboarding";
+
 type UserRow = {
+  counts?: HandoverCounts;
+  teamMemberships?: { team: { name: string } }[];
   id: string;
   name: string;
   email: string;
   role: UserRole;
   systemRole: SystemRole;
   managerAuthorized?: boolean;
+  /** 行政职务头衔（选填，存于 SystemSetting，不区分权限） */
+  adminTitle?: string;
+  /** 利益冲突放行复核资格（系统超级管理员默认具备，其余由系统管理员指定） */
+  conflictReviewer?: boolean;
   roleDefinitionId?: string | null;
   roleName?: string;
   roleActive?: boolean;
@@ -90,6 +107,22 @@ type UserRow = {
   approvalMemberships: { group: { id: string; name: string } }[];
   _count: { ownedMatters: number; memberships: number };
 };
+
+function needsReview(u: UserRow) {
+  return (!u.active || u.roleActive === false) && Boolean(u.openResponsibilityCount);
+}
+
+function handoverText(u: UserRow) {
+  const c = u.counts;
+  if (!c || !u.openResponsibilityCount) return "暂无登记的待交接责任";
+  return [c.matters && `未归档主办 ${c.matters}`, c.intakes && `在办收案 ${c.intakes}`,
+    c.work && `未结责任事项 ${c.work}`, c.approvals && `当前待审 ${c.approvals}`,
+    c.teams && `负责团队 ${c.teams}`].filter(Boolean).join(" · ");
+}
+
+function teamNames(u: UserRow) {
+  return u.teamMemberships?.map(m => m.team.name).join("、") || "未分配团队";
+}
 
 export function UsersView({
   users,
@@ -108,6 +141,7 @@ export function UsersView({
   const editing = users.find(user => user.id === editingId) ?? null;
   const [sheetOpen, setSheetOpen] = useState(false);
   const [resetUser, setResetUser] = useState<UserRow | null>(null);
+  const [adminDutyUser, setAdminDutyUser] = useState<UserRow | null>(null);
 
   return (
     <div className="space-y-4">
@@ -117,9 +151,27 @@ export function UsersView({
         actions={<Button onClick={() => setSheetOpen(true)} size="sm"><Plus />新增用户</Button>}
       />
 
-      <div className="flex gap-3"><Input aria-label="搜索账号" placeholder="按姓名、邮箱、角色或权限组搜索" value={query} onChange={e => setQuery(e.target.value)} /><select aria-label="账号状态" className="rounded-md border bg-background px-3 text-sm" value={status} onChange={e => setStatus(e.target.value)}><option value="all">全部状态</option><option value="active">已启用</option><option value="inactive">已停用</option></select><a className="shrink-0 text-sm text-primary self-center" href="/admin/roles">管理角色</a><a className="shrink-0 text-sm text-primary self-center" href="/admin/approval-permissions">管理审批权限</a></div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Input aria-label="搜索账号" className="max-w-sm bg-card" placeholder="按姓名、邮箱、岗位、团队或权限组搜索" value={query} onChange={e => setQuery(e.target.value)} />
+        <Select value={status} onValueChange={setStatus}>
+          <SelectTrigger aria-label="账号状态" className="w-44 bg-card">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部状态</SelectItem>
+            <SelectItem value="active">已启用</SelectItem>
+            <SelectItem value="inactive">已停用</SelectItem>
+            <SelectItem value="new">启用未登录</SelectItem>
+            <SelectItem value="review">停用待交接（{users.filter(needsReview).length}）</SelectItem>
+          </SelectContent>
+        </Select>
+        <a className="shrink-0 self-center text-sm text-primary hover:underline" href="/admin/teams">管理团队</a>
+        <a className="shrink-0 self-center text-sm text-primary hover:underline" href="/admin/roles">管理角色</a>
+        <a className="shrink-0 self-center text-sm text-primary hover:underline" href="/admin/approval-permissions">管理审批权限</a>
+      </div>
+      <p className="text-xs text-muted-foreground md:hidden">左右滑动表格查看状态和操作</p>
       <div className="overflow-x-auto card">
-        <table className="w-full text-sm">
+        <table data-stack="" className="w-full text-sm">
           <thead className="border-b border-border bg-popover">
             <tr className="text-left text-xs uppercase tracking-wider text-muted-foreground">
               <th className="px-5 py-3 font-medium">姓名 / 邮箱</th>
@@ -133,7 +185,9 @@ export function UsersView({
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {users.filter(u => (status === "all" || u.active === (status === "active")) && `${u.name} ${u.email} ${u.roleName ?? userRoleLabel[u.role]} ${u.systemRole === "SUPER_ADMIN" ? "系统超级管理员" : "普通账号"} ${u.approvalMemberships.map(m => m.group.name).join(" ")}`.toLowerCase().includes(query.toLowerCase())).map((u) => (
+            {users.filter(u => (status === "review" ? needsReview(u)
+              : status === "new" ? !u.lastLoginAt && u.active && u.roleActive !== false
+              : status === "all" || u.active === (status === "active")) && `${teamNames(u)} ${u.name} ${u.email} ${u.roleName ?? userRoleLabel[u.role]} ${u.adminTitle ?? ""} ${u.systemRole === "SUPER_ADMIN" ? "系统超级管理员" : "普通账号"} ${u.approvalMemberships.map(m => m.group.name).join(" ")}`.toLowerCase().includes(query.toLowerCase())).map((u) => (
               <UserRow
                 key={u.id}
                 user={u}
@@ -141,6 +195,7 @@ export function UsersView({
                 isSelf={u.id === currentUserId}
                 onResetPassword={() => setResetUser(u)}
                 onEdit={() => setEditingId(u.id)}
+                onEditAdminDuty={() => setAdminDutyUser(u)}
               />
             ))}
           </tbody>
@@ -162,6 +217,11 @@ export function UsersView({
         user={resetUser}
         onClose={() => setResetUser(null)}
       />
+      <AdminDutyDialog
+        key={adminDutyUser ? `${adminDutyUser.id}-${adminDutyUser.managerAuthorized}-${adminDutyUser.adminTitle ?? ""}` : "closed"}
+        user={adminDutyUser}
+        onClose={() => setAdminDutyUser(null)}
+      />
     </div>
   );
 }
@@ -172,7 +232,8 @@ function UserRow({
   builtinNames,
   isSelf,
   onResetPassword,
-  onEdit
+  onEdit,
+  onEditAdminDuty
 }: {
   user: UserRow;
   customRoles: CustomRoleOption[];
@@ -180,13 +241,14 @@ function UserRow({
   isSelf: boolean;
   onResetPassword: () => void;
   onEdit: () => void;
+  onEditAdminDuty: () => void;
 }) {
   const [isPending, startTransition] = useTransition();
 
   async function handleRoleChange(value: string) {
     if (value === (user.roleDefinitionId ?? user.role)) return;
     const target = customRoles.find(r => r.id === value)?.name ?? builtinNames[value] ?? userRoleLabel[value as UserRole];
-    if (!(await confirmDialog({ title: `调整 ${user.name} 的岗位？`, description: `将从「${user.roleName ?? userRoleLabel[user.role]}」改为「${target}」，该账号需重新登录。`, confirmText: "调整" }))) return;
+    if (!(await confirmDialog({ title: `调整 ${user.name} 的岗位？`, description: `将从「${user.roleName ?? userRoleLabel[user.role]}」改为「${target}」，该账号需重新登录。${handoverText(user)}。请核对新岗位是否能继续办理。`, confirmText: "调整" }))) return;
     startTransition(async () => {
       try {
         await updateUserRole({ id: user.id, ...assignment(value), expectedRole: user.role, expectedRoleDefinitionId: user.roleDefinitionId ?? null });
@@ -212,12 +274,12 @@ function UserRow({
 
   async function handleToggleActive() {
     if (
-      !(await confirmDialog(user.active ? { title: `禁用 ${user.name}？`, description: "禁用后该用户无法登录。", confirmText: "禁用", danger: true } : { title: `重新激活 ${user.name}？`, confirmText: "激活" }))
+      !(await confirmDialog(user.active ? { title: `禁用 ${user.name}？`, description: `${handoverText(user)}。禁用后现有会话失效，案件、审批和团队负责人不会自动改派。请另行安排交接。`, confirmText: "禁用", danger: true } : { title: `重新激活 ${user.name}？`, description: `${teamNames(user)}。原岗位、团队关系、单案授权和审批配置仍保留，请先核对${user.systemRole === "SUPER_ADMIN" ? "系统管理资格、" : ""}${user.managerAuthorized ? "行政职务、" : ""}权限范围和双步验证。`, confirmText: "激活" }))
     )
       return;
     startTransition(async () => {
       try {
-        const res = await setUserActive({ id: user.id, active: !user.active });
+        const res = await setUserActive({ id: user.id, active: !user.active, expectedUpdatedAt: user.updatedAt });
         toast.success(res.active ? "已激活" : "已禁用");
       } catch (err) {
         toast.error("操作失败", { description: actionErrorMessage(err) });
@@ -239,22 +301,22 @@ function UserRow({
     });
   }
 
-  // 业务管理权与岗位解耦（2026-09-19）：按人授予，即时生效，不撤销在线会话
-  async function handleManagerAuthorizationChange() {
-    const next = !user.managerAuthorized;
-    const action = next ? "授予业务管理权" : "撤销业务管理权";
+  // 利益冲突放行复核人（2026-12-24）：按人指定，即时生效；承办人本人不能签核自己经办的收案 / 案件
+  async function handleConflictReviewerChange() {
+    const next = !user.conflictReviewer;
+    const action = next ? "指定为冲突放行复核人" : "取消冲突放行复核人";
     if (!(await confirmDialog({
       title: `${action}：${user.name}？`,
       description: next
-        ? "等同合伙人的业务权限：全所案件、收案、客户与财务可见，可进入报表、导入、公告与联系人审核等管理功能。写入与撤销均实时生效并记录审计。"
-        : "撤销后该账号即时失去业务管理权限；其岗位本身的权限不受影响。",
+        ? "该账号可处理全所收案与案件的利益冲突放行（书面豁免、非同一主体认定），并能看到待复核队列中的主体证件信息。承办人本人不能签核自己经办的收案或案件。指定即时生效并记录审计。"
+        : "取消后该账号即时失去冲突放行复核资格；其已签核的记录随之失效，须由其他复核人重新处理。",
       confirmText: "确认",
       danger: !next
     }))) return;
     startTransition(async () => {
       try {
-        await setUserManagerAuthorized({ id: user.id, managerAuthorized: next, expectedManagerAuthorized: user.managerAuthorized === true });
-        toast.success(next ? "已授予业务管理权" : "已撤销业务管理权");
+        await setUserConflictReviewer({ id: user.id, designated: next });
+        toast.success(next ? "已指定为冲突放行复核人" : "已取消冲突放行复核人");
       } catch (err) {
         toast.error("操作失败", { description: actionErrorMessage(err) });
       }
@@ -284,17 +346,44 @@ function UserRow({
     });
   }
 
+  const activeQualifications: { key: string; label: string; highlight?: boolean }[] = [];
+  if (user.systemRole === "SUPER_ADMIN") {
+    activeQualifications.push({ key: "super", label: "系统超级管理员" });
+  }
+  if (user.managerAuthorized) {
+    activeQualifications.push({
+      key: "duty",
+      label: user.adminTitle ? `行政职务 · ${user.adminTitle}` : "行政职务",
+      highlight: true
+    });
+  }
+  if (user.conflictReviewer && user.systemRole !== "SUPER_ADMIN") {
+    activeQualifications.push({
+      key: "conflict",
+      label: "冲突放行复核人",
+      highlight: true
+    });
+  }
+
   return (
     <tr className={user.active ? "" : "opacity-60"}>
-      <td className="px-5 py-3">
-        <div className="font-medium">{user.name}</div>
-        <div className="font-mono text-xs text-muted-foreground">{user.email}</div>
+      <td data-label="姓名 / 邮箱" className="px-4 py-2.5">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="shrink-0 whitespace-nowrap font-medium">{user.name}</span>
+          <span className="font-mono text-xs text-muted-foreground">{user.email}</span>
+        </div>
+        <div className="mt-1 text-xs text-muted-foreground">{teamNames(user)} · <a className="text-primary hover:underline" href={`/admin/audit?targetUserId=${user.id}`}>账号记录</a></div>
+        {Boolean(user.openResponsibilityCount) && <div className="mt-1 text-xs text-muted-foreground">{handoverText(user)}</div>}
         {user.lockedUntil && new Date(user.lockedUntil) > new Date() && (
           <div className="mt-0.5 text-xs text-[var(--amber)]">登录锁定至 {formatDateTime(new Date(user.lockedUntil))}</div>
         )}
-        <div className="mt-1 text-xs text-muted-foreground">审批权限组：{user.approvalMemberships.map(m => m.group.name).join("、") || "未分配"}</div>
+        {user.approvalMemberships.length > 0 && (
+          <div className="mt-0.5 text-xs text-muted-foreground">
+            权限组：{user.approvalMemberships.map(m => m.group.name).join("、")}
+          </div>
+        )}
       </td>
-      <td className="px-5 py-3">
+      <td data-label="角色" className="px-4 py-2.5">
         {isSelf ? (
           <Badge variant="secondary" className="text-[10px]">
             {user.roleName ?? userRoleLabel[user.role]}（自己）
@@ -305,7 +394,7 @@ function UserRow({
             onValueChange={(v) => handleRoleChange(v)}
             disabled={isPending}
           >
-            <SelectTrigger className="h-8 w-32 bg-background text-xs">
+            <SelectTrigger className="h-8 w-32 bg-card text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -319,102 +408,119 @@ function UserRow({
           </Select>
         )}
       </td>
-      <td className="px-5 py-3">
-        <div className="flex flex-col items-start gap-1">
-          <Badge variant={user.systemRole === "SUPER_ADMIN" ? "secondary" : "outline"} className="text-[10px]">
-            {user.systemRole === "SUPER_ADMIN" ? "系统超级管理员" : "无"}
-          </Badge>
-          <Badge
-            variant={user.managerAuthorized || user.role === "PRINCIPAL_LAWYER" ? "secondary" : "outline"}
-            className={`text-[10px] ${user.managerAuthorized && user.role !== "PRINCIPAL_LAWYER" ? "text-[#1A7F45]" : "text-muted-foreground"}`}
-          >
-            {user.role === "PRINCIPAL_LAWYER" ? "岗位自带" : user.managerAuthorized ? "业务管理权" : "无业务管理权"}
-          </Badge>
-        </div>
+      <td data-label="系统管理" className="px-4 py-2.5">
+        {activeQualifications.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {activeQualifications.map((q) => (
+              <Badge
+                key={q.key}
+                variant="secondary"
+                className={`text-[10px] ${q.highlight ? "text-[#1A7F45]" : ""}`}
+              >
+                {q.label}
+              </Badge>
+            ))}
+          </div>
+        ) : (
+          <span className="text-xs text-muted-foreground">—</span>
+        )}
       </td>
-      <td className="whitespace-nowrap px-5 py-3 font-mono text-xs tabular text-muted-foreground">
+      <td data-label="案件" className="whitespace-nowrap px-4 py-2.5 font-mono text-xs tabular text-muted-foreground">
         主办 {user._count.ownedMatters} · 参与 {user._count.memberships}
       </td>
-      <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-muted-foreground tabular">
+      <td data-label="最近登录" className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-muted-foreground tabular">
         {user.lastLoginAt
           ? formatDate(new Date(user.lastLoginAt))
           : "从未登录"}
       </td>
-      <td className="px-5 py-3">
+      <td data-label="状态" className="whitespace-nowrap px-4 py-2.5">
         <Badge
           variant={user.active ? "secondary" : "outline"}
           className="text-[10px]"
         >
           {user.active ? "已激活" : "已禁用"}
         </Badge>
-        {(!user.active||!user.roleActive)&&Boolean(user.openResponsibilityCount)&&<p className="mt-1 text-xs text-amber-700">{user.openResponsibilityCount} 项责任待交接</p>}
+        {user.roleActive === false && <p className="text-xs text-destructive">岗位停用</p>}
+        {needsReview(user) && <p className="mt-1 text-xs text-amber-700">{user.openResponsibilityCount} 项责任待交接</p>}
       </td>
-      <td className="px-5 py-3">
-        <div className="flex flex-col items-start gap-1">
+      <td data-label="登录安全" className="whitespace-nowrap px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1">
           <Badge
             variant={user.totpEnabled ? "secondary" : "outline"}
             className={`text-[10px] ${user.totpEnabled ? "text-[#1A7F45]" : "text-muted-foreground"}`}
           >
             <Smartphone className="mr-1 h-3 w-3" />
-            {user.totpEnabled ? "双步已绑定" : "双步未开启"}
+            {user.totpEnabled ? "双步已绑定" : "未开启"}
           </Badge>
           {user.totpEnforced && (
             <span className="rounded-full border border-[#96650B]/35 bg-[#96650B]/10 px-1.5 py-px text-[10px] text-[#7A5205]">
-              已强制要求
+              强制
             </span>
           )}
         </div>
       </td>
-      <td className="px-5 py-3">
-        <div className="flex gap-1">
-          <Button variant="ghost" size="sm" onClick={onEdit}>资料</Button>
+      <td data-label="操作" className="whitespace-nowrap px-4 py-2.5">
+        <div className="flex items-center gap-1">
+          <Button variant="ghost" size="sm" onClick={onEdit} className="h-7 px-2 text-xs">资料</Button>
           <Button
             variant="ghost"
             size="sm"
             onClick={onResetPassword}
             disabled={isPending}
-            className="h-7 gap-1 text-xs"
+            className="h-7 gap-1 px-2 text-xs"
           >
             <KeyRound className="h-3.5 w-3.5" />
             改密码
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleToggleTotpEnforce}
-            disabled={isPending}
-            className="h-7 gap-1 text-xs"
-          >
-            <Smartphone className="h-3.5 w-3.5" />
-            {user.totpEnforced ? "解除强制" : "强制双步"}
-          </Button>
-          {user.role !== "PRINCIPAL_LAWYER" && (
-            <Button variant="ghost" size="sm" onClick={handleManagerAuthorizationChange} disabled={isPending} className="h-7 gap-1 text-xs">
-              {user.managerAuthorized ? "撤管理权" : "授管理权"}
-            </Button>
-          )}
-          {!isSelf && (
-            <>
-              <Button variant="ghost" size="sm" onClick={handleSystemRoleChange} disabled={isPending} className="h-7 gap-1 text-xs">
-                {user.systemRole === "SUPER_ADMIN" ? <ShieldOff className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
-                {user.systemRole === "SUPER_ADMIN" ? "撤销管理" : "授予管理"}
-              </Button>
-              {user.lockedUntil && new Date(user.lockedUntil) > new Date() && (
-                <Button variant="ghost" size="sm" onClick={handleUnlock} disabled={isPending} className="h-7 gap-1 text-xs text-[var(--amber)]">
-                  <LockOpen className="h-3.5 w-3.5" />解锁
-                </Button>
-              )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={handleToggleActive}
                 disabled={isPending}
-                className={`h-7 gap-1 text-xs ${user.active ? "text-destructive" : "text-[#1A7F45]"}`}
+                aria-label={`更多操作：${user.name}`}
+                className="h-7 gap-1 px-2 text-xs"
               >
-                {user.active ? <><CircleOff className="h-3.5 w-3.5" />禁用</> : <><CircleDot className="h-3.5 w-3.5" />激活</>}
+                <MoreHorizontal className="h-3.5 w-3.5" />
+                更多
               </Button>
-            </>
-          )}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-44">
+              <DropdownMenuItem onSelect={onEditAdminDuty}>
+                {user.managerAuthorized ? "行政职务" : "授行政职务"}
+              </DropdownMenuItem>
+              {user.systemRole !== "SUPER_ADMIN" && (
+                <DropdownMenuItem onSelect={() => void handleConflictReviewerChange()}>
+                  {user.conflictReviewer ? "取消冲突复核人" : "设为冲突复核人"}
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={() => void handleToggleTotpEnforce()}>
+                <Smartphone className="h-3.5 w-3.5" />
+                {user.totpEnforced ? "解除强制" : "强制双步"}
+              </DropdownMenuItem>
+              {!isSelf && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => void handleSystemRoleChange()}>
+                    {user.systemRole === "SUPER_ADMIN" ? <ShieldOff className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                    {user.systemRole === "SUPER_ADMIN" ? "撤销管理" : "授予管理"}
+                  </DropdownMenuItem>
+                  {user.lockedUntil && new Date(user.lockedUntil) > new Date() && (
+                    <DropdownMenuItem onSelect={() => void handleUnlock()} className="text-[var(--amber)]">
+                      <LockOpen className="h-3.5 w-3.5" />
+                      解锁
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem
+                    onSelect={() => void handleToggleActive()}
+                    className={user.active ? "text-destructive focus:text-destructive" : "text-[#1A7F45]"}
+                  >
+                    {user.active ? <><CircleOff className="h-3.5 w-3.5" />禁用</> : <><CircleDot className="h-3.5 w-3.5" />激活</>}
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </td>
     </tr>
@@ -492,7 +598,7 @@ function CreateUserSheet({
         if (identity.primaryFile) formData.set("identityImagePrimary", identity.primaryFile);
         if (identity.secondaryFile) formData.set("identityImageSecondary", identity.secondaryFile);
         await createUser(formData);
-        toast.success("用户已创建");
+        toast.success("用户已创建", { description: "请按需分配团队、配置审批资格，并提醒本人首次登录后修改密码、绑定双步验证。" });
         reset();
         setIdentity({ documentType: "PRC_RESIDENT_ID", documentName: "", documentNumber: "", primaryFile: null, secondaryFile: null });
         setIdentityErrors({});
@@ -630,6 +736,75 @@ function ResetPasswordDialog({
           <Button onClick={handleReset} disabled={isPending}>
             {isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
             重置
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AdminDutyDialog({
+  user,
+  onClose
+}: {
+  user: UserRow | null;
+  onClose: () => void;
+}) {
+  const [isPending, startTransition] = useTransition();
+  const [enabled, setEnabled] = useState(user?.managerAuthorized === true);
+  const [title, setTitle] = useState(user?.adminTitle ?? "");
+
+  function handleSave() {
+    if (!user) return;
+    startTransition(async () => {
+      try {
+        await setUserManagerAuthorized({
+          id: user.id,
+          managerAuthorized: enabled,
+          expectedManagerAuthorized: user.managerAuthorized === true,
+          adminTitle: enabled ? title : ""
+        });
+        toast.success(enabled ? "已更新行政职务" : "已撤销行政职务");
+        onClose();
+      } catch (err) {
+        toast.error("保存失败", { description: actionErrorMessage(err) });
+      }
+    });
+  }
+
+  return (
+    <Dialog open={!!user} onOpenChange={(o) => !o && !isPending && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>行政职务设置：{user?.name}</DialogTitle>
+          <DialogDescription>
+            合伙人岗位不再自带管理权。授予行政职务后可管理全所收案、客户与财务，进入报表、公告、公共资料、联系人审核及后台保留项；案件详情仍按经办、团队与单案授权查看。头衔仅作展示，不区分权限。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 text-sm">
+            <Checkbox id="admin-duty-enabled" checked={enabled} onCheckedChange={(v) => setEnabled(v === true)} />
+            <label htmlFor="admin-duty-enabled" className="cursor-pointer">授予行政职务（所务管理权）</label>
+          </div>
+          {enabled && (
+            <div className="space-y-1.5">
+              <Label className="text-xs">职务头衔（选填）</Label>
+              <Input
+                maxLength={40}
+                placeholder="如：律所主任、管委会主任、管委会成员"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </div>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={isPending}>
+            取消
+          </Button>
+          <Button onClick={handleSave} disabled={isPending}>
+            {isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+            保存
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -1,6 +1,7 @@
 /** 固定功能目录；普通角色不能获得账号、角色、授权和系统密钥管理权。 */
 export const PERMISSIONS = [
   { key: "finance.tail", label: "归档后财务收尾", group: "财务", scopes: ["ALL"] },
+  { key: "archive.prepare", label: "协助整理本案归档材料（不含送审）", group: "归档与导出", scopes: ["OWN"] },
   { key: "archive.supplement", label: "追加归档材料及补充归档", group: "归档与导出", scopes: ["OWN"] },
   { key: "matters.transfer", label: "应急接管与责任交接", group: "案件", scopes: ["ALL"] },
   { key: "matters.read", label: "查看案件与收案", group: "案件", scopes: ["OWN", "TEAM", "ALL"] },
@@ -26,6 +27,7 @@ export const PERMISSIONS = [
   { key: "reports.export", label: "导出报表", group: "归档与导出", scopes: ["OWN", "ALL"] },
   { key: "announcements.manage", label: "管理公告", group: "行政事务", scopes: ["ALL"] },
   { key: "firm-files.manage", label: "管理律所公共资料", group: "行政事务", scopes: ["ALL"] },
+  { key: "sms.triage", label: "代收法院来件及转交", group: "行政事务", scopes: ["OWN"] },
   { key: "express.manage", label: "登记及维护快递", group: "行政事务", scopes: ["OWN", "ALL"] },
   { key: "contacts.manage", label: "录入及维护外部联系人", group: "行政事务", scopes: ["OWN", "ALL"] },
   { key: "contacts.review", label: "审核外部联系人", group: "行政事务", scopes: ["ALL"] },
@@ -35,13 +37,13 @@ export type PermissionKey = typeof PERMISSIONS[number]["key"];
 export type RoleScope = "OWN" | "TEAM" | "ALL";
 export type RoleGrant = { permissionKey: PermissionKey; scope: RoleScope };
 export type RoleUser = { role: string; rolePermissions?: RoleGrant[]; roleName?: string; managerAuthorized?: boolean };
-export const SCOPE_LABELS: Record<RoleScope, string> = { OWN: "本人经办 / 本人记录", TEAM: "本人及已有团队查看授权", ALL: "全所" };
+export const SCOPE_LABELS: Record<RoleScope, string> = { OWN: "本人经办 / 本人记录", TEAM: "本人及当前团队", ALL: "全所" };
 export const ADMINISTRATIVE_ROLE_ID = "cmrolesadministrative00001";
 export const BUILTIN_ROLES = [
-  { id: "PRINCIPAL_LAWYER", name: "合伙人", description: "全所查看与管理；审批另按事项授权。" },
-  { id: "INDEPENDENT_LAWYER", name: "独立律师", description: "本人经办案件及已有团队查看授权；权限与授薪律师一致，审批另按事项授权。" },
-  { id: "LAWYER", name: "授薪律师", description: "本人经办案件及已有团队查看授权；审批另按事项授权。" },
-  { id: "ASSISTANT", name: "律师助理", description: "参与案件及已有团队查看授权；审批另按事项授权。" },
+  { id: "PRINCIPAL_LAWYER", name: "合伙人", description: "本人及团队案件详情，审批另按事项授权。" },
+  { id: "INDEPENDENT_LAWYER", name: "独立律师", description: "本人经办案件及单案只读授权；权限与授薪律师一致，审批另按事项授权。" },
+  { id: "LAWYER", name: "授薪律师", description: "本人经办案件及单案只读授权；审批另按事项授权。" },
+  { id: "ASSISTANT", name: "律师助理", description: "参与案件及单案只读授权；审批另按事项授权。" },
   { id: "FINANCE", name: "财务", description: "全所财务，含实收到账确认；案件正文及材料仍按个人经办关系授权。" },
   { id: ADMINISTRATIVE_ROLE_ID, name: "行政", description: "公告、律所公共资料、快递及外部联系人维护；审批另按事项授权。" },
 ] as const;
@@ -53,12 +55,11 @@ export const ADMINISTRATIVE_GRANTS: RoleGrant[] = [
   { permissionKey: "seals.request", scope: "OWN" },
 ];
 /**
- * 业务管理权（2026-09-19 与岗位解耦）：按人授予（User.managerAuthorized），
- * 授权者在可见性过滤层等同合伙人——全所案件/收案/客户/财务/归档只读范围。
- * 写入、审批、导出等仍走各自独立授权，不因管理权自动放大。
+ * 行政职务管理权（2026-12-25 方案 A，沿用 User.managerAuthorized）：按人授予，与岗位完全解耦。
+ * 收案管理单独读取 managerAuthorized；案件详情不继承管理权。
+ * 写入、审批、导出等仍走各自独立授权，不因行政职务自动放大案件详情与写入。
  */
 export const MANAGER_GRANTS: RoleGrant[] = [
-  { permissionKey: "matters.read", scope: "ALL" },
   { permissionKey: "clients.read", scope: "ALL" },
   { permissionKey: "finance.read", scope: "ALL" },
   { permissionKey: "archive.read", scope: "ALL" }
@@ -120,7 +121,7 @@ export function copyBuiltinGrants(role: string): RoleGrant[] {
   const keys: PermissionKey[] = role === "FINANCE"
     ? ["finance.read", "finance.write", "finance.confirm", "finance.correct", "finance.settle", "invoices.process"]
     : ["matters.read", "intakes.create", "matters.write", "clients.read", "clients.write", "documents.read", "documents.write", "documents.download", "schedule.read", "schedule.write", "archive.read", "archive.submit", "seals.request"];
-  return keys.map(permissionKey => ({ permissionKey, scope: (role === "FINANCE" ? "ALL" : permissionKey === "matters.read" && role === "PRINCIPAL_LAWYER" ? "ALL" : "OWN") as RoleScope }));
+  return keys.map(permissionKey => ({ permissionKey, scope: (role === "FINANCE" ? "ALL" : permissionKey === "matters.read" && role === "PRINCIPAL_LAWYER" ? "TEAM" : "OWN") as RoleScope }));
 }
 
 export const normalizeRoleName = (name: string) => name.normalize("NFKC").trim().toLocaleLowerCase("zh-CN");
@@ -129,3 +130,8 @@ export const normalizeRoleName = (name: string) => name.normalize("NFKC").trim()
 export function canExecuteFinance(user: RoleUser, key: "finance.correct" | "finance.settle") {
   return user.role === "FINANCE" || (user.role === "CUSTOM" && scopeFor(user, key) === "ALL");
 }
+
+/**
+ * 利益冲突放行复核资格（2026-12-24 叶森决定）：不再按岗位或角色权限授予——
+ * 系统超级管理员默认具备，其余复核人由系统管理员按人指定，见 server/conflicts/waiver-authority.ts。
+ */

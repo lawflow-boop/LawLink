@@ -35,6 +35,7 @@ export interface ClientDuplicateCandidate {
 export interface ClientDuplicateCheck {
   /** 同证件类型 + 规范化号码的现存客户（含软删——身份持续唯一） */
   idNumberDuplicate: ClientDuplicateCandidate | null;
+  unavailable?: boolean;
   /** 同名未删除客户（仅提示疑似，不作为自动合并依据） */
   nameDuplicates: ClientDuplicateCandidate[];
 }
@@ -58,7 +59,7 @@ export function duplicateWhereInput(input: {
 
 export function nameWhereInput(input: { name: string; excludeId?: string }) {
   return {
-    name: input.name,
+    name: { equals: input.name.trim(), mode: "insensitive" as const },
     deletedAt: null,
     ...(input.excludeId ? { id: { not: input.excludeId } } : {})
   };

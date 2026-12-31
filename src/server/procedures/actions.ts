@@ -1,5 +1,6 @@
 "use server";
 import type { ProcedureStatus } from "@prisma/client";
+import { assertDeadlineAction } from "@/lib/service-events/review";
 import {assertMatterReviewCurrent} from "@/server/conflicts/matter-review";
 import {assertProcedureCovered} from "@/server/finance/ledger-contracts";
 import { approvalTransaction } from "@/lib/approvals/service";
@@ -14,21 +15,12 @@ import { assertMatterWritable } from "@/lib/archive/guard";
 import { assertCanHandleMatter, assertCanLeadMatter } from "@/lib/permissions";
 import { assertAgencyAllowedForProcedure, normalizeJurisdictionForAgency } from "@/lib/china-regions";
 import {
-  defaultStageNamesForProcedure,
-  normalizeProcedureStageName,
-  stagePresetForName
-} from "@/lib/procedure-stage-defaults";
-import {
   procedureCreateSchema,
   procedureUpdateSchema,
-  procedureStageCreateSchema,
-  procedureStageRemoveSchema,
   deadlineCreateSchema,
   hearingCreateSchema,
   type ProcedureCreateInput,
   type ProcedureUpdateInput,
-  type ProcedureStageCreateInput,
-  type ProcedureStageRemoveInput,
   type DeadlineCreateInput,
   type HearingCreateInput
 } from "./schemas";
@@ -162,6 +154,10 @@ export async function deleteProcedure(id: string) {
   if (await responsibilityReady(prisma) && await prisma.deadline.count({ where: { procedureId: id } }) + await prisma.hearing.count({ where: { procedureId: id } }) > 0) {
     throw new ActionError("该程序含期限/开庭事项，请先在事项责任面板逐项取消后再删除程序");
   }
+  // 第4步：文书送达事件是回执台账，记录保留、不随程序级联删除
+  if (await prisma.serviceEvent.count({ where: { procedureId: id } }) > 0) {
+    throw new ActionError("该程序含文书送达事件记录（台账保留，不随程序删除）；请先处置相关期限并作废事件");
+  }
   const session = await requireSession("schedule.write");
   const procedure = await prisma.matterProcedure.findUnique({ where: { id } });
   if (!procedure) return { ok: false };
@@ -181,257 +177,6 @@ export async function deleteProcedure(id: string) {
 
   await revalidateMatter(procedure.matterId);
   return { ok: true };
-}
-
-// ============ Procedure Stage ============
-
-async function materializeProcedureStage(
-  input: ProcedureStageCreateInput,
-  options: { allowExisting: boolean }
-) {
-  const session = await requireSession("schedule.write");
-  const data = procedureStageCreateSchema.parse(input);
-
-  const procedure = await prisma.matterProcedure.findUnique({
-    where: { id: data.procedureId },
-    select: { matterId: true, type: true }
-  });
-  if (!procedure) throw new ActionError("程序不存在");
-
-  await assertCanHandleMatter(session.user, procedure.matterId);
-  await assertMatterWritable(procedure.matterId);
-
-  const targetName = data.name.trim();
-  const normalizedTarget = normalizeProcedureStageName(targetName);
-  const result = await prisma.$transaction(async (tx) => {
-    await checkRoleMutation(tx, session.user, "schedule.write");
-    const existingStages = await tx.matterStage.findMany({
-      where: { procedureId: data.procedureId },
-      orderBy: { order: "asc" },
-      select: { id: true, name: true, order: true, status: true }
-    });
-    const existing = existingStages.find((stage) => normalizeProcedureStageName(stage.name) === normalizedTarget);
-
-    if (existing) {
-      // v0.48: 隐藏的环节重新添加时恢复为 ACTIVE（数据未删，直接复用）
-      if (existing.status === "HIDDEN") {
-        const revived = await tx.matterStage.update({
-          where: { id: existing.id },
-          data: { status: "ACTIVE" },
-          select: { id: true, name: true, order: true }
-        });
-        return { stage: revived, created: false, revived: true, materializedCount: 0 };
-      }
-      if (options.allowExisting) {
-        return { stage: existing, created: false, revived: false, materializedCount: 0 };
-      }
-      throw new ActionError("该环节已存在");
-    }
-
-    if (existingStages.length === 0) {
-      const names = [...defaultStageNamesForProcedure(procedure.type)];
-      if (!names.some((name) => normalizeProcedureStageName(name) === normalizedTarget)) {
-        const insertionIndex = insertionIndexForNames(names, data);
-        names.splice(insertionIndex, 0, targetName);
-      }
-
-      let targetStage: { id: string; name: string; order: number } | null = null;
-      let order = 0;
-      for (const name of names) {
-        order += 1;
-        const created = await tx.matterStage.create({
-          data: {
-            procedureId: data.procedureId,
-            name,
-            description: normalizeProcedureStageName(name) === normalizedTarget ? data.description || null : null,
-            order
-          },
-          select: { id: true, name: true, order: true }
-        });
-        if (normalizeProcedureStageName(name) === normalizedTarget) {
-          targetStage = created;
-        }
-      }
-
-      if (!targetStage) throw new ActionError("环节创建失败");
-      return { stage: targetStage, created: true, revived: false, materializedCount: names.length };
-    }
-
-    const insertOrder = nextStageOrder(existingStages, data);
-    await tx.matterStage.updateMany({
-      where: { procedureId: data.procedureId, order: { gte: insertOrder } },
-      data: { order: { increment: 1 } }
-    });
-
-    const created = await tx.matterStage.create({
-      data: {
-        procedureId: data.procedureId,
-        name: targetName,
-        description: data.description || null,
-        order: insertOrder
-      },
-      select: { id: true, name: true, order: true }
-    });
-    return { stage: created, created: true, revived: false, materializedCount: 1 };
-  });
-
-  if (result.created || result.revived) {
-    await roleMutation(session.user, "schedule.write", async roleDb => recordTimelineEvent(roleDb, {
-        matterId: procedure.matterId,
-        eventType: "STAGE_ADDED",
-        title: result.revived ? `恢复环节：${result.stage.name}` : `新增环节：${result.stage.name}`,
-        occurredAt: new Date(),
-        refType: "MatterStage",
-        refId: result.stage.id
-      }));
-
-    await audit({
-      userId: session.user.id,
-      action: "MATTER_STAGE_CREATE",
-      targetType: "MatterStage",
-      targetId: result.stage.id,
-      detail: {
-        matterId: procedure.matterId,
-        procedureId: data.procedureId,
-        materializedCount: result.materializedCount
-      }
-    });
-
-    await revalidateMatter(procedure.matterId);
-  }
-
-  return { ok: true, id: result.stage.id, created: result.created };
-}
-
-export async function createProcedureStage(input: ProcedureStageCreateInput) {
-  return materializeProcedureStage(input, { allowExisting: false });
-}
-
-export async function ensureProcedureStage(input: ProcedureStageCreateInput) {
-  return materializeProcedureStage(input, { allowExisting: true });
-}
-
-function insertionIndexForNames(names: string[], data: ProcedureStageCreateInput) {
-  if (data.insertPosition === "START") return 0;
-  if (data.insertPosition !== "AFTER") return names.length;
-  const afterName = data.insertAfterStageName?.trim();
-  if (!afterName) return names.length;
-  const normalizedAfterName = normalizeProcedureStageName(afterName);
-  const afterIndex = names.findIndex((name) => normalizeProcedureStageName(name) === normalizedAfterName);
-  return afterIndex >= 0 ? afterIndex + 1 : names.length;
-}
-
-function nextStageOrder(
-  stages: { id: string; name: string; order: number; status?: string }[],
-  data: ProcedureStageCreateInput
-) {
-  if (data.insertPosition === "START") return 1;
-  if (data.insertPosition === "AFTER") {
-    const afterStage = data.insertAfterStageId
-      ? stages.find((stage) => stage.id === data.insertAfterStageId)
-      : stages.find(
-          (stage) =>
-            data.insertAfterStageName &&
-            normalizeProcedureStageName(stage.name) === normalizeProcedureStageName(data.insertAfterStageName)
-        );
-    if (afterStage) return afterStage.order + 1;
-  }
-  return (stages[stages.length - 1]?.order ?? 0) + 1;
-}
-
-export async function removeProcedureStage(input: ProcedureStageRemoveInput) {
-  const session = await requireSession("schedule.write");
-  const data = procedureStageRemoveSchema.parse(input);
-
-  const stage = await prisma.matterStage.findUnique({
-    where: { id: data.id },
-    include: {
-      procedure: { select: { matterId: true, type: true } },
-      _count: { select: { tasks: true } }
-    }
-  });
-  if (!stage) return { ok: false };
-
-  await assertCanHandleMatter(session.user, stage.procedure.matterId);
-  await assertMatterWritable(stage.procedure.matterId);
-
-  const preset = stagePresetForName(stage.procedure.type, stage.name);
-  if (preset?.kind === "required") {
-    throw new ActionError("必备环节不能移除");
-  }
-
-  // v0.48: 关联材料按 stageId 外键统计（标签仅作展示），环节改名不再影响判定
-  const linkedDocuments = await prisma.document.count({
-    where: { stageId: stage.id, deletedAt: null }
-  });
-  const preservationRecords = stage.name.includes("保全")
-    ? await prisma.preservationCase.count({ where: { matterId: stage.procedure.matterId } })
-    : 0;
-  const hasContent = stage._count.tasks > 0 || linkedDocuments > 0 || preservationRecords > 0;
-
-  if (hasContent) {
-    // 有任务/材料/专项记录：置 HIDDEN 保留数据，重新添加同名环节时可恢复
-    await prisma.$transaction(async (tx) => {
-    await checkRoleMutation(tx, session.user, "schedule.write");
-      await tx.matterStage.update({
-        where: { id: stage.id },
-        data: { status: "HIDDEN" }
-      });
-      await recordTimelineEvent(tx, {
-          matterId: stage.procedure.matterId,
-          eventType: "STAGE_REMOVED",
-          title: `隐藏环节：${stage.name}（数据保留）`,
-          occurredAt: new Date(),
-          refType: "MatterStage",
-          refId: stage.id
-        });
-    });
-
-    await audit({
-      userId: session.user.id,
-      action: "MATTER_STAGE_HIDE",
-      targetType: "MatterStage",
-      targetId: stage.id,
-      detail: {
-        matterId: stage.procedure.matterId,
-        procedureId: stage.procedureId,
-        tasks: stage._count.tasks,
-        documents: linkedDocuments,
-        preservationRecords
-      }
-    });
-
-    await revalidateMatter(stage.procedure.matterId);
-    return { ok: true, hidden: true };
-  }
-
-  await prisma.$transaction(async (tx) => {
-    await checkRoleMutation(tx, session.user, "schedule.write");
-    await tx.matterStage.delete({ where: { id: stage.id } });
-    await tx.matterStage.updateMany({
-      where: { procedureId: stage.procedureId, order: { gt: stage.order } },
-      data: { order: { decrement: 1 } }
-    });
-    await recordTimelineEvent(tx, {
-        matterId: stage.procedure.matterId,
-        eventType: "STAGE_REMOVED",
-        title: `移除环节：${stage.name}`,
-        occurredAt: new Date(),
-        refType: "MatterStage",
-        refId: stage.id
-      });
-  });
-
-  await audit({
-    userId: session.user.id,
-    action: "MATTER_STAGE_REMOVE",
-    targetType: "MatterStage",
-    targetId: stage.id,
-    detail: { matterId: stage.procedure.matterId, procedureId: stage.procedureId }
-  });
-
-  await revalidateMatter(stage.procedure.matterId);
-  return { ok: true, hidden: false };
 }
 
 // ============ Deadline ============
@@ -532,12 +277,13 @@ export async function toggleDeadlineCompleted(id: string) {
   const session = await requireSession("schedule.write");
   const current = await prisma.deadline.findUnique({
     where: { id },
-    include: { procedure: { select: { matterId: true } } }
+    include: { origin:{select:{meta:true}},procedure: { select: { matterId: true } } }
   });
   if (!current) return { ok: false };
   await assertCanHandleMatter(session.user, current.procedure.matterId);
   await assertMatterWritable(current.procedure.matterId);
 
+  if(!current.completed)assertDeadlineAction(current,"complete");
   if(await responsibilityReady(prisma)){
     if(current.completed)throw new ActionError("重新办理请从事项责任面板填写原因");
     await approvalTransaction(async db=>{const w=(await readWorkRows(db)).find(w=>w.kind==='Deadline'&&w.targetId===id);if(!w)throw new ActionError('事项责任缺失');await changeWorkTx(db,session.user.id,{id:w.id,revision:w.revision,action:'COMPLETE',reason:'经办通过完成操作确认已办结'});});
@@ -667,70 +413,6 @@ export async function deleteHearing(id: string) {
     targetType: "Hearing",
     targetId: id
   });
-  await revalidateMatter(current.procedure.matterId);
-  return { ok: true };
-}
-
-// ============ ProcedureMemo（v0.42 备忘录）============
-
-export async function addProcedureMemo(input: {
-  procedureId: string;
-  content: string;
-}) {
-  const session = await requireSession("schedule.write");
-  const content = input.content.trim();
-  if (!content) throw new ActionError("备忘内容不能为空");
-  if (content.length > 1000) throw new ActionError("备忘内容过长（≤1000字）");
-
-  const proc = await prisma.matterProcedure.findUnique({
-    where: { id: input.procedureId },
-    select: { matterId: true }
-  });
-  if (!proc) throw new ActionError("程序不存在");
-  await assertCanHandleMatter(session.user, proc.matterId);
-  await assertMatterWritable(proc.matterId);
-
-  const created = await roleMutation(session.user, "schedule.write", async roleDb => roleDb.procedureMemo.create({
-    data: {
-      procedureId: input.procedureId,
-      content,
-      createdById: session.user.id
-    }
-  }));
-  await revalidateMatter(proc.matterId);
-  return { ok: true, id: created.id };
-}
-
-export async function toggleProcedureMemo(id: string) {
-  const session = await requireSession("schedule.write");
-  const current = await prisma.procedureMemo.findUnique({
-    where: { id },
-    include: { procedure: { select: { matterId: true } } }
-  });
-  if (!current) return { ok: false };
-  await assertCanHandleMatter(session.user, current.procedure.matterId);
-  await assertMatterWritable(current.procedure.matterId);
-
-  const next = !current.done;
-  await roleMutation(session.user, "schedule.write", async roleDb => roleDb.procedureMemo.update({
-    where: { id },
-    data: { done: next, doneAt: next ? new Date() : null }
-  }));
-  await revalidateMatter(current.procedure.matterId);
-  return { ok: true };
-}
-
-export async function deleteProcedureMemo(id: string) {
-  const session = await requireSession("schedule.write");
-  const current = await prisma.procedureMemo.findUnique({
-    where: { id },
-    include: { procedure: { select: { matterId: true } } }
-  });
-  if (!current) return { ok: false };
-  await assertCanHandleMatter(session.user, current.procedure.matterId);
-  await assertMatterWritable(current.procedure.matterId);
-
-  await roleMutation(session.user, "schedule.write", async roleDb => roleDb.procedureMemo.delete({ where: { id } }));
   await revalidateMatter(current.procedure.matterId);
   return { ok: true };
 }

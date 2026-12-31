@@ -1,4 +1,5 @@
 "use server";
+import { loadOperations, type DeskData } from "./operations";
 import {closedHearingIds} from "@/server/reminders/responsibility";
 import { agingFromFacts } from "@/server/finance/facts-aging";
 import { getFinanceFacts, periodReceipts, sumAmounts, shMonthStart, financeTrend } from "@/server/finance/facts";
@@ -63,11 +64,12 @@ export async function getDashboardKpis(): Promise<KpiItem[]> {
   const role = session.user.role;
 
   const mVis = matterReadVisibilityFilter(userId, role, session.user.rolePermissions);
-  const iVis = intakeReadVisibilityFilter(userId, role, session.user.rolePermissions);
+  const iVis = intakeReadVisibilityFilter(userId, role, session.user.rolePermissions, session.user.managerAuthorized);
   const sVis = role === "CUSTOM" ? { AND: [mVis, customMatterFilter(userId, session.user.rolePermissions, "schedule.read", true)] } : mVis;
 
   const now = new Date();
-  const in7d = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const todayStart = new Date(`${shDayKey(now)}T00:00:00+08:00`);
+  const in7d = new Date(todayStart.getTime() + 7 * 86400000);
   // 2026-09-20 第五轮审计时区修复：facts 缺失时的回退窗口此前本地取月（UTC 容器
   // 漏掉每月 1 日 0-8 点实收），统一上海月首
   const monthStart = shMonthStart(now);
@@ -81,7 +83,7 @@ export async function getDashboardKpis(): Promise<KpiItem[]> {
     }),
     prisma.deadline.count({
       where: {
-        dueAt: { gte: now, lte: in7d },
+        dueAt: { gte: todayStart, lt: in7d },
         completed: false,
         procedure: {
           engagement: "ENGAGED",
@@ -226,7 +228,7 @@ export async function getDashboardCategoryDistribution() {
   return result;
 }
 
-// ============ Schedule (past 2 days to next 15 days：开庭 + 期限) ============
+// ============ Schedule (30 Shanghai calendar days：开庭 + 期限) ============
 
 export async function getDashboardSchedule(): Promise<ScheduleItem[]> {
   const session = await requireSession("personal");
@@ -235,8 +237,8 @@ export async function getDashboardSchedule(): Promise<ScheduleItem[]> {
   if (session.user.role === "CUSTOM") visFilter.AND = [matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions), customMatterFilter(session.user.id, session.user.rolePermissions, "schedule.read", true)];
 
   const now = new Date();
-  const from = new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000);
-  const to = new Date(now.getTime() + 15 * 24 * 60 * 60 * 1000);
+  const from = new Date(`${shDayKey(now)}T00:00:00+08:00`);
+  const to = new Date(from.getTime() + 30 * 86400000);
   const procWhere = { engagement: "ENGAGED" as const, matter: { deletedAt: null, ...visFilter } };
   const procSelect = {
     type: true,
@@ -261,13 +263,13 @@ export async function getDashboardSchedule(): Promise<ScheduleItem[]> {
   const excludedHearings=await closedHearingIds(prisma);
   const [hearings, deadlines] = await Promise.all([
     prisma.hearing.findMany({
-      where: { id:{notIn:excludedHearings}, startsAt: { gte: from, lte: to }, procedure: procWhere },
+      where: { id:{notIn:excludedHearings}, startsAt: { gte: from, lt: to }, procedure: procWhere },
       include: { procedure: { select: procSelect } },
       orderBy: { startsAt: "asc" },
       take: 12
     }),
     prisma.deadline.findMany({
-      where: { dueAt: { gte: from, lte: to }, completed: false, procedure: procWhere },
+      where: { dueAt: { gte: from, lt: to }, completed: false, procedure: procWhere },
       include: { procedure: { select: procSelect } },
       orderBy: { dueAt: "asc" },
       take: 12
@@ -329,6 +331,7 @@ export async function getDashboardSchedule(): Promise<ScheduleItem[]> {
       item: {
         id: `d-${dl.id}`,
         ...fmt(d),
+        time: fmt(d).time === "00:00" ? undefined : fmt(d).time,
         type: "deadline",
         title: dl.title,
         matter: matter.title,
@@ -360,6 +363,7 @@ export async function getDashboardHeroData(): Promise<HeroData> {
   // 日界按上海日历日取（容器为 UTC 时本地取日会差一天），期限多存为上海午夜瞬间
   const todayStart = new Date(`${shDayKey(now)}T00:00:00+08:00`);
   const todayEnd = new Date(todayStart.getTime() + 24 * 60 * 60 * 1000);
+  const closed = await closedHearingIds(prisma);
   const weekEnd = new Date(todayStart.getTime() + 7 * 24 * 60 * 60 * 1000);
   const in7d = new Date(todayStart.getTime() + 7 * 24 * 60 * 60 * 1000);
 
@@ -378,6 +382,7 @@ export async function getDashboardHeroData(): Promise<HeroData> {
     // This week's hearings
     prisma.hearing.count({
       where: {
+        id: { notIn: closed },
         startsAt: { gte: todayStart, lt: weekEnd },
         procedure: {
           engagement: "ENGAGED",
@@ -388,7 +393,7 @@ export async function getDashboardHeroData(): Promise<HeroData> {
     // Near-term deadlines (7 days)
     prisma.deadline.count({
       where: {
-        dueAt: { gte: now, lte: in7d },
+        dueAt: { gte: todayStart, lt: in7d },
         completed: false,
         procedure: {
           engagement: "ENGAGED",
@@ -399,7 +404,7 @@ export async function getDashboardHeroData(): Promise<HeroData> {
     // Most urgent deadline (nearest future uncompleted)
     prisma.deadline.findFirst({
       where: {
-        dueAt: { gte: now },
+        dueAt: { gte: todayStart },
         completed: false,
         procedure: {
           engagement: "ENGAGED",
@@ -418,7 +423,7 @@ export async function getDashboardHeroData(): Promise<HeroData> {
     // v1.x 批次④：逾期未完成期限（行动入口）
     prisma.deadline.count({
       where: {
-        dueAt: { lt: now },
+        dueAt: { lt: todayStart },
         completed: false,
         procedure: {
           engagement: "ENGAGED",
@@ -427,7 +432,7 @@ export async function getDashboardHeroData(): Promise<HeroData> {
       }
     }),
     // 待审批用章申请（行动入口的近似待处理口径，与「待我处理」列表一致）
-    prisma.sealRequest.count({ where: { status: "PENDING" } })
+    prisma.sealRequest.count({ where: { status: "PENDING", OR: [{ matter: visFilter }, { matterId: null, requestedById: session.user.id }] } })
   ]);
 
   let focus: HeroData["focus"] = null;
@@ -457,52 +462,40 @@ export async function getDashboardHeroData(): Promise<HeroData> {
 // ============ 墨案 02：待我处理 / 逾期未回款 / 客户来源 ============
 
 export type WorkQueue = {
+  unread: number | null;
+  followUp?: Awaited<ReturnType<typeof import("@/server/approval-permissions/inbox").listApprovalWorkspace>>["followUp"];
   approvals: { id: string; action: string; title: string; requester: string; matter: string | null; waitDays: number; task: string | null }[];
   approvalTotal: number;
-  tasks: { id: string; title: string; dueAt: Date | null; priority: number; matterTitle: string; matterCode: string; matterId: string; overdue: boolean }[];
-  taskTotal: number;
+  waitingTwoDays: number;
+  desk: DeskData;
+  approvalUnavailable: boolean;
 };
 
-/** 待我处理：审批复用统一审批工作台口径；任务为指派给本人且未完成、所在案件本人可读 */
+/** 仅投影工作台所需字段，审批与责任事项各自使用原有权限。 */
 export async function getDashboardWorkQueue(): Promise<WorkQueue> {
   const session = await requireSession("personal");
   const { listApprovalWorkspace } = await import("@/server/approval-permissions/inbox");
-  const approvalsPromise = listApprovalWorkspace({ tab: "pending" }).catch(() => null);
-  const visFilter = matterReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions);
-  const taskWhere = { assigneeId: session.user.id, completed: false, matter: { deletedAt: null, ...visFilter } };
-  const [ws, tasks, taskTotal] = await Promise.all([
-    approvalsPromise,
-    prisma.task.findMany({
-      where: taskWhere,
-      orderBy: [{ dueAt: { sort: "asc", nulls: "last" } }, { priority: "desc" }],
-      take: 5,
-      select: { id: true, title: true, dueAt: true, priority: true, matter: { select: { id: true, title: true, internalCode: true } } }
-    }),
-    prisma.task.count({ where: taskWhere })
+  const [ws,desk,unread] = await Promise.all([
+    listApprovalWorkspace({ tab: "pending" }).catch(() => null),
+    loadOperations(session.user),
+    prisma.notification.count({where:{userId:session.user.id,read:false}}).catch(()=>null)
   ]);
   const now = Date.now();
   return {
+    unread, followUp: ws?.followUp,
     approvals: (ws?.rows ?? []).slice(0, 5).map((r) => ({
       id: r.id,
       action: r.action,
       title: r.title,
       requester: r.requester,
       matter: r.matter,
-      waitDays: Math.max(0, Math.floor((now - new Date(r.submittedAt).getTime()) / 86_400_000)),
+      waitDays: Math.max(0, Math.floor((now - new Date(r.waitingFrom ?? r.submittedAt).getTime()) / 86_400_000)),
       task: r.task
     })),
     approvalTotal: ws?.counts.pending ?? 0,
-    tasks: tasks.map((t) => ({
-      id: t.id,
-      title: t.title,
-      dueAt: t.dueAt,
-      priority: t.priority,
-      matterTitle: t.matter.title,
-      matterCode: t.matter.internalCode,
-      matterId: t.matter.id,
-      overdue: Boolean(t.dueAt && t.dueAt.getTime() < now)
-    })),
-    taskTotal
+    waitingTwoDays: ws?.counts.waitingTwoDays ?? 0,
+    approvalUnavailable: !ws,
+    desk
   };
 }
 
@@ -538,7 +531,7 @@ export async function getDashboardClientSources(): Promise<{ source: string; cou
   // 2026-09-20 时区收尾：近 12 个月窗口按上海月界（此前 setMonth 本地取月）
   const since = shMonthStart(new Date(), -12);
   const rows = await prisma.client.findMany({
-    where: { AND: [clientVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions)], deletedAt: null, createdAt: { gte: since } },
+    where: { AND: [clientVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions, session.user.managerAuthorized)], deletedAt: null, createdAt: { gte: since } },
     select: { source: true }
   });
   const map = new Map<string, number>();

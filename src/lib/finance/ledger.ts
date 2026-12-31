@@ -20,11 +20,14 @@ export const allocationInput = z.object({
 export type AllocateLedgerInput = z.input<typeof allocationInput>;
 export type LedgerFields = { moneyKind: MoneyKind; revision: number };
 export type LedgerReceivable = LedgerFields & { id: string; matterId: string; title: string; amount: Prisma.Decimal; settledAmount: Prisma.Decimal; adjustmentAmount: Prisma.Decimal; status: string; dueDate: Date | null; dueState: string; dueCondition: string | null; conditionSatisfiedAt: Date | null; billingId: string | null };
-export type LedgerPayment = LedgerFields & { id: string; matterId: string; amount: Prisma.Decimal; allocatedAmount: Prisma.Decimal; refundedAmount: Prisma.Decimal; feeEntryId: string | null; occurredAt: Date; sourceValid: boolean };
+export type LedgerPayment = LedgerFields & { id: string; matterId: string; amount: Prisma.Decimal; allocatedAmount: Prisma.Decimal; refundedAmount: Prisma.Decimal; feeEntryId: string | null; occurredAt: Date; invoiceNo?: string | null; payerOrPayee?: string | null; sourceValid: boolean };
 export type LedgerInvoice = { id: string; matterId: string | null; invoiceNo: string | null; amount: Prisma.Decimal; linked: Prisma.Decimal };
 const zero = () => new Prisma.Decimal(0);
 const sum = (values: Prisma.Decimal[]) => values.reduce((a, b) => a.plus(b), zero());
 export const receivableBalance = (r: LedgerReceivable) => r.amount.plus(r.adjustmentAmount).minus(r.settledAmount);
+// 核销应收与票款关联各用一套余额，退款同时减少两者的上限。
+export const paymentInvoiceBalance = (p: Pick<LedgerPayment, "amount" | "refundedAmount">, linked: Prisma.Decimal) =>
+  p.amount.minus(p.refundedAmount).minus(linked);
 export const paymentBalance = (p: LedgerPayment) => p.amount.minus(p.refundedAmount).minus(p.allocatedAmount);
 
 /** 到期日是上海的民事日期，不按浏览器时区或当前时刻计算逾期天数。 */

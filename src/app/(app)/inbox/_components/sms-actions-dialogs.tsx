@@ -1,5 +1,6 @@
 "use client";
 
+import {matchProceduresByCaseNumber,canInferProcedure} from "@/lib/sms/procedure-match";
 import { useState, useTransition } from "react";
 import { Loader2, Gavel, Clock, FileDigit } from "lucide-react";
 import { toast } from "sonner";
@@ -8,7 +9,7 @@ import {
   DialogContent,
   DialogFooter,
   DialogHeader,
-  DialogTitle
+  DialogDescription, DialogTitle
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,10 +32,9 @@ function preferredProcedureId(
   procedures: NonNullable<SmsRow["matchedMatter"]>["procedures"],
   parsed: ParsedJson
 ) {
-  const hit = procedures.find(
-    (p) => p.caseNumber && parsed.caseNumbers.includes(p.caseNumber)
-  );
-  return hit?.id ?? procedures[0]?.id ?? "";
+  const numbers=parsed.caseNumbers??[];
+  const hit=matchProceduresByCaseNumber(procedures,numbers);
+  return hit.length===1?hit[0].id:canInferProcedure(procedures,numbers)?procedures[0].id:"";
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -85,7 +85,7 @@ export function GenerateHearingDialog({
           judge: judge.trim(),
           notes: notes.trim()
         });
-        toast.success("已生成开庭并标记此短信处理完成");
+        toast.success("已生成开庭，请核对其余来件后标为已处理");
         onOpenChange(false);
       } catch (e) {
         toast.error(e instanceof Error ? actionErrorMessage(e) : "失败");
@@ -95,12 +95,12 @@ export function GenerateHearingDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88vh] w-[92vw] max-w-2xl overflow-y-auto">
+      <DialogContent data-oa-drawer="" className="max-h-[88vh] w-[92vw] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Gavel className="h-4 w-4 text-primary" />
             生成开庭 · {matter.internalCode} {matter.title}
-          </DialogTitle>
+          </DialogTitle><DialogDescription className="sr-only">请对照来件原文核对开庭日期、时间和地点。</DialogDescription>
         </DialogHeader>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -216,30 +216,6 @@ function pickDefaultDeadlineTitle(parsed: ParsedJson): { title: string; category
   return { title: parsed.summary.slice(0, 30) || "期限", category: "CUSTOM" };
 }
 
-function pickDefaultDueDate(parsed: ParsedJson): Date | null {
-  // v0.51: 优先用重要事项自带的日期
-  const item = firstDeadlineItem(parsed);
-  if (item?.dateText) {
-    const d = toDate(item.dateText);
-    if (d) return d;
-  }
-  // 上诉期：默认从判决日 + N 日；若无判决日则空
-  if (parsed.appealDeadline && parsed.judgmentDate) {
-    const base = toDate(parsed.judgmentDate);
-    const days = parseInt(parsed.appealDeadline);
-    if (base && !isNaN(days)) {
-      // 按毫秒加整天，避开浏览器本地时区的夏令时切换（setDate 会在切换日偏一小时）
-      return new Date(base.getTime() + days * 86_400_000);
-    }
-  }
-  // 其他：取 dates 中第一个日期
-  for (const s of parsed.dates) {
-    const d = toDate(s);
-    if (d) return d;
-  }
-  return null;
-}
-
 export function GenerateDeadlineDialog({
   open,
   onOpenChange,
@@ -253,12 +229,13 @@ export function GenerateDeadlineDialog({
 }) {
   const parsed = sms.parsedJson as unknown as ParsedJson;
   const defaults = pickDefaultDeadlineTitle(parsed);
-  const initDue = pickDefaultDueDate(parsed);
+  const dateHint = firstDeadlineItem(parsed)?.dateText;
 
   const [procedureId, setProcedureId] = useState(preferredProcedureId(matter.procedures, parsed));
   const [title, setTitle] = useState(defaults.title);
   const [category, setCategory] = useState<DeadlineCategory>(defaults.category);
-  const [dateStr, setDateStr] = useState(initDue ? formatLocalDateOnly(initDue) : "");
+  const [dateStr, setDateStr] = useState("");
+  const [clock,setClock]=useState("");
   const [basis, setBasis] = useState(parsed.summary.slice(0, 100));
   const [remindDays, setRemindDays] = useState(3);
   const [pending, startTransition] = useTransition();
@@ -268,7 +245,7 @@ export function GenerateDeadlineDialog({
       toast.error("请选择程序");
       return;
     }
-    const d = dateStr ? parseLocalInput(dateStr) : null;
+    const d = dateStr ? parseLocalInput(clock ? dateStr+"T"+clock : dateStr) : null;
     if (!d) {
       toast.error("请填写有效的截止日期");
       return;
@@ -280,11 +257,11 @@ export function GenerateDeadlineDialog({
           procedureId,
           title: title.trim() || "期限",
           category,
-          dueAt: d,
+          dueAt: d, explicitTime:clock||undefined,
           basis: basis.trim(),
           remindDays
         });
-        toast.success("已生成期限并标记此短信处理完成");
+        toast.success("已生成待核期限，请到案件节点核对并确认");
         onOpenChange(false);
       } catch (e) {
         toast.error(e instanceof Error ? actionErrorMessage(e) : "失败");
@@ -294,12 +271,12 @@ export function GenerateDeadlineDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88vh] w-[92vw] max-w-2xl overflow-y-auto">
+      <DialogContent data-oa-drawer="" className="max-h-[88vh] w-[92vw] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Clock className="h-4 w-4 text-primary" />
-            生成期限 · {matter.internalCode} {matter.title}
-          </DialogTitle>
+            生成待核期限 · {matter.internalCode} {matter.title}
+          </DialogTitle><DialogDescription className="sr-only">请对照来件原文核对期限与办理程序。</DialogDescription>
         </DialogHeader>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -339,13 +316,16 @@ export function GenerateDeadlineDialog({
           </div>
 
           <div>
-            <Label className="text-[11px]">截止日期 *</Label>
+            <Label className="text-[11px]">建议截止日期 *</Label>
+            <p className="text-xs text-muted-foreground">{dateHint ? `短信日期线索 ${dateHint}，请核对后填写。` : "请核对原文。"}按送达日起算时，请使用「登记送达」。</p>
             <Input
               type="date"
               value={dateStr}
               onChange={(e) => setDateStr(e.target.value)}
               className="mt-1"
             />
+            <Label className="mt-2 block text-xs">原文明确的截止时刻（未指定请留空）</Label>
+            <Input aria-label="截止时刻" type="time" value={clock} onChange={e=>setClock(e.target.value)} />
           </div>
 
           <div>
@@ -377,7 +357,7 @@ export function GenerateDeadlineDialog({
           </Button>
           <Button onClick={submit} disabled={pending}>
             {pending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-            生成期限
+            生成待核期限
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -429,12 +409,12 @@ export function BackfillCaseNumberDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[92vw] max-w-lg">
+      <DialogContent data-oa-drawer="" className="w-[92vw] max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FileDigit className="h-4 w-4 text-primary" />
             案号回填 · {matter.internalCode}
-          </DialogTitle>
+          </DialogTitle><DialogDescription className="sr-only">请核对目标程序和法院案号。</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3">
@@ -488,9 +468,6 @@ export function BackfillCaseNumberDialog({
 // 解析按 +08:00 固定偏移构造（上海无夏令时），与浏览器时区无关
 function formatLocal(d: Date): string {
   return `${shDayKey(d)}T${shTime(d)}`;
-}
-function formatLocalDateOnly(d: Date): string {
-  return shDayKey(d);
 }
 function parseLocalInput(value: string): Date | null {
   const d = new Date(value.length === 16 ? `${value}:00+08:00` : `${value}T12:00+08:00`);

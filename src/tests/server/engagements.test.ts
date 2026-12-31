@@ -141,14 +141,17 @@ describe("终止委托（样例 5：终止不校验财务，历史保留）", ()
     expect(db.engagement.update).not.toHaveBeenCalled();
   });
 
-  it("未关联案件的委托仅合伙人可终止", async () => {
+  it("未关联案件的委托仅具备行政职务人员可终止（普通合伙人被拒）", async () => {
     db.engagement.findUnique.mockResolvedValue({ endedAt: null, matters: [] });
-    await expect(terminateEngagement({ engagementId: ENG_ID, reason: "x" })).rejects.toThrow("未关联案件的委托仅合伙人可终止");
+    await expect(terminateEngagement({ engagementId: ENG_ID, reason: "x" })).rejects.toThrow("仅具备行政职务人员可终止");
 
     const { requireSession } = await import("@/lib/auth/session");
-    vi.mocked(requireSession).mockResolvedValueOnce({ user: { id: "clawyer0000000000000000001", role: "PRINCIPAL_LAWYER" } } as never);
+    vi.mocked(requireSession).mockResolvedValueOnce({ user: { id: "clawyer0000000000000000001", role: "PRINCIPAL_LAWYER", managerAuthorized: false } } as never);
+    await expect(terminateEngagement({ engagementId: ENG_ID, reason: "无行政职务合伙人" })).rejects.toThrow("仅具备行政职务人员可终止");
+
+    vi.mocked(requireSession).mockResolvedValueOnce({ user: { id: "clawyer0000000000000000001", role: "INDEPENDENT_LAWYER", managerAuthorized: true } } as never);
     db.engagement.update.mockResolvedValue({ id: ENG_ID });
-    await expect(terminateEngagement({ engagementId: ENG_ID, reason: "合伙人终止" })).resolves.toEqual({ ok: true });
+    await expect(terminateEngagement({ engagementId: ENG_ID, reason: "行政职务终止" })).resolves.toEqual({ ok: true });
   });
 
   it("重复终止被拒绝", async () => {

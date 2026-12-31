@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ClipboardPaste, Mail } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { dispositionReasons } from "@/lib/sms/disposition";
 import { listSmsMessages, markSmsProcessed } from "@/server/sms/actions";
 import { SmsPasteDialog } from "@/app/(app)/inbox/_components/sms-paste-dialog";
 import { shMonthDayTime } from "@/lib/ui/sh-time";
@@ -134,14 +135,14 @@ export function SmsPopover() {
                     >
                       去处理
                     </Link>
-                    <button
+                    {!dispositionReasons(sms).length && sms.processingState !== "PROCESSING" && <button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       disabled={busyId === sms.id}
                       onClick={() => void markDone(sms.id)}
                     >
                       标记已处理
-                    </button>
+                    </button>}
                     {sms.matchedMatter ? (
                       <span className="ml-auto min-w-0 truncate text-[11px] text-muted-foreground" title={sms.matchedMatter.title}>
                         已关联 {sms.matchedMatter.internalCode}

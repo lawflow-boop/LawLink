@@ -30,8 +30,9 @@ export async function profileTransaction<T>(work: (db: Db) => Promise<T>) {
   }
 }
 export async function assertProfileActor(db: Db, actorId: string, targetId: string, adminOnly = false) {
-  const actor = await db.user.findUnique({ where: { id: actorId }, select: { active: true, systemRole: true } });
+  const actor = await db.user.findUnique({ where: { id: actorId }, select: { active: true, systemRole: true, role: true, roleDefinition: { select: { active: true } } } });
   if (!actor?.active) throw new ProfileInputError("账号已停用，请重新登录");
+  if (actor.role === "CUSTOM" && !actor.roleDefinition?.active) throw new ProfileInputError("岗位已停用，请联系管理员");
   if ((adminOnly || actorId !== targetId) && actor.systemRole !== "SUPER_ADMIN") throw new ProfileInputError("仅系统超级管理员可执行此操作");
 }
 export async function assertProfileVersion(db: Db, id: string, expectedUpdatedAt: string) {
@@ -49,6 +50,9 @@ export async function saveBasicProfile(actorId: string, targetId: string, data: 
     const current = await db.user.findUniqueOrThrow({ where: { id: targetId }, select: { name: true, email: true, phone: true } });
     const emailChanged = data.email !== current.email;
     if (emailChanged && (!options.admin || actorId === targetId)) await verifyProfilePassword(db, targetId, options.password);
+    if (emailChanged && await db.user.findFirst({
+      where: { id: { not: targetId }, email: { equals: data.email, mode: "insensitive" } }, select: { id: true }
+    })) throw new ProfileInputError("邮箱已被使用，请使用其他邮箱");
     const fields = [current.name !== data.name ? "name" : null, emailChanged ? "email" : null,
       data.phone !== undefined && (data.phone || null) !== current.phone ? "phone" : null].filter((field): field is string => field !== null);
     if (!fields.length) return { emailChanged: false };

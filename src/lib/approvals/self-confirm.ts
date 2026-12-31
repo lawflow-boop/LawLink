@@ -5,10 +5,10 @@
  * 不进审批人队列；审计动作 *_SELF_CONFIRM 留痕。与审批规则同构
  * （操作 × 案件类别 × 印章范围），但独立存储于 SystemSetting。
  *
- * 硬排除（服务端不可配置）：归档、开票、盖章回填、法定代表人章
- * （含 requiresLegalRep 的章种）不得自确认——高风险动作永远走完整审批。
+ * 硬排除（服务端不可配置）：归档、开票、报销、盖章回填不得自确认——高风险动作永远走完整审批。
+ * 律所主任章（LEGAL_REP_SEAL）不再硬锁，与其他章种统一受管理员清单配置控制（默认清单为空）。
  * 本批接线域：文书送审（DOCUMENT_APPROVE）、用章申请（SEAL_APPROVE）；
- * INTAKE_APPROVE 清单可配但接线随收案专项（转化语义复杂）暂未启用。
+ * 收案审批不在自确认清单内。
  */
 import type { ApprovalAction } from "@prisma/client";
 import { Prisma } from "@prisma/client";
@@ -45,7 +45,7 @@ export const SELF_CONFIRM_CONFIGURABLE_ACTIONS: ApprovalAction[] = [
 ];
 
 /** 服务端硬排除：任何配置都不可自确认 */
-const HARD_EXCLUDED_ACTIONS: ApprovalAction[] = ["ARCHIVE_APPROVE", "INVOICE_APPROVE", "SEAL_STAMP"];
+const HARD_EXCLUDED_ACTIONS: ApprovalAction[] = ["REIMBURSE_APPROVE", "ARCHIVE_APPROVE", "INVOICE_APPROVE", "SEAL_STAMP"];
 
 type Db = Pick<Prisma.TransactionClient, "systemSetting" | "sealTypeConfig">;
 
@@ -83,8 +83,7 @@ export function sanitizeSelfConfirmList(raw: unknown): SelfConfirmList {
 
 /**
  * 自确认资格判定：命中返回 true（调用方跳过审批队列并直接完成 + 审计）。
- * 法定代表人章（或 requiresLegalRep 章种）恒为 false——查当前章种配置，
- * 不依赖清单配置。
+ * 停用章种恒为 false；律所主任章与其他章种一致，由清单配置决定。
  */
 export async function selfConfirmEligible(
   context: ApprovalContextLike,
@@ -98,7 +97,6 @@ export async function selfConfirmEligible(
       where: { type: context.sealType as never }
     });
     if (!config?.enabled) return false;
-    if (config.requiresLegalRep || context.sealType === "LEGAL_REP_SEAL") return false;
   }
 
   const list = await loadSelfConfirmList(db);
@@ -114,4 +112,13 @@ export async function selfConfirmEligible(
     }
     return true;
   });
+}
+
+/** 预览和执行共用，旧链拆单时也须按本次全部章种判断。 */
+export async function singleSealSelfConfirm(
+  db: Db, sealTypes: string[], category: string | null, requesterId: string
+) {
+  return sealTypes.length === 1 && selfConfirmEligible({
+    action: "SEAL_APPROVE", sealType: sealTypes[0], category, requesterId
+  }, db);
 }

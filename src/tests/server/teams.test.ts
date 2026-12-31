@@ -3,7 +3,7 @@ const { session, tx, db } = vi.hoisted(() => {
   const tx = {
     team: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     teamMember: { updateMany: vi.fn(), upsert: vi.fn() },
-    user: { findMany: vi.fn() }, auditLog: { create: vi.fn() }
+    user: { findUnique: vi.fn(), findMany: vi.fn() }, auditLog: { create: vi.fn() }
   };
   return { session: vi.fn(), tx, db: { $transaction: vi.fn((fn) => fn(tx)) } };
 });
@@ -21,6 +21,7 @@ const input = { name: "测试团队", leaderId: leader, members: [{ userId: memb
 beforeEach(() => {
   vi.clearAllMocks();
   session.mockResolvedValue({ user: { id: "admin", role: "LAWYER", systemRole: "SUPER_ADMIN" } });
+  tx.user.findUnique.mockResolvedValue({ active: true, systemRole: "SUPER_ADMIN" });
   tx.team.findUnique.mockResolvedValue(null);
   tx.team.create.mockResolvedValue({ id: teamId });
   tx.team.update.mockResolvedValue({ id: teamId });
@@ -33,11 +34,31 @@ describe("团队授权管理", () => {
     await expect(saveTeam(input)).rejects.toThrow("仅系统超级管理员");
     expect(db.$transaction).not.toHaveBeenCalled();
   });
-  it("负责人自动成为获权成员，普通成员不默认获权", async () => {
+  it("负责人自动加入，负责人和成员均不获得旧团队查看权", async () => {
     await saveTeam(input);
-    expect(tx.teamMember.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: { teamId, userId: leader, canViewAllMatters: true } }));
+    expect(tx.teamMember.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: { teamId, userId: leader, canViewAllMatters: false } }));
     expect(tx.teamMember.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: { teamId, userId: member, canViewAllMatters: false } }));
     expect(tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: "TEAM_CREATE", userId: "admin" }) }));
+  });
+  it("加入团队、变更负责人分别写入当事账号的审计记录", async () => {
+    await saveTeam(input);
+    for (const [targetId, after] of [[leader, "LEADER"], [member, "MEMBER"]]) {
+      expect(tx.auditLog.create).toHaveBeenCalledWith({ data: {
+        userId: "admin", action: "USER_TEAM_UPDATE", targetType: "User", targetId,
+        detail: { teamId, before: "NONE", after }
+      } });
+    }
+  });
+  it("管理员岗位失效后不能继续调岗", async () => {
+    tx.user.findUnique.mockResolvedValue({ active: true, systemRole: "SUPER_ADMIN", role: "CUSTOM", roleDefinition: { active: false } });
+    await expect(saveTeam(input)).rejects.toThrow("权限已失效");
+    expect(tx.team.create).not.toHaveBeenCalled();
+  });
+  it("不能新增已停用岗位的账号", async () => {
+    tx.user.findMany.mockResolvedValue([{ id: leader, role: "LAWYER", active: true },
+      { id: member, role: "CUSTOM", active: true, roleDefinition: { active: false } }]);
+    await expect(saveTeam(input)).rejects.toThrow("不能新增已停用");
+    expect(tx.team.create).not.toHaveBeenCalled();
   });
   it("不能新增停用账号", async () => {
     tx.user.findMany.mockResolvedValue([{ id: leader, role: "LAWYER", active: true }, { id: member, role: "LAWYER", active: false }]);

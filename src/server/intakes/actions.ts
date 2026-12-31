@@ -1,10 +1,17 @@
 "use server";
+import { currentHits } from "@/server/conflicts/submitted-intakes";
+import { openableConflictMatters } from "@/server/conflicts/matter-links";
+import {coordinationNotes,coordinationRows,snapshot as coordinationSnapshot} from "@/server/conflicts/coordination";
 import {insertFinanceRowTx} from "@/server/finance/allocation-internals";
 import { assertNoOpenIntakeUrgency, transferIntakeUrgency } from "@/server/reminders/urgent";
 import { recordMatterReviewTx } from "@/server/conflicts/matter-review";
-import { assertLiveAssignees, currentActor, intakeWorkflowReady, submitIntakeTx, assertIntakeConvertible, assertIntakeEditor } from "./workflow";
+import { assertHighRiskWaiverTx, readWaiverGate } from "@/server/conflicts/waiver-core";
+import { EarlierIntakeError, assertLiveAssignees, currentActor, intakeWorkflowReady, submitIntakeTx, assertIntakeConvertible, assertIntakeEditor, latestIntakeApprovalRequestId } from "./workflow";
+import { canUserActOnApprovalRequest } from "@/lib/approvals/engine";
+import { decideApprovalStepTx, notifyApprovalUsersTx } from "@/server/approvals/runtime";
 import { hasCustomPermission, scopeFor } from "@/lib/roles/catalog";
 import { clientVisibilityFilter } from "@/lib/permissions";
+import { clientTypeToPartyType } from "@/lib/clients/intake-party";
 import { normalizeIdNumber, duplicateWhereInput, suggestIdType } from "@/lib/clients/identity";
 import { sealIdNumber, decryptIdNumber } from "@/lib/clients/id-number-crypto";
 import { roleMutation } from "@/lib/roles/service";
@@ -12,20 +19,19 @@ import { roleMutation } from "@/lib/roles/service";
 import { assertAssignableColleagues } from "@/lib/teams/validate-colleagues";
 
 import { buildIntakeConflictQueries, conflictPartyRoleLabel } from "@/lib/approvals/intake-detail";
-import { approvalTransaction, approvalAudit, assertApprovalItem, approvalContextFor, requireApprovalRoute } from "@/lib/approvals/service";
+import { approvalTransaction, approvalAudit, assertApprovalItem } from "@/lib/approvals/service";
 
 
 import { revalidatePath } from "next/cache";
-import { Prisma, type ClientIdType, type ClientType, type LitigationStanding, type PartyType, type PartyRole } from "@prisma/client";
+import { Prisma, type ClientIdType, type LitigationStanding, type PartyRole } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { defaultStageNamesForProcedure } from "@/lib/procedure-stage-defaults";
 import { requireSession } from "@/lib/auth/session";
 import { audit } from "@/server/audit";
 import { intakeVisibilityFilter, intakeReadVisibilityFilter, teamIntakeFilter } from "@/lib/permissions";
 import { assertAgencyAllowedForProcedure, normalizeJurisdictionForAgency } from "@/lib/china-regions";
 import { serializeDecimals } from "@/lib/decimal";
 import {
-  intakeCreateSchema,
+  intakeScopeFields, intakeCreateSchema,
   intakeListQuerySchema,
   declineIntakeSchema,
   type IntakeCreateInput,
@@ -62,12 +68,6 @@ function generateTitle(
   return `${left}与${right}${cause}`.replace(/\s+/g, "");
 }
 
-function clientTypeToPartyType(type: ClientType): PartyType {
-  if (type === "INDIVIDUAL") return "NATURAL_PERSON";
-  if (type === "COMPANY") return "COMPANY";
-  return "OTHER_ORG";
-}
-
 type IntakeConflictRole = PartyRole;
 
 type IntakeConflictQuery = {
@@ -80,6 +80,7 @@ type IntakeConflictGateInput = {
   client: { name: string; idNumber: string | null } | null;
   parties: { role: PartyRole; name: string; idNumber: string | null; enterpriseSocialCode?: string | null }[];
   conflictChecks: {
+    id: string;
     conclusion: string;
     note: string | null;
     queryPayload: Prisma.JsonValue;
@@ -191,10 +192,10 @@ export async function listIntakes(input: Partial<IntakeListQuery> = {}) {
       : [{ receivedAt: query.sortDir }];
 
   const whereParts: Prisma.IntakeWhereInput[] = [
-    intakeReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions),
+    intakeReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions, session.user.managerAuthorized),
     statusWhere
   ];
-  if (query.scope === "mine") whereParts.push(intakeVisibilityFilter(session.user.id, "LAWYER", session.user.rolePermissions));
+  if (query.scope === "mine") whereParts.push(intakeVisibilityFilter(session.user.id, "LAWYER"));
   if (query.scope === "team" || query.teamId) whereParts.push(teamIntakeFilter(session.user.id, query.teamId));
   if (query.ownerId) whereParts.push({ ownerUserId: query.ownerId });
   if (query.category) whereParts.push({ category: query.category });
@@ -228,7 +229,7 @@ export async function listIntakes(input: Partial<IntakeListQuery> = {}) {
         client: { select: { id: true, name: true, type: true } },
         cause: { select: { id: true, name: true } },
         conflictChecks: {
-          orderBy: { checkedAt: "desc" },
+          orderBy: [{ checkedAt: "desc" }, { id: "desc" }],
           take: 1,
           select: { id: true, conclusion: true, hits: { select: { severity: true } } }
         },
@@ -246,7 +247,7 @@ export async function listIntakes(input: Partial<IntakeListQuery> = {}) {
 export async function getIntakeById(id: string) {
   const session = await requireSession("matters.read");
   const visible = await prisma.intake.findFirst({
-    where: { id, ...intakeReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions) },
+    where: { id, ...intakeReadVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions, session.user.managerAuthorized) },
     select: { id: true }
   });
   if (!visible) throw new ActionError("收案记录不存在");
@@ -258,7 +259,7 @@ export async function getIntakeById(id: string) {
       ownerUser: { select: { id: true, name: true, role: true } },
       parties: { orderBy: [{ role: "asc" }, { ordinal: "asc" }] },
       conflictChecks: {
-        orderBy: { checkedAt: "desc" },
+        orderBy: [{ checkedAt: "desc" }, { id: "desc" }],
         include: { hits: true, decidedBy: { select: { id: true, name: true } } }
       },
       matter: { select: { id: true, internalCode: true, title: true } },
@@ -279,13 +280,31 @@ export async function getIntakeById(id: string) {
   }
   if (!intake) return null;
   const businessAccess = await prisma.intake.findFirst({
-    where: { id, ...intakeVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions) }, select: { id: true }
+    where: { id, ...intakeVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions, session.user.managerAuthorized) }, select: { id: true }
   });
   if (!businessAccess) return { ...intake, teamReadOnly: true,
     feeType: null, feeAmount: null, contingencyTerms: null, feeSchedule: null, feeNote: null,
     documents: [], conflictChecks: []
   };
-  return { ...intake, teamReadOnly: !hasCustomPermission(session.user, "matters.write"),
+  const targetIds = intake.conflictChecks.flatMap(c => c.hits.filter(h => h.targetType === "Matter").map(h => h.targetId));
+  const openable = await openableConflictMatters(session.user, targetIds);
+  const summaries = new Map((targetIds.length ? await prisma.matter.findMany({
+    where: { id: { in: targetIds }, deletedAt: null },
+    select: { id: true, internalCode: true, title: true, teamAccessRestricted: true }
+  }) : []).map(m => [m.id, m]));
+  const latest=intake.conflictChecks[0];
+  const liveHits=latest ? await currentHits(prisma,latest.hits,latest.checkedAt) : [];
+  const rows=latest ? await coordinationRows(prisma,intake.ownerUserId??intake.createdById,latest.hits,coordinationSnapshot(latest.queryPayload),latest.id) : [];
+  const conflictChecks = intake.conflictChecks.map(c => ({ ...c,
+    withdrawnHitCount:c===latest ? c.hits.length-liveHits.length : 0,
+    queryPayload: {...(c.queryPayload as Prisma.JsonObject),coordination:undefined,
+      clientOwnershipNotes:c.id===latest.id?coordinationNotes(rows):[]},
+    hits: (c===latest?liveHits:c.hits).map(h => {
+    const m = h.targetType === "Matter" ? summaries.get(h.targetId) : undefined;
+    const canOpen = m && !m.teamAccessRestricted && openable.has(h.targetId);
+    return { ...h, targetId: canOpen ? h.targetId : "", reason: m && !canOpen ? `${m.teamAccessRestricted ? "【受限】" : ""}${m.internalCode} ${m.title} · ${h.reason}` : h.reason };
+  }) }));
+  return { ...intake, conflictChecks, teamReadOnly: !hasCustomPermission(session.user, "matters.write"),
     ...(!hasCustomPermission(session.user, "finance.read") ? { feeType: null, feeAmount: null, contingencyTerms: null, feeSchedule: null, feeNote: null } : {}),
     ...(!hasCustomPermission(session.user, "documents.read") ? { documents: [] } : {})
   };
@@ -294,7 +313,16 @@ export async function getIntakeById(id: string) {
 export async function createIntake(input: IntakeCreateInput) {
   const session = await requireSession("intakes.create");
   const data = intakeCreateSchema.parse(input);
-  await requireApprovalRoute({ action: "INTAKE_APPROVE", category: data.category, requesterId: session.user.id });
+  const workflowEnabled = await intakeWorkflowReady(prisma);
+  if (!workflowEnabled) throw new ActionError("收案轮次功能尚未启用，无法固定送审所案号");
+  // 向导创建后可能因冲突停在草稿，实际送审时再以持久化的主体和案由复核。
+  if (!data.receivedAt) throw new ActionError("请填写收案日");
+  // 在自动建档前发现重复号码。正式送审与转案仍须再次校验，不预占号码。
+  const firmCaseNo = data.firmCaseNo?.trim();
+  if (firmCaseNo && await prisma.matter.findUnique({ where: { firmCaseNo }, select: { id: true } })) {
+    throw new ActionError("所案号已使用，请核对后重新提交");
+  }
+  // 这里只建草稿。正式送审在 submitIntakeTx 内依据已保存的拟主办、登记人解析路由。
   assertAgencyAllowedForProcedure(data.firstAgency, data.firstProcedureType);
   await assertCauseAllowedForSelection({
     causeId: data.causeId,
@@ -320,17 +348,16 @@ export async function createIntake(input: IntakeCreateInput) {
         select: { id: true, name: true, deletedAt: true }
       });
       if (dup) {
-        throw new Error(
-          dup.deletedAt
-            ? `客户证件号已登记于停用客户「${dup.name}」，请先恢复该客户或在客户档案中合并`
-            : `客户证件号已登记于「${dup.name}」，请在客户栏选择该客户而非重新输入`
-        );
+        throw new ActionError("该证件号码已登记，请选择已有客户或联系管理员核对");
       }
     }
     const newClient = await roleMutation(session.user, "intakes.create", async roleDb => roleDb.client.create({
       data: {
         name,
         type: data.clientType ?? "INDIVIDUAL",
+        formerNames: data.clientType && data.clientType !== "INDIVIDUAL"
+          ? [...new Set((data.clientFormerNames ?? []).map((s) => s.trim()).filter((s) => s.length > 0 && s !== name))]
+          : [],
         idType: normalizedIdNumber ? (intakeIdType ?? undefined) : undefined,
         ...(normalizedIdNumber ? sealIdNumber(normalizedIdNumber) : {}),
         address: data.clientAddress || null,
@@ -359,15 +386,21 @@ export async function createIntake(input: IntakeCreateInput) {
       detail: { name, type: newClient.type, source: "intake" }
     });
   } else if (resolvedClientId) {
-    if (session.user.role === "CUSTOM" && !await prisma.client.count({ where: { id: resolvedClientId, deletedAt: null, ...clientVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions) } })) throw new ActionError("客户不存在或无权选择");
-    const c = await prisma.client.findUnique({
-      where: { id: resolvedClientId },
-      select: { name: true }
+    const c = await prisma.client.findFirst({
+      where: { id: resolvedClientId, deletedAt: null, AND: [clientVisibilityFilter(session.user.id, session.user.role, session.user.rolePermissions, session.user.managerAuthorized)] },
+      select: { name: true, type: true, idType: true, idNumber: true, phone: true, contacts: { where: { isPrimary: true }, select: { name: true } } }
     });
-    resolvedClientName = c?.name ?? null;
-
-    // 已有客户也补一条联系人（如果填了且现有不存在同名联系人）
-    if ((data.contactName?.trim() || data.contactPhone?.trim()) && hasCustomPermission(session.user, "clients.write")) {
+    if (!c) throw new ActionError("客户不存在或无权选择");
+    const number = normalizeIdNumber(decryptIdNumber(c.idNumber));
+    if (c.type !== data.clientType || c.name.trim() !== data.clientName?.trim() ||
+        (number && (number !== normalizeIdNumber(data.clientIdNumber) || (c.idType && c.idType !== data.clientIdType)))) {
+      throw new ActionError("委托方身份与所选客户不一致，请重新选择客户并核对证件信息");
+    }
+    resolvedClientName = c.name;
+    const newContact = data.contactName?.trim()
+      ? !c.contacts.some((contact) => contact.name.trim() === data.contactName?.trim())
+      : data.contactPhone?.trim() && data.contactPhone.trim() !== c.phone?.trim();
+    if (newContact && hasCustomPermission(session.user, "clients.write")) {
       if (session.user.role === "CUSTOM") {
         const scope = scopeFor(session.user, "clients.write");
         if (!scope || !await prisma.client.count({ where: { id: resolvedClientId, ...clientVisibilityFilter(session.user.id, session.user.role, [{ permissionKey: "clients.read", scope }]) } })) throw new ActionError("无权维护此客户的联系人");
@@ -412,9 +445,9 @@ export async function createIntake(input: IntakeCreateInput) {
       ? data.title.trim()
       : generateTitle(resolvedClientName, opposingNames, causeName);
 
-  const workflowEnabled=await intakeWorkflowReady(prisma);
   const created = await approvalTransaction(async roleDb => {
-    if(workflowEnabled){await currentActor(roleDb,session.user.id,"intakes.create");await assertLiveAssignees(roleDb,[data.ownerUserId||session.user.id,...data.coUserIds]);}
+    await currentActor(roleDb, session.user.id, "intakes.create");
+    await assertLiveAssignees(roleDb, [data.ownerUserId || session.user.id, ...data.coUserIds]);
     return roleDb.intake.create({
     data: {
       title: finalTitle,
@@ -422,8 +455,8 @@ export async function createIntake(input: IntakeCreateInput) {
       causeId: data.causeId || null,
       causeFreeText: data.causeFreeText || null,
       description: data.description || null,
-      status: workflowEnabled ? "INTAKE" : "PENDING_CONFIRMATION",
-      receivedAt: data.receivedAt ?? new Date(),
+      status: "INTAKE",
+      receivedAt: data.receivedAt,
 
       clientId: resolvedClientId,
       clientType: data.clientType ?? null,
@@ -439,8 +472,7 @@ export async function createIntake(input: IntakeCreateInput) {
       barFiling: data.barFiling ?? null,
       counterclaim: data.counterclaim ?? false,
 
-      businessType: data.businessType?.trim() || null,
-      serviceScope: data.serviceScope?.trim() || null,
+      ...intakeScopeFields(data),
       deliverables: data.deliverables?.trim() || null,
       counselType: data.counselType?.trim() || null,
       serviceStart: data.serviceStart ?? null,
@@ -457,8 +489,12 @@ export async function createIntake(input: IntakeCreateInput) {
 
       createdById: session.user.id,
       parties: {
-        create: [...(workflowEnabled && data.clientName ? [{role:"CLIENT_PARTY" as const,name:data.clientName,partyType:data.clientType==="INDIVIDUAL"?"NATURAL_PERSON" as const:"COMPANY" as const,ordinal:1,standing:data.ourStanding,idType:(data.clientIdType||undefined),idNumber:data.clientType==="INDIVIDUAL"?data.clientIdNumber:undefined,enterpriseSocialCode:data.clientType!=="INDIVIDUAL"?data.clientIdNumber:undefined,phone:data.contactPhone,address:data.clientAddress,legalRep:data.clientLegalRep,contactName:data.contactName,enterpriseName:data.clientType!=="INDIVIDUAL"?data.clientName:undefined,notes:undefined}] : []),...data.parties].map((p) =>
-          emptyToNull({
+        create: [...(data.clientName ? [{role:"CLIENT_PARTY" as const,name:data.clientName,partyType:clientTypeToPartyType(data.clientType ?? "INDIVIDUAL"),ordinal:1,standing:data.ourStanding,idType:(data.clientIdType||undefined),idNumber:data.clientType==="INDIVIDUAL"?data.clientIdNumber:undefined,enterpriseSocialCode:data.clientType!=="INDIVIDUAL"?data.clientIdNumber:undefined,phone:data.contactPhone,address:data.clientAddress,legalRep:data.clientLegalRep,contactName:data.contactName,enterpriseName:data.clientType!=="INDIVIDUAL"?data.clientName:undefined,formerNames:data.clientType&&data.clientType!=="INDIVIDUAL"?[...new Set((data.clientFormerNames??[]).map(s=>s.trim()).filter(s=>s.length>0&&s!==(data.clientName??"").trim()))]:[],notes:undefined}] : []),...data.parties].map((p) => {
+          const cleanFormer =
+            p.partyType === "NATURAL_PERSON"
+              ? []
+              : [...new Set((p.formerNames ?? []).map((s) => s.trim()).filter((s) => s.length > 0 && s !== p.name.trim()))];
+          return emptyToNull({
             role: p.role,
             standing: p.standing ?? null,
             ordinal: p.ordinal,
@@ -473,9 +509,10 @@ export async function createIntake(input: IntakeCreateInput) {
             contactName: p.contactName,
             enterpriseSocialCode: p.enterpriseSocialCode ? p.enterpriseSocialCode.trim().toUpperCase() : p.enterpriseSocialCode,
             enterpriseName: p.enterpriseName,
+            ...(cleanFormer.length > 0 ? { formerNames: cleanFormer } : {}),
             notes: p.notes
-          })
-        )
+          });
+        })
       }
     }
   });
@@ -489,20 +526,10 @@ export async function createIntake(input: IntakeCreateInput) {
     detail: {
       title: created.title,
       category: created.category,
+      firmCaseNo: data.firmCaseNo || null,
       autoTitle: !data.title,
       autoClient: !!resolvedClientName && !data.clientId
     }
-  });
-
-  if(!workflowEnabled) await notifyRoleApprovers({
-    roles: ["PRINCIPAL_LAWYER"],
-    excludeUserId: session.user.id,
-    title: "新的案件审批待处理",
-    content: `${session.user.name ?? "有用户"} 提交了案件审批：${created.title}`,
-    href: `/intakes/${created.id}`,
-    refType: "Intake",
-    refId: created.id,
-    priority: "HIGH"
   });
 
   revalidatePath("/intakes");
@@ -516,15 +543,35 @@ export async function declineIntake(input: DeclineIntakeInput) {
   const data = declineIntakeSchema.parse(input);
 
   await approvalTransaction(async tx => {
-    await assertApprovalItem(session.user.id, "INTAKE_APPROVE", data.id, tx);
-    await assertNoOpenIntakeUrgency(tx,data.id);
-  await tx.intake.update({
-    where: { id: data.id, status: "PENDING_CONFIRMATION" },
-    data: {
-      status: "DECLINED",
-      declinedReason: data.reason
+    const approvalRequestId = await latestIntakeApprovalRequestId(tx, data.id);
+    if (approvalRequestId) {
+      const res = await decideApprovalStepTx(tx, {
+        approvalRequestId,
+        userId: session.user.id,
+        decision: "REJECT",
+        note: data.reason
+      });
+      await notifyApprovalUsersTx(tx, {
+        userIds: [res.requesterId, ...res.cancelledAssigneeIds],
+        excludeUserId: session.user.id,
+        title: "收案申请未通过（不接案）",
+        content: `${res.title} · 原因：${data.reason}`,
+        href: `/approvals?type=INTAKE_APPROVE&id=${data.id}`,
+        refType: "Intake",
+        refId: data.id,
+        priority: "HIGH"
+      });
+    } else {
+      await assertApprovalItem(session.user.id, "INTAKE_APPROVE", data.id, tx);
     }
-  });
+    await assertNoOpenIntakeUrgency(tx,data.id);
+    await tx.intake.update({
+      where: { id: data.id, status: "PENDING_CONFIRMATION" },
+      data: {
+        status: "DECLINED",
+        declinedReason: data.reason
+      }
+    });
     const attachments = await tx.document.findMany({ where: { intakeId: data.id, deletedAt: null }, select: { id: true } });
     await approvalAudit(tx, session.user.id, "INTAKE_DECLINE", data.id, { reason: data.reason, attachmentIds: attachments.map(d => d.id) });
   });
@@ -533,6 +580,7 @@ export async function declineIntake(input: DeclineIntakeInput) {
   revalidatePath("/intakes");
   revalidatePath("/approvals");
   revalidatePath(`/intakes/${data.id}`);
+  revalidatePath("/conflicts");
   revalidatePath("/matters");
   return { ok: true };
 }
@@ -568,14 +616,34 @@ export async function markIntakeNeedsRevision(input: { id: string; reason: strin
   if (!input.reason.trim()) throw new ActionError("请填写补正原因");
 
   await approvalTransaction(async tx => {
-    await assertApprovalItem(session.user.id, "INTAKE_APPROVE", input.id, tx);
-  await tx.intake.update({
-    where: { id: input.id, status: "PENDING_CONFIRMATION" },
-    data: {
-      status: "NEEDS_REVISION",
-      declinedReason: input.reason
+    const approvalRequestId = await latestIntakeApprovalRequestId(tx, input.id);
+    if (approvalRequestId) {
+      const res = await decideApprovalStepTx(tx, {
+        approvalRequestId,
+        userId: session.user.id,
+        decision: "RETURN",
+        note: input.reason
+      });
+      await notifyApprovalUsersTx(tx, {
+        userIds: [res.requesterId, ...res.cancelledAssigneeIds],
+        excludeUserId: session.user.id,
+        title: "收案申请已退回补正",
+        content: `${res.title} · 补正意见：${input.reason.trim()}`,
+        href: `/intakes/${input.id}`,
+        refType: "Intake",
+        refId: input.id,
+        priority: "HIGH"
+      });
+    } else {
+      await assertApprovalItem(session.user.id, "INTAKE_APPROVE", input.id, tx);
     }
-  });
+    await tx.intake.update({
+      where: { id: input.id, status: "PENDING_CONFIRMATION" },
+      data: {
+        status: "NEEDS_REVISION",
+        declinedReason: input.reason
+      }
+    });
     const attachments = await tx.document.findMany({ where: { intakeId: input.id, deletedAt: null }, select: { id: true } });
     await approvalAudit(tx, session.user.id, "INTAKE_NEEDS_REVISION", input.id, { reason: input.reason.trim(), attachmentIds: attachments.map(d => d.id) });
   });
@@ -589,73 +657,66 @@ export async function markIntakeNeedsRevision(input: { id: string; reason: strin
 }
 
 /** v0.14: 律师补完材料后重新提交（NEEDS_REVISION → PENDING_CONFIRMATION） */
-export async function resubmitIntake(id: string) {
+export async function resubmitIntake(id: string, firmCaseNo?: string) {
   const session = await requireSession("matters.write");
   if(await intakeWorkflowReady(prisma)){
-    await approvalTransaction(db=>submitIntakeTx(db,session.user.id,id));
-    await notifyRoleApprovers({roles:["PRINCIPAL_LAWYER"],excludeUserId:session.user.id,title:"收案已送审",content:"新的收案轮次已固定，请复核",href:`/intakes/${id}`,refType:"Intake",refId:id,priority:"HIGH"});
-    revalidatePath(`/intakes/${id}`);revalidatePath('/approvals');revalidatePath('/matters');return {ok:true};
-  }
-  const intake = await prisma.intake.findUnique({
-    where: { id },
-    select: { status: true, title: true, createdById: true, ownerUserId: true, declinedReason: true }
-  });
-  if (!intake) throw new ActionError("收案不存在");
-  if (intake.createdById !== session.user.id && intake.ownerUserId !== session.user.id) throw new ActionError("仅申请人或主办可重新提交");
-  await requireApprovalRoute(await approvalContextFor("INTAKE_APPROVE", id));
-  if (intake.status !== "NEEDS_REVISION") throw new ActionError("只有待补正状态可重新提交");
-
-  await roleMutation(session.user, "matters.write", async roleDb => roleDb.intake.update({
-    where: { id, status: "NEEDS_REVISION" },
-    data: {
-      status: "PENDING_CONFIRMATION",
-      declinedReason: null
+    const res = await approvalTransaction(db=>submitIntakeTx(db,session.user.id,id,firmCaseNo),true).catch(async error=>{
+      if(error instanceof EarlierIntakeError && hasCustomPermission(session.user,"intakes.create")){
+        // 送审已回滚。用数据库中保存的主体执行正式复检，不能把新命中并入旧结论。
+        const { runCheckAndSave }=await import("@/server/conflicts/actions");
+        await runCheckAndSave({intakeId:id,queries:error.queries});
+        return {ok:false as const, message:"已有相关收案先行送审，本次未提交。已重新检索，请核对最新结果"};
+      }
+      throw error;
+    });
+    if ("message" in res) return res;
+    if (res.unified) {
+      await approvalTransaction(async (tx) => {
+        await notifyApprovalUsersTx(tx, {
+          userIds: res.activeAssigneeIds,
+          excludeUserId: session.user.id,
+          title: "收案已送审",
+          content: "新的收案轮次已固定，请复核",
+          href: `/approvals?type=INTAKE_APPROVE&id=${id}`,
+          refType: "Intake",
+          refId: id,
+          priority: "HIGH"
+        });
+      });
+    } else {
+      await notifyRoleApprovers({roles:["PRINCIPAL_LAWYER"],excludeUserId:session.user.id,title:"收案已送审",content:"新的收案轮次已固定，请复核",href:`/intakes/${id}`,refType:"Intake",refId:id,priority:"HIGH"});
     }
-  }));
-
-  await audit({
-    userId: session.user.id,
-    action: "INTAKE_RESUBMIT",
-    targetType: "Intake",
-    targetId: id,
-    detail: { note: intake.declinedReason ? `前次补正意见（原记录）：${intake.declinedReason}` : "" }
-  });
-
-  await notifyRoleApprovers({
-    roles: ["PRINCIPAL_LAWYER"],
-    excludeUserId: session.user.id,
-    title: "案件审批已重新提交",
-    content: `${session.user.name ?? "有用户"} 重新提交了案件审批：${intake.title}`,
-    href: `/intakes/${id}`,
-    refType: "Intake",
-    refId: id,
-    priority: "HIGH"
-  });
-
-  revalidatePath("/intakes");
-  revalidatePath("/approvals");
-  revalidatePath(`/intakes/${id}`);
-  revalidatePath("/matters");
-  return { ok: true };
+    revalidatePath(`/intakes/${id}`);revalidatePath('/approvals');revalidatePath('/matters');return {ok:true as const};
+  }
+  throw new ActionError("收案轮次功能尚未启用，无法固定送审所案号");
 }
 
 /** 转 Matter：把 intake 上的全部字段铺到 Matter / 首程序 / 程序当事人 / Billing / MatterMember / Document */
 export async function convertIntakeToMatter(intakeId: string, note?: string) {
   const session = await requireSession("approval");
-  await assertApprovalItem(session.user.id, "INTAKE_APPROVE", intakeId);
+  const preApprovalRequestId = await latestIntakeApprovalRequestId(prisma, intakeId);
+  if (preApprovalRequestId) {
+    if (!(await canUserActOnApprovalRequest(session.user.id, preApprovalRequestId))) {
+      throw new ActionError("当前未轮到你审批，或你已处理此步骤");
+    }
+  } else {
+    await assertApprovalItem(session.user.id, "INTAKE_APPROVE", intakeId);
+  }
   const intake = await prisma.intake.findUnique({
     where: { id: intakeId },
     include: {
       client: true,
       parties: true,
       conflictChecks: {
-        orderBy: { checkedAt: "desc" },
+        orderBy: [{ checkedAt: "desc" }, { id: "desc" }],
         take: 1,
         select: {
+          id: true,
           conclusion: true,
           note: true,
           queryPayload: true,
-          hits: { select: { severity: true } }
+          checkedAt: true,
+          hits: { select: { severity: true, targetType:true, targetId:true } }
         }
       },
       documents: { select: { id: true } }
@@ -663,11 +724,17 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
   });
   if (!intake) throw new ActionError("Intake 不存在");
   if (intake.status !== "PENDING_CONFIRMATION") throw new ActionError("仅待审批收案可转为正式案件");
+  const latest = intake.conflictChecks[0];
+  if(latest) latest.hits=await currentHits(prisma,latest.hits,latest.checkedAt);
   assertConflictReviewAllowsConversion(intake);
-
-  const { generateInternalCode, generateFirmCaseNo } = await import("@/server/matters/code-generator");
-  const internalCode = await generateInternalCode(intake.category);
-  const firmCaseNo = await generateFirmCaseNo(intake.category);
+  // P2 分级审批：HIGH/BLOCKING 命中转正式案件须有有效书面豁免（复核人资格实时复核）
+  await assertHighRiskWaiverTx(prisma, intake.conflictChecks[0].id);
+  const conversionGate = await readWaiverGate(prisma, intake.conflictChecks[0].id);
+  const intakeWaivers =
+    conversionGate.hits.length > 0 && (prisma as unknown as { conflictWaiver?: { findMany?: unknown } }).conflictWaiver?.findMany
+      ? await prisma.conflictWaiver.findMany({ where: { checkId: intake.conflictChecks[0].id } })
+      : [];
+  const hasWrittenWaiver = intakeWaivers.some(w => (w.kind ?? "WAIVER") === "WAIVER" && (!w.hitId || conversionGate.hits.some(h=>h.id===w.hitId)));
 
   // 首程序类型：优先用 intake 选的，缺失按案件类别推断
   const firstProcedureType =
@@ -685,17 +752,51 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
   });
 
   const matter = await approvalTransaction(async (tx) => {
-    await assertApprovalItem(session.user.id, "INTAKE_APPROVE", intakeId, tx);
-    await assertIntakeConvertible(tx,intakeId);
+    const approvalRequestId = await latestIntakeApprovalRequestId(tx, intakeId);
+    if (approvalRequestId) {
+      const res = await decideApprovalStepTx(tx, {
+        approvalRequestId,
+        userId: session.user.id,
+        decision: "APPROVE",
+        note
+      });
+      if (res.outcome === "STEP_PARTIAL" || res.outcome === "STEP_ADVANCED") {
+        await approvalAudit(tx, session.user.id, "INTAKE_APPROVE", intakeId, {
+          note: note?.trim().slice(0, 500) ?? "",
+          stepOrder: res.stepOrder,
+          pendingNextStep: true,
+          attachmentIds: intake.documents.map(d => d.id)
+        });
+        if (res.nextAssigneeIds.length) {
+          await notifyApprovalUsersTx(tx, {
+            userIds: res.nextAssigneeIds,
+            excludeUserId: session.user.id,
+            title: "收案审批已流转至您处理",
+            content: `${intake.title}`,
+            href: `/approvals?type=INTAKE_APPROVE&id=${intakeId}`,
+            refType: "Intake",
+            refId: intakeId,
+            priority: "HIGH"
+          });
+        }
+        return null;
+      }
+    } else {
+      await assertApprovalItem(session.user.id, "INTAKE_APPROVE", intakeId, tx);
+    }
+    const { generateInternalCode, generateFirmCaseNo } = await import("@/server/matters/code-generator");
+    const firmCaseNo = await assertIntakeConvertible(tx,intakeId) || await generateFirmCaseNo(intake.category);
+    const internalCode = await generateInternalCode(intake.category);
     await tx.intake.update({ where: { id: intakeId, status: "PENDING_CONFIRMATION", updatedAt: intake.updatedAt }, data: { status: "CONVERTED" } });
     await approvalAudit(tx, session.user.id, "INTAKE_APPROVE", intakeId, { note: note?.trim().slice(0, 500) ?? "", attachmentIds: intake.documents.map(d => d.id) });
-    const ownerId = intake.ownerUserId ?? session.user.id;
+    const ownerId = intake.ownerUserId ?? intake.createdById;
 
     const m = await tx.matter.create({
       data: {
         internalCode,
         firmCaseNo,
         title: intake.title,
+        ...(hasWrittenWaiver ? { teamAccessRestricted: true } : {}),
         category: intake.category,
         ownerId,
         registeredById: intake.createdById,
@@ -755,6 +856,9 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
           contactName: intake.contactName,
           enterpriseSocialCode: intake.client.type === "INDIVIDUAL" ? null : (decryptIdNumber(intake.client.idNumber) || null),
           enterpriseName: intake.client.type === "INDIVIDUAL" ? null : intake.client.name,
+          ...(intake.client.type !== "INDIVIDUAL" && (intake.client as { formerNames?: string[] }).formerNames?.length
+            ? { formerNames: (intake.client as { formerNames: string[] }).formerNames }
+            : {}),
           notes: "由收案委托方自动带入首程序"
         },
         select: { id: true }
@@ -783,6 +887,9 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
           contactName: p.contactName,
           enterpriseSocialCode: p.enterpriseSocialCode,
           enterpriseName: p.enterpriseName,
+          ...(p.partyType !== "NATURAL_PERSON" && (p as { formerNames?: string[] }).formerNames?.length
+            ? { formerNames: (p as { formerNames: string[] }).formerNames }
+            : {}),
           notes: p.notes
         },
         select: { id: true }
@@ -844,16 +951,13 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
         });
     }
 
-    // 把 Intake 上传的合同回填 matterId（保留 intakeId 溯源），并归入首程序的第一个环节
-    // （2026-09-16 用户确认：委托代理合同等收案材料应直接出现在「代理授权 / 委托手续」环节，而不是只在总览可见）
+    // 把 Intake 上传的合同回填 matterId（保留 intakeId 溯源）
     if (intake.documents.length > 0) {
-      const firstStageName = defaultStageNamesForProcedure(firstProcedureType)[0] ?? null;
       await tx.document.updateMany({
         where: { intakeId: intake.id },
         data: {
           matterId: m.id,
-          procedureId: firstProcedure.id,
-          ...(firstStageName ? { tags: { push: `阶段:${firstStageName}` } } : {})
+          procedureId: firstProcedure.id
         }
       });
     }
@@ -866,7 +970,7 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
     await recordTimelineEvent(tx, {
         matterId: m.id,
         eventType: "MATTER_CREATED",
-        title: `案件已创建（来自 Intake）`,
+        title: "案件已创建（来自收案）",
         occurredAt: new Date()
       });
 
@@ -874,21 +978,30 @@ export async function convertIntakeToMatter(intakeId: string, note?: string) {
     await seedDefaultFolders(tx, m.id, intake.category);
 
     await transferIntakeUrgency(tx,intake.id,m.id);
-    if(await intakeWorkflowReady(tx))await recordMatterReviewTx(tx,session.user.id,m.id,`承接收案审批已复核的主体与范围。${intake.conflictChecks[0]?.note??""}`);
+    // 案件动态复核的检索记录带入收案检索已签核的豁免：否则该记录有 HIGH/BLOCKING 命中却无豁免，
+    // 承接门禁（新增程序/委托合同/补充协议）立即锁死且案件页无入口签核
+    if(await intakeWorkflowReady(tx))await recordMatterReviewTx(tx,session.user.id,m.id,`承接收案审批已复核的主体与范围。${intake.conflictChecks[0]?.note??""}`,intake.conflictChecks[0].id);
     return m;
   });
+
+  if (!matter) {
+    revalidatePath("/intakes");
+    revalidatePath("/approvals");
+    revalidatePath(`/intakes/${intake.id}`);
+    return { ok: true, pendingNextStep: true };
+  }
 
   await audit({
     userId: session.user.id,
     action: "INTAKE_CONVERT",
     targetType: "Intake",
     targetId: intake.id,
-    detail: { matterId: matter.id, internalCode }
+    detail: { matterId: matter.id, internalCode: matter.internalCode }
   });
 
   revalidatePath("/intakes");
   revalidatePath("/approvals");
   revalidatePath(`/intakes/${intake.id}`);
   revalidatePath("/matters");
-  return { ok: true, matterId: matter.id, internalCode };
+  return { ok: true, matterId: matter.id, internalCode: matter.internalCode };
 }

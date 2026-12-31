@@ -6,7 +6,7 @@ import type { ExternalCallStats } from "@/server/settings/external-call-stats";
 import { formatDateTime } from "@/lib/utils";
 
 const SERVICE_CN: Record<string, string> = {
-  "ai-chat": "AI 对话（审查/草拟/解析/案由）",
+  "ai-chat": "AI 对话（解析/案由推荐）",
   "ai-vision": "AI 视觉识别",
   yuandian: "元典开放平台",
   "sms-ai": "短信 AI 解析"
@@ -22,7 +22,7 @@ export function ExternalCallStatsCard({ stats }: { stats: ExternalCallStats }) {
       </p>
 
       {stats.totalCalls === 0 ? (
-        <p className="mt-3 text-[12.5px] text-muted-foreground">暂无调用记录——使用 AI 审查、识别或元典检索后这里会出现统计。</p>
+        <p className="mt-3 text-[12.5px] text-muted-foreground">暂无调用记录——使用 AI 识别、解析或元典连接测试后这里会出现统计。</p>
       ) : (
         <>
           <div className="mt-3 grid grid-cols-3 gap-3 text-center">

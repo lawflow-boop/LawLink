@@ -1,3 +1,4 @@
+import { matterExportFilter } from "@/lib/permissions";
 /**
  * M-3c（2026-09-20 D 批）：在办案件单案打包导出——把归档 ZIP 的打包能力开放给未归档案件，
  * 满足「律师离所/换系统时数据带得走」（PRD 设计原则 6）。同结构：manifest.json（当次固定清单）
@@ -25,9 +26,9 @@ function safeName(s: string): string {
   return s.replace(/[\\/:*?"<>|]/g, "_").trim();
 }
 
-export async function buildMatterBundle(matterId: string, userId: string): Promise<{ buffer: Buffer; fileName: string; checksum: string; size: number }> {
-  const matter = await prisma.matter.findUnique({
-    where: { id: matterId, deletedAt: null },
+export async function buildMatterBundle(matterId: string, user: Parameters<typeof matterExportFilter>[0]): Promise<{ buffer: Buffer; fileName: string; checksum: string; size: number }> {
+  const matter = await prisma.matter.findFirst({
+    where: { id: matterId, ...matterExportFilter(user) },
     select: { internalCode: true, title: true, status: true, createdAt: true, notes: true }
   });
   if (!matter) throw new ActionError("案件不存在");
@@ -53,7 +54,7 @@ export async function buildMatterBundle(matterId: string, userId: string): Promi
   const manifest = {
     kind: "matter-live-bundle",
     exportedAt: new Date().toISOString(),
-    exportedBy: userId,
+    exportedBy: user.id,
     matter: { internalCode: matter.internalCode, title: matter.title, status: matter.status, createdAt: matter.createdAt, notes: matter.notes },
     finance: finance[0] ? { contractTotal: Number(finance[0].contractTotal ?? 0), received: Number(finance[0].received ?? 0), receivableOutstanding: Number(finance[0].outstanding ?? 0) } : null,
     documents: documents.map(d => ({ name: d.name, category: d.category, mimeType: d.mimeType, size: d.size, sha256: d.sha256, createdAt: d.createdAt })),

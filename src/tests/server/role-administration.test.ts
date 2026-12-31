@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const { db, session, requireAdmin } = vi.hoisted(() => ({ session: { user: { id: "admin", role: "LAWYER", systemRole: "SUPER_ADMIN" } }, requireAdmin: vi.fn(), db: {
-  user: { findUnique: vi.fn(), updateMany: vi.fn() }, systemSetting: { findUnique: vi.fn(), upsert: vi.fn() }, roleDefinition: { findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+  user: { count: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() }, systemSetting: { findUnique: vi.fn(), upsert: vi.fn() }, roleDefinition: { findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
   rolePermission: { deleteMany: vi.fn(), createMany: vi.fn() }, auditLog: { create: vi.fn() },
 } }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -13,8 +13,19 @@ vi.mock("@/lib/approvals/service", () => ({ approvalTransaction: async (fn: (tx:
 import { saveRoleDefinition, saveBuiltinRolePresentation } from "@/server/roles/actions";
 const id = "cmrolescustomverification1";
 const values = { name: "档案专员", description: "", active: true, permissions: [{ permissionKey: "express.manage", scope: "OWN" as const }] };
-beforeEach(() => { vi.resetAllMocks(); requireAdmin.mockResolvedValue(session); db.user.findUnique.mockResolvedValue({ systemRole: "SUPER_ADMIN", active: true }); db.user.updateMany.mockResolvedValue({ count: 2 }); db.roleDefinition.create.mockResolvedValue({ id }); db.roleDefinition.update.mockResolvedValue({ id }); });
+beforeEach(() => { vi.resetAllMocks(); db.user.count.mockResolvedValue(1); db.user.findMany.mockResolvedValue([]); requireAdmin.mockResolvedValue(session); db.user.findUnique.mockResolvedValue({ systemRole: "SUPER_ADMIN", active: true }); db.user.updateMany.mockResolvedValue({ count: 2 }); db.roleDefinition.create.mockResolvedValue({ id }); db.roleDefinition.update.mockResolvedValue({ id }); });
 describe("角色管理授权、并发和审计", () => {
+  it("停用岗位会导致无有效系统管理员时，整笔配置变更失败", async () => {
+    db.roleDefinition.findUnique.mockResolvedValue({ id, version: 2, active: true, permissions: [] });
+    db.user.count.mockResolvedValue(0);
+    await expect(saveRoleDefinition({ ...values, id, version: 2, active: false })).rejects.toThrow("保留至少一个有效");
+    expect(db.user.count).toHaveBeenCalledWith({ where: expect.objectContaining({
+      systemRole: "SUPER_ADMIN", active: true, AND: expect.arrayContaining([
+        { OR: [{ role: { not: "CUSTOM" } }, { roleDefinition: { active: true } }] },
+        { OR: [{ totpEnforced: false }, { totpEnabled: true }] }
+      ])
+    }) });
+  });
   it("普通角色不能新增或改角色", async () => { requireAdmin.mockRejectedValueOnce(new Error("仅系统超级管理员可以执行此操作")); await expect(saveRoleDefinition(values)).rejects.toThrow("超级管理员"); expect(db.roleDefinition.create).not.toHaveBeenCalled(); });
   it("管理员在事务开始前被撤权则不保存", async () => { db.user.findUnique.mockResolvedValue({ systemRole: "NONE", active: true }); await expect(saveRoleDefinition(values)).rejects.toThrow("已失效"); expect(db.rolePermission.deleteMany).not.toHaveBeenCalled(); });
   it("新角色与固定权限配置同事务保存，审计只含配置和影响人数", async () => { await saveRoleDefinition(values); expect(db.roleDefinition.create).toHaveBeenCalledWith({ data: { name: "档案专员", normalizedName: "档案专员", description: "", active: true } }); expect(db.rolePermission.createMany).toHaveBeenCalledWith({ data: [{ roleId: id, permissionKey: "express.manage", scope: "OWN" }] }); expect(db.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: "ROLE_DEFINITION_SAVE", targetId: id, detail: expect.objectContaining({ affectedUsers: 2 }) }) })); });

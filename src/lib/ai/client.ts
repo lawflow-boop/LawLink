@@ -27,7 +27,7 @@ export interface AiChatOptions {
   maxTokens?: number;
   temperature?: number;
   timeoutMs?: number;
-  logAction?: string; // 外部调用台账的业务动作名（如 review-document）
+  logAction?: string; // 外部调用台账的业务动作名（如 parse-pleading）
   /**
    * 发起人 id，落 ExternalCallLog.userId（第八轮体检）。
    * 此前全部 AI 路径都不传，台账那一列恒为 null——台账只能回答「系统某时刻调了一次

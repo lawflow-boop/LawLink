@@ -27,6 +27,8 @@ const CIVIL_CODE_URL = "https://www.moj.gov.cn/pub/sfbgw/zwgkztzl/2025nianzhuant
 const CPL_URL = "https://ydzk.chineselaw.com/zxt/statuteDetail/detailPage/f1b65a4dca3d6472206978435e2ea215";
 const EVIDENCE_RULES_URL = "https://ipc.court.gov.cn";
 
+export type V49RuleRoll = "YES" | "NO" | "CUSTODY";
+
 type RuleSeed = {
   code: string;
   name: string;
@@ -41,6 +43,10 @@ type RuleSeed = {
   applicableCategories: MatterCategory[];
   remindDays: number;
   sortOrder: number;
+  /** 结构化起算键：有明确文书送达起算映射的规则填起算键；需补录生效/履行期/采取日/知悉日或法院通知个案指定的保持 null */
+  triggerKey: string | null;
+  /** 节假日顺延策略（民诉法第 85 条、民法典第 203 条、行诉法第 101 条：YES） */
+  roll: V49RuleRoll;
 };
 
 const P24_CODES = new Set(["CIVIL_LIMITATION_GENERAL", "CIVIL_LIMITATION_MAX", "EVIDENCE_DEADLINE_FIRST", "EVIDENCE_DEADLINE_SECOND"]);
@@ -59,7 +65,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["FIRST_INSTANCE", "REMAND_FIRST"],
     applicableCategories: ["CIVIL_COMMERCIAL"],
     remindDays: 7,
-    sortOrder: 10
+    sortOrder: 10,
+    triggerKey: "JUDGMENT_SERVED",
+    roll: "YES"
   },
   {
     code: "CIVIL_APPEAL_RULING",
@@ -74,7 +82,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["FIRST_INSTANCE", "REMAND_FIRST"],
     applicableCategories: ["CIVIL_COMMERCIAL"],
     remindDays: 5,
-    sortOrder: 20
+    sortOrder: 20,
+    triggerKey: "RULING_SERVED",
+    roll: "YES"
   },
   {
     code: "CIVIL_DEFENSE_FIRST",
@@ -89,7 +99,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["FIRST_INSTANCE", "REMAND_FIRST"],
     applicableCategories: ["CIVIL_COMMERCIAL"],
     remindDays: 7,
-    sortOrder: 30
+    sortOrder: 30,
+    triggerKey: "COMPLAINT_COPY_RECEIVED",
+    roll: "YES"
   },
   {
     code: "CIVIL_DEFENSE_SECOND",
@@ -104,7 +116,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["SECOND_INSTANCE", "REMAND_SECOND"],
     applicableCategories: ["CIVIL_COMMERCIAL"],
     remindDays: 7,
-    sortOrder: 40
+    sortOrder: 40,
+    triggerKey: "APPEAL_COPY_RECEIVED",
+    roll: "YES"
   },
   {
     code: "CIVIL_JURISDICTION_OBJECTION",
@@ -119,7 +133,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["FIRST_INSTANCE", "REMAND_FIRST"],
     applicableCategories: ["CIVIL_COMMERCIAL"],
     remindDays: 7,
-    sortOrder: 50
+    sortOrder: 50,
+    triggerKey: "COMPLAINT_COPY_RECEIVED",
+    roll: "YES"
   },
   {
     code: "CIVIL_RETRIAL_APPLY",
@@ -135,7 +151,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["FIRST_INSTANCE", "SECOND_INSTANCE", "REMAND_FIRST", "REMAND_SECOND"],
     applicableCategories: ["CIVIL_COMMERCIAL"],
     remindDays: 30,
-    sortOrder: 60
+    sortOrder: 60,
+    triggerKey: null,
+    roll: "YES"
   },
   {
     code: "CIVIL_ENFORCEMENT_APPLY",
@@ -159,7 +177,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     ],
     applicableCategories: ["CIVIL_COMMERCIAL", "COMMERCIAL_ARBITRATION", "LABOR_ARBITRATION"],
     remindDays: 60,
-    sortOrder: 70
+    sortOrder: 70,
+    triggerKey: null,
+    roll: "YES"
   },
   {
     code: "PRE_LITIGATION_PRESERVATION_SUE",
@@ -174,7 +194,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: [],
     applicableCategories: ["CIVIL_COMMERCIAL", "COMMERCIAL_ARBITRATION", "LABOR_ARBITRATION"],
     remindDays: 10,
-    sortOrder: 80
+    sortOrder: 80,
+    triggerKey: null,
+    roll: "YES"
   },
   {
     code: "ARBITRATION_SET_ASIDE_APPLY",
@@ -191,7 +213,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["COMMERCIAL_ARBITRATION", "ARBITRATION_SET_ASIDE"],
     applicableCategories: ["CIVIL_COMMERCIAL", "COMMERCIAL_ARBITRATION"],
     remindDays: 15,
-    sortOrder: 90
+    sortOrder: 90,
+    triggerKey: "AWARD_RECEIVED",
+    roll: "YES"
   },
   {
     code: "LABOR_ARBITRATION_SUE",
@@ -208,7 +232,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["LABOR_ARBITRATION"],
     applicableCategories: ["CIVIL_COMMERCIAL", "LABOR_ARBITRATION"],
     remindDays: 7,
-    sortOrder: 100
+    sortOrder: 100,
+    triggerKey: "AWARD_RECEIVED",
+    roll: "YES"
   },
   {
     code: "ADMIN_APPEAL_JUDGMENT",
@@ -224,7 +250,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["FIRST_INSTANCE", "REMAND_FIRST"],
     applicableCategories: ["ADMINISTRATIVE"],
     remindDays: 7,
-    sortOrder: 110
+    sortOrder: 110,
+    triggerKey: "JUDGMENT_SERVED",
+    roll: "YES"
   },
   {
     code: "ADMIN_APPEAL_RULING",
@@ -240,7 +268,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["FIRST_INSTANCE", "REMAND_FIRST"],
     applicableCategories: ["ADMINISTRATIVE"],
     remindDays: 5,
-    sortOrder: 120
+    sortOrder: 120,
+    triggerKey: "RULING_SERVED",
+    roll: "YES"
   },
   {
     code: "CIVIL_LIMITATION_GENERAL",
@@ -256,7 +286,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: [],
     applicableCategories: ["CIVIL_COMMERCIAL", "COMMERCIAL_ARBITRATION"],
     remindDays: 60,
-    sortOrder: 130
+    sortOrder: 130,
+    triggerKey: null,
+    roll: "YES"
   },
   {
     code: "CIVIL_LIMITATION_MAX",
@@ -272,7 +304,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: [],
     applicableCategories: ["CIVIL_COMMERCIAL", "COMMERCIAL_ARBITRATION"],
     remindDays: 90,
-    sortOrder: 140
+    sortOrder: 140,
+    triggerKey: null,
+    roll: "YES"
   },
   {
     code: "EVIDENCE_DEADLINE_FIRST",
@@ -288,7 +322,9 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["FIRST_INSTANCE", "REMAND_FIRST"],
     applicableCategories: ["CIVIL_COMMERCIAL"],
     remindDays: 3,
-    sortOrder: 150
+    sortOrder: 150,
+    triggerKey: null,
+    roll: "YES"
   },
   {
     code: "EVIDENCE_DEADLINE_SECOND",
@@ -304,9 +340,27 @@ export const deadlineRuleSeeds: RuleSeed[] = [
     applicableProcedures: ["SECOND_INSTANCE", "REMAND_SECOND"],
     applicableCategories: ["CIVIL_COMMERCIAL"],
     remindDays: 3,
-    sortOrder: 160
+    sortOrder: 160,
+    triggerKey: null,
+    roll: "YES"
   }
 ];
+
+/**
+ * 仅对既有 v49 规则定向写入 trigger_key 与 roll 两列，绝对不触碰
+ * verifiedAt、enabled 及任何原有业务字段（名称、期间、依据、适用程序与类别、提醒天数等）。
+ */
+export async function backfillV49TriggerMappings(prisma: Pick<PrismaClient, "deadlineRule">) {
+  for (const rule of deadlineRuleSeeds) {
+    await prisma.deadlineRule.updateMany({
+      where: { code: rule.code },
+      data: {
+        triggerKey: rule.triggerKey,
+        roll: rule.roll
+      }
+    });
+  }
+}
 
 export async function seedV49DeadlineRules(prisma: PrismaClient) {
   for (const rule of deadlineRuleSeeds) {
@@ -325,13 +379,18 @@ export async function seedV49DeadlineRules(prisma: PrismaClient) {
       applicableCategories: rule.applicableCategories,
       remindDays: rule.remindDays,
       isBuiltIn: true,
-      sortOrder: rule.sortOrder
+      sortOrder: rule.sortOrder,
+      triggerKey: rule.triggerKey,
+      roll: rule.roll
     };
     await prisma.deadlineRule.upsert({
       where: { code: rule.code },
       create: { code: rule.code, ...data },
-      // 内置规则升级时覆盖内容，但保留律所自己改过的 enabled 开关
-      update: data
+      // 既有库仅定向同步 triggerKey / roll，绝不覆盖 verifiedAt、enabled 或原有业务字段
+      update: {
+        triggerKey: rule.triggerKey,
+        roll: rule.roll
+      }
     });
   }
   console.log(`✓ v0.49 法定期限规则 ${deadlineRuleSeeds.length} 条（核验日期 ${VERIFIED_AT.toISOString().slice(0, 10)}）`);

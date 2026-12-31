@@ -466,3 +466,34 @@ export function FilterChipStatic({ label, value, on, onClear, children }: { labe
     </span>
   );
 }
+
+/* ---------------- 案类与审批事项单字方印 ---------------- */
+export function SealMark({
+  glyph,
+  tone = "slate",
+  dot = false,
+  size = "md",
+  title,
+  className
+}: {
+  glyph: string;
+  tone?: MoanTone;
+  /** 右上角逾期/阻断风险微红点 */
+  dot?: boolean;
+  size?: "md" | "sm";
+  title?: string;
+  className?: string;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      data-seal-glyph={glyph}
+      data-seal-tone={tone}
+      title={title}
+      className={cn("mo-seal-mark", `tone-${tone}`, size === "sm" && "mo-seal-mark-sm", className)}
+    >
+      {glyph}
+      {dot ? <span className="mo-seal-dot" /> : null}
+    </span>
+  );
+}

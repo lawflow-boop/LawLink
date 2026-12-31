@@ -1,5 +1,5 @@
 /** 批准与执行终止是不同事实，原批准不被覆盖。 */
-import {randomUUID} from 'node:crypto';import {Prisma} from '@prisma/client';import {z} from 'zod';import {canApproveItem,canExecuteInvoice,approvalAudit} from '@/lib/approvals/service';import {resolveRoleUser} from '@/lib/roles/service';
+import {randomUUID} from 'node:crypto';import {Prisma} from '@prisma/client';import {z} from 'zod';import {canApproveItem,canExecuteInvoice,approvalAudit} from '@/lib/approvals/service';import {isUnifiedApprovalEnabled} from '@/lib/approvals/engine';import {canUserStampSealUnified,hasUserDecidedApprovalRequest} from '@/server/approvals/runtime';import {resolveRoleUser} from '@/lib/roles/service';
 import { ActionError } from "@/lib/action-error";
 export type ExecutionKind='INVOICE'|'SEAL';
 export async function terminationReady(db:Prisma.TransactionClient){const [r]=await db.$queryRaw<{ready:boolean}[]>`SELECT to_regclass('public."ExecutionTermination"') IS NOT NULL AS ready`;return r?.ready===true;}
@@ -11,7 +11,22 @@ export async function hasOtherTerminationResolver(db:Prisma.TransactionClient,us
  const others=await db.user.findMany({where:{active:true,id:{not:userId}},select:{id:true}});
  for(const o of others)if(await canResolveTermination(db,o.id,kind,id))return true;return false;
 }
-export async function canResolveTermination(db:Prisma.TransactionClient,userId:string,kind:ExecutionKind,id:string){return kind==='INVOICE'?await canExecuteInvoice(userId,id,db)||await canApproveItem(userId,'INVOICE_APPROVE',id,db):await canApproveItem(userId,'SEAL_STAMP',id,db)||await canApproveItem(userId,'SEAL_APPROVE',id,db);}
+export async function canResolveTermination(db:Prisma.TransactionClient,userId:string,kind:ExecutionKind,id:string){
+ if(kind==='INVOICE'){
+  if(await canExecuteInvoice(userId,id,db))return true;
+  const inv=await db.invoiceRequest.findUnique({where:{id},select:{approvalRequestId:true}});
+  if(inv?.approvalRequestId)return hasUserDecidedApprovalRequest(userId,inv.approvalRequestId,db);
+  return canApproveItem(userId,'INVOICE_APPROVE',id,db);
+ }
+ const seal=await db.sealRequest.findUnique({where:{id},select:{approvalRequestId:true,sealType:true,sealTypes:true,sealDocTypeId:true,matterId:true,requestedById:true,matter:{select:{category:true}}}});
+ if(seal&&(seal.approvalRequestId||seal.sealDocTypeId)){
+  const unifiedStamp=await isUnifiedApprovalEnabled('SEAL_STAMP',db);
+  if(unifiedStamp&&await canUserStampSealUnified(userId,seal,db))return true;
+  if(seal.approvalRequestId&&await hasUserDecidedApprovalRequest(userId,seal.approvalRequestId,db))return true;
+  if(unifiedStamp)return false;
+ }
+ return await canApproveItem(userId,'SEAL_STAMP',id,db)||await canApproveItem(userId,'SEAL_APPROVE',id,db);
+}
 export async function assertExecutionOpen(db:Prisma.TransactionClient,kind:ExecutionKind,id:string){const rows=await executionTerminations(db);if(rows.some(r=>(kind==='INVOICE'?r.invoiceId:r.sealId)===id&&['PENDING','CONFIRMED'].includes(r.status)))throw new ActionError('本申请执行已暂停或终止，请先处理终止申请');}
 export async function requestTerminationTx(db:Prisma.TransactionClient,userId:string,kind:ExecutionKind,id:string,reason:string){
  const note=z.string().trim().min(1,'请填写终止原因').max(1500).parse(reason);await actor(db,userId);if(!await terminationReady(db))throw new ActionError('执行终止尚未启用');const row=await target(db,kind,id);
@@ -43,6 +58,7 @@ export async function decideTerminationTx(db:Prisma.TransactionClient,userId:str
    if(await hasOtherTerminationResolver(db,userId,kind,targetId))throw new ActionError('须由另一位当前有权的执行或审批人员核实');
   }
  }
+ if(kind==="SEAL"&&decision==="CONFIRMED")await (await import("@/server/tasks/companion-links")).reviewProof(db,userId,"seal:"+targetId,"用章执行已终止");
  const selfConfirm=decision!=='CANCELLED'&&request.requestedById===userId;
  await db.$executeRaw`UPDATE "ExecutionTermination" SET status=${decision}::"FinanceCorrectionStatus","decidedById"=${userId},"decidedAt"=NOW(),"decisionNote"=${reason},revision=revision+1 WHERE id=${id}`;
  await approvalAudit(db,userId,`${kind}_TERMINATION_${decision}`,targetId,{note:reason,requestId:id,selfConfirm});

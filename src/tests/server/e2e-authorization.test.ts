@@ -1,13 +1,14 @@
 // @vitest-environment node
 /**
- * E2E 越权用例（收尾 e，vitest 集成形式，不起 Playwright）——三条金线：
+ * E2E 越权用例（收尾 e，vitest 集成形式，不起 Playwright）——两条金线：
  *
  * 1. 全局搜索：无 documents.read 的自定义角色会话，documents 恒为空且不查候选池
  *    （派生搜索授权过滤，报告 P0-2/P1 §三）；
- * 2. AI 审查收案材料分支：非归属用户（非创建人/主办/协办/管理岗）被
- *    assertCanReviewDocument 拒绝，归属用户放行（报告 P0 第 4 项 / 证据 C07）；
- * 3. 队列崩溃恢复：recoverStaleLeases 只重置过期租约的 RUNNING 任务为
+ * 2. 队列崩溃恢复：recoverStaleLeases 只重置过期租约的 RUNNING 任务为
  *    PENDING（attempts 不变——没执行完不扣次数），未过期/非 RUNNING 不动。
+ *
+ * （原「AI 审查收案材料分支」金线随文书审查功能于 2026-12-25 下线，
+ *   见标签 archive/pre-content-removal。）
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -34,21 +35,15 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/approvals/documents", () => ({ canReadDocument: canRead })); // 全局搜索的逐条过滤仍走下载同源口径
 
 import { globalSearch } from "@/server/search/actions";
-import { assertCanReviewDocument } from "@/server/ai/document-access";
 import { recoverStaleLeases } from "@/server/cron/queue";
 
-const ME = session.user.id;
 const OTHER = "clawyer0000000000000000002";
-const INTAKE = "cintake000000000000000000001";
-const DOCID = "cdocum0000000000000000000001";
 
 beforeEach(() => {
   vi.clearAllMocks();
   db.document.findMany.mockResolvedValue([]);
   db.document.count.mockResolvedValue(0);
   db.matter.count.mockResolvedValue(0);
-  db.user.findUnique.mockResolvedValue({ role: "LAWYER", active: true, managerAuthorized: false });
-  db.document.findUnique.mockResolvedValue({ id: DOCID, uploadedById: OTHER, matterId: null, intakeId: INTAKE, deletedAt: null });
 });
 
 describe("① 全局搜索：无 documents.read 的会话查不到任何材料", () => {
@@ -68,7 +63,10 @@ describe("① 全局搜索：无 documents.read 的会话查不到任何材料",
       { permissionKey: "documents.read", scope: "OWN" }
     ];
     await globalSearch("合同");
-    expect(db.document.findMany).toHaveBeenCalledTimes(1);
+    expect(db.document.findMany).toHaveBeenCalledTimes(2);
+    const [candidate, failed] = db.document.findMany.mock.calls;
+    expect(candidate[0].where.AND).toHaveLength(2);
+    expect(failed[0].where).toMatchObject({ ocrStatus: "FAILED", OR: expect.any(Array) });
   });
 
   it("候选命中但逐条授权失败时不出现在结果里（授权后过滤）", async () => {
@@ -79,65 +77,11 @@ describe("① 全局搜索：无 documents.read 的会话查不到任何材料",
     canRead.mockResolvedValue(false); // 与下载同口径的逐条过滤拒绝
     const res = await globalSearch("合同");
     expect(res.documents).toEqual([]);
+    expect(res.documentsFailedCount).toBe(0);
   });
 });
 
-describe("② AI 审查：全文外发资格按材料归属逐件判断（P1-2）", () => {
-  const doc = { id: DOCID, matterId: null, intakeId: INTAKE };
-
-  it("非归属用户（非创建人/主办/协办、非合伙人岗位）被拒绝", async () => {
-    session.user.role = "LAWYER";
-    db.intake.findUnique.mockResolvedValue({ createdById: OTHER, ownerUserId: OTHER, coUserIds: [] });
-    await expect(assertCanReviewDocument(session, doc)).rejects.toThrow("无权审查该材料");
-  });
-
-  it("收案创建人 / 主办 / 协办各自可审查", async () => {
-    session.user.role = "LAWYER";
-    for (const over of [
-      { createdById: ME, ownerUserId: OTHER, coUserIds: [] },
-      { createdById: OTHER, ownerUserId: ME, coUserIds: [] },
-      { createdById: OTHER, ownerUserId: OTHER, coUserIds: [ME] }
-    ]) {
-      db.intake.findUnique.mockResolvedValue(over);
-      await expect(assertCanReviewDocument(session, doc)).resolves.toBeUndefined();
-    }
-  });
-
-  it("合伙人岗位可审查；managerAuthorized 业务管理权不放大全文外发资格", async () => {
-    db.intake.findUnique.mockResolvedValue({ createdById: OTHER, ownerUserId: OTHER, coUserIds: [] });
-    // 断言以数据库中的当前角色为准（防会话快照过期），与站内口径一致
-    db.user.findUnique.mockResolvedValue({ role: "PRINCIPAL_LAWYER", active: true });
-    session.user.role = "PRINCIPAL_LAWYER";
-    await expect(assertCanReviewDocument(session, doc)).resolves.toBeUndefined();
-
-    session.user.role = "LAWYER";
-    db.user.findUnique.mockResolvedValue({ role: "LAWYER", active: true, managerAuthorized: true });
-    await expect(assertCanReviewDocument(session, doc)).rejects.toThrow("无权审查该材料");
-    db.user.findUnique.mockResolvedValue({ role: "LAWYER", active: true, managerAuthorized: false });
-  });
-
-  it("案件材料按主办/成员判断：非成员的管理权用户被拒绝，成员放行", async () => {
-    const matterDoc = { id: DOCID, matterId: "cmatter00000000000000000001", intakeId: null };
-    db.document.findUnique.mockResolvedValue({ ...matterDoc, uploadedById: OTHER, deletedAt: null });
-    session.user.role = "LAWYER";
-    db.user.findUnique.mockResolvedValue({ role: "LAWYER", active: true, managerAuthorized: true });
-    db.matter.count.mockResolvedValue(0);
-    await expect(assertCanReviewDocument(session, matterDoc)).rejects.toThrow("无权审查该材料");
-    db.matter.count.mockResolvedValue(1);
-    await expect(assertCanReviewDocument(session, matterDoc)).resolves.toBeUndefined();
-  });
-
-  it("无归属材料仅上传者本人可审查", async () => {
-    const orphan = { id: DOCID, matterId: null, intakeId: null };
-    db.document.findUnique.mockResolvedValue({ ...orphan, uploadedById: ME, deletedAt: null });
-    session.user.role = "LAWYER";
-    await expect(assertCanReviewDocument(session, orphan)).resolves.toBeUndefined();
-    db.document.findUnique.mockResolvedValue({ ...orphan, uploadedById: OTHER, deletedAt: null });
-    await expect(assertCanReviewDocument(session, orphan)).rejects.toThrow("无权审查该材料");
-  });
-});
-
-describe("③ 队列崩溃恢复：过期租约语义", () => {
+describe("② 队列崩溃恢复：过期租约语义", () => {
   it("只把 RUNNING 且租约过期的任务重置为 PENDING，attempts 不变", async () => {
     db.jobQueue.updateMany.mockResolvedValue({ count: 3 });
     const n = await recoverStaleLeases();

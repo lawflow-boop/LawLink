@@ -27,18 +27,15 @@ import {
 import { RadioChips } from "@/components/ui/radio-chips";
 import {
   createInvoiceRequest,
-  getMatterInvoiceContext,
   searchMattersForInvoice
 } from "@/server/finance/actions";
-import { uploadDocument } from "@/server/documents/actions";
+import { useInvoiceContext } from "@/components/approvals/invoice-context";
 import { cn } from "@/lib/utils";
 import { actionErrorMessage } from "@/lib/action-error";
 
 type InvoiceType = "PLAIN" | "SPECIAL";
 type InvoiceItem = "LAWYER_FEE" | "CONSULTING_FEE" | "AGENCY_FEE" | "OTHER";
 type MatterRef = { id: string; internalCode: string; title: string };
-type ClientOption = { id: string; name: string; taxNo: string | null; isPrimary: boolean };
-
 const INVOICE_ITEM_OPTIONS: { value: InvoiceItem; label: string }[] = [
   { value: "LAWYER_FEE", label: "律师服务费" },
   { value: "CONSULTING_FEE", label: "法律咨询费" },
@@ -67,20 +64,17 @@ export function InvoiceCreateDialog({
   const [matterResults, setMatterResults] = useState<MatterRef[]>([]);
   const [selectedMatter, setSelectedMatter] = useState<MatterRef | null>(null);
   const [matterLoading, setMatterLoading] = useState(false);
-  const [clientOptions, setClientOptions] = useState<ClientOption[]>([]);
-
   // 开票字段
   const [amount, setAmount] = useState("");
   const [invoiceType, setInvoiceType] = useState<InvoiceType | null>(null);
   const [invoiceItem, setInvoiceItem] = useState<InvoiceItem>("LAWYER_FEE");
-  const [buyerName, setBuyerName] = useState("");
-  const [buyerTaxNo, setBuyerTaxNo] = useState("");
-  const [buyerAddress, setBuyerAddress] = useState("");
-  const [buyerPhone, setBuyerPhone] = useState("");
-  const [buyerBank, setBuyerBank] = useState("");
-  const [buyerBankAccount, setBuyerBankAccount] = useState("");
   const [requestNote, setRequestNote] = useState("");
-  const [evidenceFiles, setEvidenceFiles] = useState<File[]>([]);
+  const {
+    ctxLoading, buyerClientId, clientOptions, pickClient, buyerName, setBuyerName,
+    buyerTaxNo, setBuyerTaxNo, buyerAddress, setBuyerAddress, buyerPhone, setBuyerPhone,
+    buyerBank, setBuyerBank, buyerBankAccount, setBuyerBankAccount,
+    evidenceFiles, setEvidenceFiles, collectEvidence, evidencePicker, hasEvidence
+  } = useInvoiceContext(open, noMatter ? undefined : selectedMatter?.id);
   const fileRef = useRef<HTMLInputElement>(null);
   const matterSearchSeqRef = useRef(0);
 
@@ -92,18 +86,10 @@ export function InvoiceCreateDialog({
     setMatterResults([]);
     setSelectedMatter(null);
     setMatterLoading(false);
-    setClientOptions([]);
     setAmount("");
     setInvoiceType(null);
     setInvoiceItem("LAWYER_FEE");
-    setBuyerName("");
-    setBuyerTaxNo("");
-    setBuyerAddress("");
-    setBuyerPhone("");
-    setBuyerBank("");
-    setBuyerBankAccount("");
     setRequestNote("");
-    setEvidenceFiles([]);
   }
 
   useEffect(() => {
@@ -136,31 +122,6 @@ export function InvoiceCreateDialog({
     loadMatterOptions(q);
   }
 
-  function pickMatter(m: MatterRef) {
-    setSelectedMatter(m);
-    setClientOptions([]);
-    setBuyerName("");
-    setBuyerTaxNo("");
-    getMatterInvoiceContext(m.id)
-      .then((ctx) => {
-        setClientOptions(ctx.clientOptions);
-        if (ctx.clientOptions.length === 1) {
-          const only = ctx.clientOptions[0];
-          setBuyerName(only.name);
-          setBuyerTaxNo(only.taxNo ?? "");
-        }
-      })
-      .catch(() => setClientOptions([]));
-  }
-
-  function pickClient(id: string) {
-    const c = clientOptions.find((o) => o.id === id);
-    if (c) {
-      setBuyerName(c.name);
-      if (c.taxNo) setBuyerTaxNo(c.taxNo);
-    }
-  }
-
   function handleFiles(list: FileList | null) {
     if (!list) return;
     const arr = Array.from(list).filter((f) => f.size <= 20 * 1024 * 1024);
@@ -183,28 +144,14 @@ export function InvoiceCreateDialog({
       if (!buyerBank.trim()) return toast.warning("专票必须填写开户银行");
       if (!buyerBankAccount.trim()) return toast.warning("专票必须填写银行账号");
     }
-    if (!noMatter && evidenceFiles.length === 0) {
-      return toast.warning("请上传开票依据（扫描版委托合同等）");
+    if (!noMatter && !hasEvidence) {
+      return toast.warning("请选择或上传开票依据（委托合同等）");
     }
 
     startTransition(async () => {
       try {
         const isSpecial = invoiceType === "SPECIAL";
-        const docIds: string[] = [];
-        // 仅关联案件时上传依据（依据须绑定案件）
-        if (!noMatter && selectedMatter) {
-          for (const file of evidenceFiles) {
-            const fd = new FormData();
-            fd.set("matterId", selectedMatter.id);
-            fd.set("name", file.name);
-            fd.set("category", "OTHER");
-            fd.set("encrypted", "true");
-            fd.set("tags", "开票依据");
-            fd.set("file", file);
-            const doc = await uploadDocument(fd);
-            docIds.push(doc.id);
-          }
-        }
+        const docIds = await collectEvidence();
         const created = await createInvoiceRequest({
           matterId: noMatter ? null : selectedMatter!.id,
           noMatterReason: noMatter ? noMatterReason : null,
@@ -230,7 +177,7 @@ export function InvoiceCreateDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(v) => { if (!isPending) onOpenChange(v); }}>
       <DialogContent className="max-w-xl">
         <DialogHeader className="border-b border-border px-5 py-3">
           <DialogTitle className="flex items-center gap-2">
@@ -252,7 +199,7 @@ export function InvoiceCreateDialog({
                 <label className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
                   <input
                     type="checkbox"
-                    checked={noMatter}
+                    disabled={isPending} checked={noMatter}
                     onChange={(e) => {
                       setNoMatter(e.target.checked);
                       if (e.target.checked) {
@@ -282,7 +229,7 @@ export function InvoiceCreateDialog({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setSelectedMatter(null)}
+                    aria-label="更换案件" disabled={isPending} onClick={() => setSelectedMatter(null)}
                     className="text-muted-foreground hover:text-destructive"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -313,7 +260,7 @@ export function InvoiceCreateDialog({
                         <button
                           key={m.id}
                           type="button"
-                          onClick={() => pickMatter(m)}
+                          onClick={() => setSelectedMatter(m)}
                           className="flex w-full flex-col rounded-sm border border-border bg-background px-2 py-1.5 text-left text-xs transition-colors hover:border-input hover:bg-muted hover:text-foreground"
                         >
                           <span className="font-mono text-[10.5px] text-muted-foreground">{m.internalCode}</span>
@@ -360,7 +307,7 @@ export function InvoiceCreateDialog({
           {/* 抬头 */}
           <Field label="开票抬头（客户）" required hint={clientOptions.length > 0 ? "选项为所选案件的关联客户" : undefined}>
             {!noMatter && clientOptions.length > 0 ? (
-              <Select onValueChange={pickClient}>
+              <Select value={buyerClientId} onValueChange={pickClient}>
                 <SelectTrigger>
                   <SelectValue placeholder="请选择开票抬头" />
                 </SelectTrigger>
@@ -376,7 +323,7 @@ export function InvoiceCreateDialog({
             ) : (
               <Input
                 placeholder="如：上海某某科技有限公司 / 张三"
-                value={buyerName}
+                disabled={ctxLoading} value={buyerName}
                 onChange={(e) => setBuyerName(e.target.value)}
               />
             )}
@@ -422,8 +369,9 @@ export function InvoiceCreateDialog({
             >
               <div className="space-y-2">
                 <input ref={fileRef} type="file" multiple accept="image/*,application/pdf" className="hidden" onChange={(e) => handleFiles(e.target.files)} />
-                {evidenceFiles.length === 0 ? (
-                  <p className="rounded-md border border-dashed border-border bg-background py-3 text-center text-xs text-muted-foreground">未选择任何文件</p>
+                {evidencePicker}
+              {evidenceFiles.length === 0 ? hasEvidence ? null : (
+                  <p className="rounded-md border border-dashed border-border bg-background py-3 text-center text-xs text-muted-foreground">尚未选择或上传开票依据</p>
                 ) : (
                   <ul className="space-y-1.5">
                     {evidenceFiles.map((f, i) => (
@@ -450,7 +398,7 @@ export function InvoiceCreateDialog({
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
             取消
           </Button>
-          <Button onClick={submit} disabled={isPending} className="gap-1.5">
+          <Button onClick={submit} disabled={isPending || ctxLoading} className="gap-1.5">
             {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
             提交申请
           </Button>

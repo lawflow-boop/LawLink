@@ -78,6 +78,7 @@ const updates: any[] = [];
 afterEach(() => { vi.useRealTimers(); });
 
 beforeEach(() => {
+  db.matter.count.mockResolvedValue(1);
   vi.clearAllMocks();
   db.notification.findFirst.mockResolvedValue(null);
   notify.mockResolvedValue({});

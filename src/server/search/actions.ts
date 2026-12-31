@@ -12,7 +12,10 @@ import { canReadDocument } from "@/lib/approvals/documents";
 import { blindIdNumber } from "@/lib/clients/id-number-crypto";
 import { normalizeIdNumber } from "@/lib/clients/identity";
 import { matterHref } from "@/lib/matters/route";
-import { customMatterFilter } from "@/lib/permissions";
+import { matchingNumber } from "@/lib/matters/number-search";
+import { matterSearch } from "@/server/matters/search";
+import { matterSummarySelect, matterSummary } from "@/server/matters/summary";
+import { customMatterFilter, matterSummaryFilter } from "@/lib/permissions";
 import { clientTypeLabel, deadlineCategoryLabel, intakeStatusLabel, matterStatusLabel } from "@/lib/enums";
 import type { DocumentSourceOrigin, Prisma } from "@prisma/client";
 
@@ -70,24 +73,11 @@ async function searchDocumentsAuthorized(
     return [];
   }
 
-  // 第八轮体检：取数窗口必须收窄到「可能可见」的集合。此前 take 在 canReadDocument
-  // 逐条过滤之前，全所最近 N 份文档若都不属于本人，本人自己案件里的材料会搜不到
-  // ——表现为「系统说没有」，比报错更难察觉，且律所越大漏得越狠。
-  //
-  // canReadDocument 含用印审批、审批历史等需额外查询的分支，无法完整下推为 where；
-  // 这里只下推可表达的归属条件作为**超集粗过滤**，精确判定仍由逐条 canReadDocument 负责。
-  // 复用 matterReadVisibilityFilter / intakeReadVisibilityFilter（已覆盖 CUSTOM 角色
-  // 与团队范围），合伙人/ALL 范围下两者返回 {}，等价于不收窄。
-  //
-  // 已知取舍：仅凭用印/审批通道可读、且既不挂案件也不挂收案、又非本人上传的孤立
-  // 文档，不进入候选池。这类文档通常仍挂在某案件下，实际影响有限；彻底解法需把
-  // 审批通道物化为可查询关联，另行排期。
   const grants = rolePermissions as Parameters<typeof matterReadVisibilityFilter>[2];
   const visibilityScope: Prisma.DocumentWhereInput = {
     OR: [
       { matter: { is: matterReadVisibilityFilter(userId, role, grants) } },
-      { intake: { is: intakeReadVisibilityFilter(userId, role, grants) } },
-      { uploadedById: userId },
+      { matterId: null, intake: { is: intakeReadVisibilityFilter(userId, role, grants) } },
     ],
   };
 
@@ -113,7 +103,6 @@ async function searchDocumentsAuthorized(
       uploadedById: true, matterId: true, intakeId: true,
       sourceOrigin: true, textSource: true,
       matter: { select: { id: true, internalCode: true, title: true } },
-      stage: { select: { name: true } },
       intake: { select: { id: true, title: true } },
     },
   });
@@ -121,7 +110,7 @@ async function searchDocumentsAuthorized(
   const results: SearchResultItem[] = [];
   for (const doc of candidates) {
     if (results.length >= limit) break;
-    if (!(await canReadDocument(userId, doc))) continue;
+    if (!(await canReadDocument(userId, doc, "preview"))) continue;
 
     // 命中片段 + 页码（正文以 \f 分页，pageOfOffset 换算 1 起页码；仅授权文档返回）
     let snippet = "";
@@ -150,7 +139,7 @@ async function searchDocumentsAuthorized(
       ocr: doc.textSource === "OCR",
       matchedBy: snippet ? "正文命中" : "名称命中",
       context: doc.matter
-        ? `属于 ${doc.matter.title ?? ""}${doc.stage?.name ? ` · ${doc.stage.name}` : ""}`
+        ? `属于 ${doc.matter.title ?? ""}`
         : doc.intake ? `属于 收案 · ${doc.intake.title}` : "",
       code: doc.matter?.internalCode,
       matterLink: href || undefined,
@@ -169,8 +158,8 @@ export async function globalSearch(query: string): Promise<GlobalSearchResult> {
   const userId = session.user.id;
   const role = session.user.role;
   const mVis = matterReadVisibilityFilter(userId, role, session.user.rolePermissions);
-  const cVis = clientVisibilityFilter(userId, role, session.user.rolePermissions);
-  const iVis = intakeReadVisibilityFilter(userId, role, session.user.rolePermissions);
+  const cVis = clientVisibilityFilter(userId, role, session.user.rolePermissions, session.user.managerAuthorized);
+  const iVis = intakeReadVisibilityFilter(userId, role, session.user.rolePermissions, session.user.managerAuthorized);
   // 分组各取前 20 条：「全部」范围前端每组展示前几条，切换到单一范围时展示全部
   const limit = 20;
   const canSchedule = hasCustomPermission(session.user, "schedule.read");
@@ -182,14 +171,8 @@ export async function globalSearch(query: string): Promise<GlobalSearchResult> {
 
   const [matters, clients, intakes, documents, deadlines] = await Promise.all([
     prisma.matter.findMany({
-      where: { deletedAt: null, ...mVis, OR: [
-        { title: { contains: q, mode: "insensitive" } },
-        { internalCode: { contains: q, mode: "insensitive" } },
-        { primaryClient: { name: { contains: q, mode: "insensitive" } } },
-      ]},
-      take: limit,
-      select: { id: true, title: true, internalCode: true, status: true, owner: { select: { name: true } }, primaryClient: { select: { name: true } } },
-      orderBy: { updatedAt: "desc" },
+      where: { AND: [matterSummaryFilter(userId), await matterSearch(q, mVis)] },
+      take: limit, select: matterSummarySelect, orderBy: { internalCode: "desc" }
     }),
     prisma.client.findMany({
       where: { deletedAt: null, AND: [cVis], OR: [
@@ -200,7 +183,7 @@ export async function globalSearch(query: string): Promise<GlobalSearchResult> {
         { notes: { contains: q, mode: "insensitive" } },
       ]},
       take: limit,
-      select: { id: true, name: true, type: true, notes: true, _count: { select: { matters: true } } },
+      select: { id: true, name: true, type: true, notes: true, _count: { select: { matters: { where: matterSummaryFilter(userId) } } } },
       orderBy: { updatedAt: "desc" },
     }),
     prisma.intake.findMany({
@@ -235,9 +218,14 @@ export async function globalSearch(query: string): Promise<GlobalSearchResult> {
       : Promise.resolve([]),
   ]);
 
-  const documentsFailedCount = await prisma.document.count({
-    where: { deletedAt: null, ocrStatus: "FAILED" }
-  });
+  const failed = hasCustomPermission(session.user, "documents.read") ? await prisma.document.findMany({
+    where: { deletedAt: null, ocrStatus: "FAILED", OR: [
+      { matter: mVis }, { matterId: null, intake: { is: iVis } }
+    ] },
+    select: { id: true, uploadedById: true, matterId: true, intakeId: true }
+  }) : [];
+  let documentsFailedCount = 0;
+  for (const doc of failed) if (await canReadDocument(userId, doc, "preview")) documentsFailedCount++;
 
   const lower = q.toLowerCase();
   const around = (text: string) => {
@@ -247,21 +235,11 @@ export async function globalSearch(query: string): Promise<GlobalSearchResult> {
   };
 
   return {
-    matters: matters.map((m) => {
-      const matchedBy = m.title.toLowerCase().includes(lower) ? "名称命中"
-        : m.internalCode.toLowerCase().includes(lower) ? "编号命中"
-        : "委托方命中";
-      return {
-        id: m.id,
-        title: m.title,
-        subtitle: `${m.internalCode} · ${matterStatusLabel[m.status]}`,
-        href: matterHref(m),
-        type: "matter" as const,
-        code: m.internalCode,
-        matchedBy: matchedBy === "委托方命中" && m.primaryClient?.name ? `委托方「${m.primaryClient.name}」命中` : matchedBy,
-        meta: [m.owner?.name ? `主办 ${m.owner.name}` : null, matterStatusLabel[m.status]].filter(Boolean).join(" · "),
-      };
-    }),
+    matters: matters.map(matterSummary).map(m => ({
+      id: m.id, title: m.title, subtitle: [matchingNumber(m.caseNumbers, q) ?? m.caseNumbers[0], m.firmCaseNo !== m.internalCode ? m.firmCaseNo : null, m.cause].filter(Boolean).join(" · "),
+      href: matterHref(m), type: "matter" as const, code: m.internalCode,
+      matchedBy: "案件命中", meta: [...m.lawyers, matterStatusLabel[m.status]].join(" · ")
+    })),
     clients: clients.map((c) => {
       const byNotes = !c.name.toLowerCase().includes(lower) && c.notes?.toLowerCase().includes(lower);
       return {

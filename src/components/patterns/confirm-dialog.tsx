@@ -6,7 +6,7 @@
  *      `const note = await promptDialog({ title, label, required: false });`（取消返回 null）
  * <ConfirmHost /> 挂在 Providers 中，全站唯一实例；模块级队列保证同一时刻只显示一个。
  */
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -57,6 +57,8 @@ export function ConfirmHost() {
   const req = useSyncExternalStore(subscribe, () => current, () => null);
   const [value, setValue] = useState("");
   const [touched, setTouched] = useState(false);
+  const inputId = useId();
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -87,34 +89,48 @@ export function ConfirmHost() {
 
   return (
     <Dialog open onOpenChange={(o) => { if (!o) close(false); }}>
-      <DialogContent className="max-w-md" onOpenAutoFocus={(e) => { if (promptReq) { e.preventDefault(); inputRef.current?.focus(); } }}>
+      <DialogContent className="max-w-md" onOpenAutoFocus={(e) => {
+        if (promptReq || opts.danger) {
+          e.preventDefault();
+          (promptReq ? inputRef : cancelRef).current?.focus();
+        }
+      }}>
         <DialogHeader className={promptReq ? undefined : "border-b-0 pb-0"}>
           <DialogTitle>{opts.title}</DialogTitle>
-          {opts.description ? <DialogDescription className="whitespace-pre-line">{opts.description}</DialogDescription> : null}
+          {opts.description ? <DialogDescription className="whitespace-pre-line">{opts.description}</DialogDescription> : (
+            <DialogDescription className="sr-only">
+              {promptReq ? "填写后确认，取消将放弃输入。" : "请核对操作对象，按 Esc 取消。"}
+            </DialogDescription>
+          )}
         </DialogHeader>
         {promptReq ? (
           <div className="space-y-1.5">
             {promptReq.opts.label ? (
-              <label className="text-[12.5px] font-medium text-[var(--t-secondary)]">
+              <label htmlFor={inputId} className="text-[12.5px] font-medium text-[var(--t-secondary)]">
                 {promptReq.opts.label}
                 {promptReq.opts.required ? <span className="text-[var(--red)]"> *</span> : null}
               </label>
             ) : null}
             <Textarea
               ref={inputRef}
+              id={inputId}
+              aria-label={promptReq.opts.label ? undefined : "填写内容"}
+              aria-required={promptReq.opts.required}
+              aria-invalid={touched && invalid}
+              aria-describedby={touched && invalid ? inputId + "-error" : undefined}
               rows={3}
               value={value}
               maxLength={promptReq.opts.maxLength ?? 500}
               placeholder={promptReq.opts.placeholder}
               onChange={(e) => setValue(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) close(true); }}
+              onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); close(true); } }}
             />
-            {touched && invalid ? <div className="text-[11.5px] text-[var(--red)]">请填写{promptReq.opts.label ?? "内容"}</div> : null}
+            {touched && invalid ? <div role="alert" id={inputId + "-error"} className="text-[11.5px] text-[var(--red)]">请填写{promptReq.opts.label ?? "内容"}</div> : null}
           </div>
         ) : null}
         <DialogFooter className={promptReq ? undefined : "border-t-0 pt-1"}>
-          <button type="button" className="btn btn-secondary" onClick={() => close(false)}>{opts.cancelText ?? "取消"}</button>
-          <button type="button" className={opts.danger ? "btn btn-danger" : "btn btn-primary"} onClick={() => close(true)} autoFocus={!promptReq}>
+          <button type="button" ref={cancelRef} className="btn btn-secondary" onClick={() => close(false)}>{opts.cancelText ?? "取消"}</button>
+          <button type="button" className={opts.danger ? "btn btn-danger" : "btn btn-primary"} onClick={() => close(true)} autoFocus={!promptReq && !opts.danger}>
             {opts.confirmText ?? "确认"}
           </button>
         </DialogFooter>

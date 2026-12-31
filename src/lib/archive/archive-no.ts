@@ -42,7 +42,7 @@ export async function nextArchiveNo(
 
   // 取年内同前缀的最大 archiveNo
   const existing = await tx.archiveRecord.findMany({
-    where: { archiveNo: { startsWith: prefix } },
+    where: { NOT: { archiveNo: { contains: "-补" } }, archiveNo: { startsWith: prefix } },
     select: { archiveNo: true },
     orderBy: { archiveNo: "desc" },
     take: 1

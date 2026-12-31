@@ -110,6 +110,7 @@ export const partyInputSchema = z
     idNumber: z.string().max(50).optional().or(z.literal("")),
     enterpriseSocialCode: z.string().max(50).optional().or(z.literal("")),
     enterpriseName: z.string().max(120).optional().or(z.literal("")),
+    formerNames: z.array(z.string().max(120)).max(30).optional(),
     phone: z.string().max(30).optional().or(z.literal("")),
     address: z.string().max(200).optional().or(z.literal("")),
     legalRep: z.string().max(40).optional().or(z.literal("")),
@@ -178,8 +179,11 @@ export const matterCreateSchema = z.object({
 export type MatterCreateInput = z.infer<typeof matterCreateSchema>;
 export type PartyInput = z.infer<typeof partyInputSchema>;
 
-// v0.27: 案件基本信息编辑（系统编号 / 收案日期 readonly，不在此处）
+// 系统编号只读，所案号、收案日仅允许补缺。
 export const matterUpdateBasicSchema = z.object({
+  customValues: z.record(z.string(), z.string()).optional(),
+  firmCaseNo: z.string().trim().min(1).max(100).optional(),
+  intakeDate: z.date().optional(),
   id: z.string().cuid(),
   title: z.preprocess(
     (v) => (typeof v === "string" ? v.replace(/\s+/g, "") : v),
@@ -207,7 +211,7 @@ export const matterListQuerySchema = z.object({
   clientId: z.string().cuid().optional(),
   intakeDateFrom: z.coerce.date().optional(),
   intakeDateTo: z.coerce.date().optional(),
-  sortBy: z.enum(["hearing", "intakeDate", "claimAmount", "archivedAt"]).default("intakeDate"),
+  sortBy: z.literal("intakeDate").default("intakeDate"),
   sortDir: z.enum(["asc", "desc"]).default("desc"),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20)

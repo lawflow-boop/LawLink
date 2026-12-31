@@ -10,6 +10,7 @@
  */
 import type { DeadlinePeriodUnit } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
+import { civilFromKey, civilKey } from "@/lib/ui/sh-time";
 
 export const HOLIDAY_NOTE = "如届满日为法定休假日，以其后第一个工作日为届满日；已配置放假安排时由系统按其顺延并在依据标注，请核对";
 
@@ -56,6 +57,24 @@ export function computeDeadlineDate(
     case "YEARS":
       return addMonthsClamped(triggerDate, periodValue * 12);
   }
+}
+
+/**
+ * 第4步：按上海日历日键计算原算届满日（与生产客户端同一 civil 算法，时区无关）。
+ * 期间开始的日不计算在期间内：按日到期日 = 起算日 + N 日；按月/年取到期月对应日，
+ * 无对应日取该月最后一日。
+ */
+export function computeDeadlineKey(
+  triggerDateKey: string,
+  periodValue: number,
+  periodUnit: DeadlinePeriodUnit
+): string {
+  return civilKey(computeDeadlineDate(civilFromKey(triggerDateKey), periodValue, periodUnit));
+}
+
+/** 日历日键 → 落库时刻（上海零点；与调整期限弹窗口径一致） */
+export function dueAtFromKey(dueKey: string): Date {
+  return new Date(`${dueKey}T00:00:00+08:00`);
 }
 
 export function periodLabel(periodValue: number, periodUnit: DeadlinePeriodUnit): string {

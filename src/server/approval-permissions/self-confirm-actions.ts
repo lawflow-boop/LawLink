@@ -1,44 +1,61 @@
 "use server";
 
-/**
- * 自确认清单管理动作（4.3，仅超级管理员）。
- * 硬排除动作（归档/开票/回填/法代章）在 sanitize 层拒绝，不可经任何入口写入。
- */
+import { MatterCategory, SealType } from "@prisma/client";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { ActionError } from "@/lib/action-error";
 import { requireSystemAdmin } from "@/lib/auth/session";
 import { auditTx } from "@/server/audit";
-import { revalidatePath } from "next/cache";
-import {
-  SELF_CONFIRM_SETTING_KEY,
-  sanitizeSelfConfirmList,
-  loadSelfConfirmList,
-  type SelfConfirmList
-} from "@/lib/approvals/self-confirm";
+import { approvalTransaction } from "@/lib/approvals/service";
+import { SELF_CONFIRM_SETTING_KEY, loadSelfConfirmList, type SelfConfirmList } from "@/lib/approvals/self-confirm";
 
 export async function getSelfConfirmListAdmin(): Promise<SelfConfirmList> {
   await requireSystemAdmin();
   return loadSelfConfirmList(prisma);
 }
 
-export async function saveSelfConfirmListAdmin(input: unknown): Promise<{ ok: true; items: number }> {
-  const session = await requireSystemAdmin();
-  const clean = sanitizeSelfConfirmList(input);
+const scope = z.object({
+  categories: z.array(z.nativeEnum(MatterCategory)),
+  sealTypes: z.array(z.nativeEnum(SealType))
+}).strict();
 
-  await prisma.$transaction(async tx => {
+const edit = z.object({
+  action: z.enum(["DOCUMENT_APPROVE", "SEAL_APPROVE"]),
+  before: scope.nullable(),
+  after: scope.nullable()
+}).strict();
+
+/** 只有被编辑的事项可以变更。未编辑的案类与章种从事务内原值继承。 */
+export async function saveSelfConfirmListAdmin(input: z.input<typeof edit>) {
+  const session = await requireSystemAdmin();
+  const { action, before, after } = edit.parse(input);
+  if (action === "DOCUMENT_APPROVE" && after?.sealTypes.length) throw new ActionError("文书送审不适用章种限制");
+  const items = await approvalTransaction(async tx => {
+    const current = (await loadSelfConfirmList(tx)).items;
+    const matches = current.filter(item => item.action === action);
+    const item = matches[0];
+    const actual = item ? { categories: item.categories ?? [], sealTypes: item.sealTypes ?? [] } : null;
+    if (matches.length > 1 || JSON.stringify(actual) !== JSON.stringify(before)) {
+      throw new ActionError("自确认范围已变化或存在重复配置，请刷新并核对后再保存");
+    }
+    const updated = current.filter(entry => entry.action !== action);
+    if (after) updated.push({ action, ...after });
+    const value = { items: updated };
     await tx.systemSetting.upsert({
       where: { key: SELF_CONFIRM_SETTING_KEY },
-      create: { key: SELF_CONFIRM_SETTING_KEY, value: clean },
-      update: { value: clean }
+      create: { key: SELF_CONFIRM_SETTING_KEY, value },
+      update: { value }
     });
     await auditTx(tx, {
       userId: session.user.id,
       action: "APPROVAL_SELF_CONFIRM_LIST_SAVE",
       targetType: "SystemSetting",
       targetId: SELF_CONFIRM_SETTING_KEY,
-      detail: { items: clean.items }
+      detail: { action, before, after }
     });
+    return updated;
   });
-
   revalidatePath("/admin/approval-permissions");
-  return { ok: true, items: clean.items.length };
+  return items;
 }

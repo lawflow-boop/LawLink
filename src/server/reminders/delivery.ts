@@ -1,3 +1,4 @@
+import { qualifiedRecipient, notifyMissing } from "./access";
 /**
  * 提醒送达台账投递器（F-1，docs/REMINDER-DELIVERY-LEDGER-PLAN-20260921.md）。
  *
@@ -15,6 +16,7 @@ import { createNotification } from "@/server/notifications/create";
 import { audit } from "@/server/audit";
 import { matterHref } from "@/lib/matters/route";
 import { PROPERTY_TYPE_CN } from "@/lib/preservation-defaults";
+import { companionReminderHint } from "@/lib/service-events/companion-checklist";
 import { shDayKey } from "@/lib/ui/sh-time";
 import { shDayStart, isReminderRecipientEnabled, evaluateScheduleReminder, type ReminderRecipient, type ScheduleKind } from "@/server/reminders/schedule";
 import { escalateOverduePreservationToTeamLeaders, escalateOverdueDeadlineToTeamLeaders } from "@/server/reminders/escalation";
@@ -47,6 +49,12 @@ export function pickPreservationRecipient(cs: PreservationDeliveryNode | null | 
   const matterOwner = cs.matter?.owner ?? null;
   if (isReminderRecipientEnabled(matterOwner)) return matterOwner;
   return null;
+}
+
+export async function currentPreservationRecipient(cs: PreservationDeliveryNode) {
+  if (!cs.matter) return pickPreservationRecipient(cs);
+  return await qualifiedRecipient(prisma, cs.matter.id, cs.owner)
+    ?? await qualifiedRecipient(prisma, cs.matter.id, cs.matter.owner);
 }
 
 export const preservationDeliverySelect = {
@@ -244,7 +252,7 @@ async function deliverPreservationRow(row: SweepRow, now: Date): Promise<RowOutc
       await finalize(row, "SUPERSEDED", { reason: "TIER_DRIFT", daysUntil });
       return "voided";
     }
-    const recipient = pickPreservationRecipient(cs);
+    const recipient = await currentPreservationRecipient(cs);
     if (!recipient || recipient.id !== row.userId) {
       // 接收人漂移/失效：作废，下次扫描按当前接收人重新登记
       await finalize(row, "SUPERSEDED", { reason: "RECIPIENT_DRIFT" });
@@ -260,12 +268,13 @@ async function deliverPreservationRow(row: SweepRow, now: Date): Promise<RowOutc
         daysUntil === 0 ? "今天到期"
           : daysUntil < 0 ? `已逾期 ${-daysUntil} 天，保全效力可能已消灭`
             : `还有 ${daysUntil} 天到期`;
+      const renewalHint = companionReminderHint({ kind: "PRESERVATION_PROPERTY" });
       await createNotification({
         userId: recipient.id,
         type: "DEADLINE_REMINDER",
         priority: daysUntil <= 3 ? "URGENT" : daysUntil <= 15 ? "HIGH" : "NORMAL",
         title: `保全${whenText}：${prop.target.name} · ${propertyLabel}`,
-        content: `${matterText}。逾期未办续封手续的，查封、扣押、冻结的效力消灭（查扣冻规定第二十七条）。`,
+        content: `${matterText}。逾期未办续封手续的，查封、扣押、冻结的效力消灭（查扣冻规定第二十七条）。${renewalHint ? ` ${renewalHint}` : ""}`,
         href: cs.matter ? matterHref(cs.matter) : "/preservation",
         refType,
         refId: prop.id
@@ -282,12 +291,13 @@ async function deliverPreservationRow(row: SweepRow, now: Date): Promise<RowOutc
       return "voided";
     }
     const daysOverdue = Math.max(1, Math.round((todayStart.getTime() - shDayStart(prop.expiryDate).getTime()) / 86_400_000));
-    const recipient = pickPreservationRecipient(cs); // 接收人投递时重解析（翻转只登记一次，漂移不重登记）
+    const recipient = await currentPreservationRecipient(cs); // 接收人投递时重解析（翻转只登记一次，漂移不重登记）
     const refType = "PreservationExpired";
     const dup = await prisma.notification.findFirst({
       where: { refType, refId: prop.id, createdAt: { gte: todayStart } },
       select: { id: true }
     });
+    if (!recipient) await notifyMissing(prisma, "preservation:" + prop.id, now);
     if (recipient && !dup) {
       await createNotification({
         userId: recipient.id,
@@ -339,7 +349,7 @@ async function deliverPreservationRow(row: SweepRow, now: Date): Promise<RowOutc
     await finalize(row, "CANCELLED", { reason: `STATUS_${prop.status}` });
     return "voided";
   }
-  if (pickPreservationRecipient(cs)) {
+  if (await currentPreservationRecipient(cs)) {
     await finalize(row, "SUPERSEDED", { reason: "RECIPIENT_RECOVERED" });
     return "voided";
   }
@@ -372,11 +382,8 @@ async function deliverPreservationRow(row: SweepRow, now: Date): Promise<RowOutc
         userId: t.id,
         type: "DEADLINE_REMINDER",
         priority: "URGENT",
-        title: `保全提醒无人接收：${prop.target.name} · ${propertyLabel}`,
-        content:
-          `该保全的续封提醒没有合格接收人（保全负责人与案件主办均停用或缺失），提醒不会送达任何律师。` +
-          `${cs.matter ? `关联案件 ${cs.matter.internalCode}·${cs.matter.title}，` : "该保全未关联案件，"}请在管理后台安排责任交接。`,
-        href: cs.matter ? matterHref(cs.matter) : "/preservation",
+        title: "保全提醒无人接收",
+        content: "请核查人员权限并安排责任交接。",
         refType,
         refId: prop.id
       });
@@ -389,7 +396,7 @@ async function deliverPreservationRow(row: SweepRow, now: Date): Promise<RowOutc
 /** 借阅到期提醒（F-6）：复核借阅单仍 APPROVED 且未归还未过期后送达；否则作废 */
 async function deliverArchiveBorrowRow(row: SweepRow, now: Date): Promise<RowOutcome> {
   const borrow = await prisma.archiveBorrowRequest.findUnique({
-    where: { id: row.objectId },
+    where: { id: row.objectId, applicantId: row.userId, returnedAt: null, archiveRecord: { status: "APPROVED", matter: { deletedAt: null, teamAccessRestricted: false } } },
     select: {
       id: true, status: true, accessUntil: true, applicantId: true,
       archiveRecord: { select: { archiveNo: true, matter: { select: { id: true, title: true, internalCode: true } } } }
@@ -405,7 +412,7 @@ async function deliverArchiveBorrowRow(row: SweepRow, now: Date): Promise<RowOut
     return "voided";
   }
   const until = borrow.accessUntil ? shDayKey(borrow.accessUntil) : null;
-  if (!until || borrow.accessUntil!.getTime() < now.getTime()) {
+  if (!until || borrow.accessUntil!.getTime() <= now.getTime()) {
     await finalize(row, "CANCELLED", { reason: "ALREADY_EXPIRED" });
     return "voided";
   }

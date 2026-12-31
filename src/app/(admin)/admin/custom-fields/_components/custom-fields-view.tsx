@@ -71,7 +71,7 @@ export function CustomFieldsView({ matterFields }: { matterFields: CustomFieldDe
       <AdminPageHeader title="自定义字段" sub="为案件添加机构特有的字段，新建/编辑案件详情时填写。" actions={<Button onClick={() => setCreateOpen(true)} size="sm"><Plus />添加字段</Button>} />
 
       <div className="overflow-hidden card">
-        <table className="w-full text-[13px]">
+        <table data-stack="" className="w-full text-[13px]">
           <thead>
             <tr className="border-b border-border text-left text-[12px] text-muted-foreground">
               <th className="px-4 py-2 font-medium">字段名称</th>
@@ -92,27 +92,30 @@ export function CustomFieldsView({ matterFields }: { matterFields: CustomFieldDe
             ) : (
               matterFields.map((f) => (
                 <tr key={f.id} className="border-b border-border/60 last:border-0">
-                  <td className="px-4 py-2.5 font-medium text-foreground">{f.label}</td>
-                  <td className="px-4 py-2.5 text-muted-foreground">{TYPE_LABEL[f.fieldType]}</td>
-                  <td className="px-4 py-2.5 text-muted-foreground">{f.required ? "是" : "—"}</td>
-                  <td className="px-4 py-2.5 text-muted-foreground">
+                  <td data-label="字段名称" className="px-4 py-2.5 font-medium text-foreground">{f.label}</td>
+                  <td data-label="类型" className="px-4 py-2.5 text-muted-foreground">{TYPE_LABEL[f.fieldType]}</td>
+                  <td data-label="必填" className="px-4 py-2.5 text-muted-foreground">{f.required ? "是" : "—"}</td>
+                  <td data-label="选项值" className="px-4 py-2.5 text-muted-foreground">
                     {f.fieldType === "SELECT" && f.options.length > 0
                       ? f.options.join(" / ")
                       : "—"}
                   </td>
-                  <td className="px-4 py-2.5">
+                  <td data-label="启用" className="px-4 py-2.5">
                     <Switch
+                      aria-label={`启用自定义字段 ${f.label}`}
                       checked={f.enabled}
                       onCheckedChange={(v) => handleToggle(f.id, v)}
                       disabled={pending}
                     />
                   </td>
-                  <td className="px-4 py-2.5">
+                  <td data-label="操作" className="px-4 py-2.5">
                     <div className="flex items-center justify-end gap-1">
                       <Button
                         variant="ghost"
                         size="sm"
                         className="h-7 w-7 p-0"
+                        aria-label={`编辑自定义字段 ${f.label}`}
+                        title="编辑字段"
                         onClick={() => setEditing(f)}
                       >
                         <Pencil className="h-3.5 w-3.5" />
@@ -121,6 +124,8 @@ export function CustomFieldsView({ matterFields }: { matterFields: CustomFieldDe
                         variant="ghost"
                         size="sm"
                         className="h-7 w-7 p-0 text-destructive"
+                        aria-label={`删除自定义字段 ${f.label}`}
+                        title="删除字段"
                         onClick={() => handleDelete(f.id, f.label)}
                         disabled={pending}
                       >

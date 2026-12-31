@@ -113,7 +113,7 @@ async function assertCanModify(id: string, sessionUserId: string, role: string, 
   });
   if (!c) throw new ActionError("联系人不存在");
   const allowed =
-    role === "PRINCIPAL_LAWYER" || managerAuthorized || (role === "CUSTOM" && scopeFor({ role, rolePermissions: grants }, "contacts.manage") === "ALL") || c.createdById === sessionUserId;
+    managerAuthorized || (role === "CUSTOM" && scopeFor({ role, rolePermissions: grants }, "contacts.manage") === "ALL") || c.createdById === sessionUserId;
   if (!allowed) throw new ActionError("无权修改此联系人");
 }
 
@@ -149,7 +149,7 @@ export async function createExternalContact(input: z.infer<typeof externalContac
   });
   if (created.status === "PENDING_REVIEW") {
     await notifyRoleApprovers({
-      roles: ["PRINCIPAL_LAWYER"],
+      roles: [],
       excludeUserId: session.user.id,
       title: "新的通讯录联系人待审核",
       content: `${session.user.name ?? "同事"} 新增了外部联系人「${created.name}」`,
@@ -285,4 +285,19 @@ export async function archiveExternalContact(id: string) {
     targetId: id
   });
   revalidatePath("/contacts");
+}
+
+/** 案件编辑联想只返回可公开选用的法院名录字段。 */
+export async function suggestCourtContacts(query: string) {
+  await requireSession("matters.write");
+  const contains = query.trim().slice(0, 100);
+  if (!contains) return [];
+  return prisma.externalContact.findMany({
+    where: {
+      category: "COURT", status: "APPROVED", archivedAt: null,
+      OR: [{ name: { contains } }, { organization: { contains } }, { phone: { contains } }]
+    },
+    select: { id: true, name: true, organization: true, title: true, phone: true },
+    orderBy: [{ name: "asc" }, { id: "asc" }], take: 10
+  });
 }

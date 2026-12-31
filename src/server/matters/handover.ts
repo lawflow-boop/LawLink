@@ -4,6 +4,7 @@ import {resolveRoleUser} from '@/lib/roles/service';import {scopeFor} from '@/li
 import {assertLiveAssignees,fingerprint,currentActor} from '@/server/intakes/workflow';
 import {readWorkRows,responsibilityReady} from '@/server/reminders/responsibility';
 import {retireScheduleReminders} from '@/server/reminders/schedule';import {auditTx} from '@/server/audit';
+import { matterSummaryFilter } from '@/lib/permissions';
 import { ActionError } from "@/lib/action-error";
 export async function handoverSnapshot(db:Prisma.TransactionClient,matterId:string){
  // 指纹只覆盖实质内容：不含 updatedAt 等易变列——加材料备注、改程序联系法官等
@@ -37,11 +38,12 @@ export async function requestHandoverTx(db:Prisma.TransactionClient,userId:strin
  else {await currentActor(db,userId,'matters.write');if(matter.ownerId!==userId)throw new ActionError('普通交接只能由当前主办发起');}
  if(d.toUserId===matter.ownerId)throw new ActionError('接收人已经是本案主办');await assertLiveAssignees(db,[d.toUserId]);
  const [pending]=await db.$queryRaw<{count:bigint}[]>`SELECT COUNT(*) AS count FROM "MatterHandover" WHERE "matterId"=${d.matterId} AND status='PENDING'`;if(Number(pending.count))throw new ActionError('本案已有待接收交接，请先处理或撤销');
+ if(!d.emergency&&!await db.matter.count({where:{id:d.matterId,...matterSummaryFilter(d.toUserId)}}))throw new ActionError('受限案件仅可向本案经办人发起普通交接');
  const before=await handoverSnapshot(db,d.matterId);
  if(d.emergency)await transfer(db,d.matterId,matter.ownerId,d.toUserId,false);
  const current=d.emergency?await handoverSnapshot(db,d.matterId):before,id=randomUUID();
  await db.$executeRaw`INSERT INTO "MatterHandover" (id,"matterId","fromUserId","toUserId","initiatedById",emergency,reason,snapshot,fingerprint) VALUES (${id},${d.matterId},${matter.ownerId},${d.toUserId},${userId},${d.emergency},${d.reason},${JSON.stringify(before.snapshot)}::jsonb,${current.fingerprint})`;
- await db.notification.create({data:{userId:d.toUserId,type:'SYSTEM',priority:'URGENT',title:d.emergency?'案件已应急接管，请确认承接':'案件待交接确认',content:`${before.snapshot.matter.title}；${d.reason}`,href:'/schedule',refType:'MatterHandover',refId:id}});
+ await db.notification.create({data:{userId:d.toUserId,type:'SYSTEM',priority:'URGENT',title:d.emergency?'案件已应急接管，请确认承接':'案件待交接确认',content:`${before.snapshot.matter.title}；${d.reason}`,href:'/schedule#transfer-'+id,refType:'MatterHandover',refId:id}});
  await auditTx(db,{userId,action:d.emergency?'MATTER_EMERGENCY_TRANSFER':'MATTER_HANDOVER_REQUEST',targetType:'MatterHandover',targetId:id,detail:{matterId:d.matterId,fromUserId:matter.ownerId,toUserId:d.toUserId,reason:d.reason}});return {id,matterId:d.matterId};
 }
 export async function decideHandoverTx(db:Prisma.TransactionClient,userId:string,id:string,revision:number,decision:'ACCEPTED'|'CANCELLED',reason:string){
@@ -50,6 +52,7 @@ export async function decideHandoverTx(db:Prisma.TransactionClient,userId:string
  if(!h||h.revision!==revision||h.status!=='PENDING')throw new ActionError('交接已处理或发生变化');
  if(decision==='ACCEPTED'){
   if(h.toUserId!==userId)throw new ActionError('只能由接收人确认');await assertLiveAssignees(db,[userId]);
+  if(!h.emergency&&!await db.matter.count({where:{id:h.matterId,status:{not:'ARCHIVED'},...matterSummaryFilter(userId)}}))throw new ActionError('案件范围已变化，请原主办核对后重新交接');
   if((await handoverSnapshot(db,h.matterId)).fingerprint!==h.fingerprint)throw new ActionError('待办或责任清单已变化，请发起人刷新交接清单后重新确认');
   if(!h.emergency)await transfer(db,h.matterId,h.fromUserId,h.toUserId,true);
   else {for(const w of (await readWorkRows(db)).filter(w=>w.matterId===h.matterId&&w.assigneeId===userId&&w.state==='OPEN')){const table=w.kind==='Urgent'?'IntakeUrgentItem':'WorkResponsibility';await db.$executeRaw(Prisma.sql`UPDATE ${Prisma.raw(`"${table}"`)} SET "acceptedAt"=NOW(),revision=revision+1 WHERE id=${w.id}`);}}
@@ -64,7 +67,7 @@ export async function decideHandoverTx(db:Prisma.TransactionClient,userId:string
  }
  await db.$executeRaw`UPDATE "MatterHandover" SET status=${decision}::"HandoverState",revision=revision+1,"reviewedAt"=NOW() WHERE id=${id}`;
  await auditTx(db,{userId,action:`MATTER_HANDOVER_${decision}`,targetType:'MatterHandover',targetId:id,detail:{matterId:h.matterId,reason}});
- await db.notification.create({data:{userId:h.initiatedById,type:'SYSTEM',title:decision==='ACCEPTED'?'案件交接已确认':'案件交接已退回',content:reason||'接收人已承接本案及固定清单事项',href:'/schedule',refType:'MatterHandover',refId:id}});return {matterId:h.matterId};
+ await db.notification.create({data:{userId:h.initiatedById,type:'SYSTEM',title:decision==='ACCEPTED'?'案件交接已确认':'案件交接已退回',content:reason||'接收人已承接本案及固定清单事项',href:'/schedule#transfer-'+id,refType:'MatterHandover',refId:id}});return {matterId:h.matterId};
 }
 export async function refreshHandoverTx(db:Prisma.TransactionClient,userId:string,id:string,revision:number){
  const role=await actor(db,userId);const [h]=await db.$queryRaw<{matterId:string;initiatedById:string;toUserId:string;emergency:boolean;revision:number;status:string}[]>`SELECT * FROM "MatterHandover" WHERE id=${id} FOR UPDATE`;

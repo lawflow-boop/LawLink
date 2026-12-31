@@ -1,3 +1,4 @@
+import { requireSystemAdminPage } from "@/lib/auth/session";
 import { getAiSettingsPublic } from "@/server/settings/ai-actions";
 import { getOcrSettingsPublic } from "@/server/settings/ocr-actions";
 import { OcrSettingsForm } from "./_components/ocr-settings-form";
@@ -11,6 +12,7 @@ import { ExternalCallStatsCard } from "./_components/external-call-stats-card";
 import { AdminPageHeader } from "@/components/layout/admin-page-header";
 
 export default async function AiSettingsPage() {
+  await requireSystemAdminPage();
   const [ai, yuandian, callStats, ocr] = await Promise.all([
     getAiSettingsPublic(),
     getYuandianSettingsPublic(),

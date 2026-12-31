@@ -1,3 +1,5 @@
+import {currentHits} from "@/server/conflicts/submitted-intakes";
+import { coordinationNotes, coordinationRows, snapshot } from "@/server/conflicts/coordination";
 import {readIntakeRounds} from "@/server/intakes/revision-history";
 import { prisma } from "@/lib/prisma";
 import { formatDate } from "@/lib/utils";
@@ -5,6 +7,7 @@ import { decryptIdNumber } from "@/lib/clients/id-number-crypto";
 import { clientIdTypeLabel } from "@/lib/clients/person-id";
 import { barFilingLabel, clientTypeLabel, intakeStatusLabel, conflictConclusionLabel, feeTypeLabel, litigationStandingLabel, matterCategoryLabel, matterCategoryKind, partyTypeLabel, procedureTypeLabel } from "@/lib/enums";
 import { buildIntakeConflictQueries, conflictPartyRoleLabel, conflictQueryCoverage, readConflictPayload, type IntakeReviewField, type IntakeReviewSection } from "@/lib/approvals/intake-detail";
+import { readWaiverGate, readWaiverViews } from "@/server/conflicts/waiver-core";
 
 /** 自然人证件字段标签：身份证显示「身份证号」，其他证件带证件类型名 */
 function personIdLabel(idType: string | null | undefined) {
@@ -32,8 +35,10 @@ export async function loadIntakeApprovalDetail(id: string) {
   // 证件号码在审批中直接明文展示（审批授权已在 requireApprovalRecord 对象级校验；2026-09-14 用户确认）
   const clientSnapshot=r.parties.find(p=>p.role==="CLIENT_PARTY");
   const clientId = clientSnapshot ? clientSnapshot.idNumber||clientSnapshot.enterpriseSocialCode : decryptIdNumber(r.client?.idNumber) || null;
+  const rounds = await readIntakeRounds(prisma, id);
   const sections: IntakeReviewSection[] = [
     { title: "基本情况与承办人员", fields: [
+      ...when(Boolean(rounds[0]?.firmCaseNo), field("所案号", rounds[0]?.firmCaseNo)),
       field("案件名称", r.title), field("案件类别", matterCategoryLabel[r.category]), field("收案日期", r.receivedAt),
       field("案由", r.cause?.name ?? r.causeFreeText),
       ...when(Boolean(r.cause && r.causeFreeText && r.causeFreeText !== r.cause.name), field("补充案由", r.causeFreeText)),
@@ -92,7 +97,7 @@ export async function loadIntakeApprovalDetail(id: string) {
   const intakeIds = [...new Set(r.conflictChecks.flatMap(c => c.hits.filter(h => h.targetType === "Intake").map(h => h.targetId)))];
   const [matters, decisions, intakes] = await Promise.all([
     matterIds.length ? prisma.matter.findMany({ where: { id: { in: matterIds }, deletedAt: null }, select: {
-      id: true, internalCode: true, title: true, owner: { select: { name: true } },
+      id: true, teamAccessRestricted: true, internalCode: true, title: true, owner: { select: { name: true } },
       parties: { select: { name: true, idNumber: true, enterpriseSocialCode: true, role: true, standing: true } }
     } }) : [],
     r.conflictChecks.length ? prisma.auditLog.findMany({ where: { action: "CONFLICT_CONCLUSION_SET", targetType: "ConflictCheck", targetId: { in: r.conflictChecks.map(c => c.id) } }, select: { targetId: true } }) : [],
@@ -103,22 +108,28 @@ export async function loadIntakeApprovalDetail(id: string) {
   const byId = new Map(matters.map(m => [m.id, m]));
   const manuallySet = new Set(decisions.map(d => d.targetId));
   const expected = buildIntakeConflictQueries(r, decryptIdNumber);
-  const checks = r.conflictChecks.map(c => {
+  const checks = await Promise.all(r.conflictChecks.map(async c => {
     const payload = readConflictPayload(c.queryPayload);
+    const liveHits=await currentHits(prisma,c.hits,c.checkedAt);
+    if(snapshot(c.queryPayload).matches.length) payload.clientOwnershipNotes=coordinationNotes(
+      await coordinationRows(prisma,r.ownerUserId??r.createdById,c.hits,snapshot(c.queryPayload),c.id));
     const automatic = !manuallySet.has(c.id) && c.conclusion === "DIFFERENT" && !c.hits.length && c.note === "系统自动标记：未命中历史案件冲突。";
     return {
       id: c.id, checkedAt: c.checkedAt, conclusion: automatic ? "未命中（系统自动提示）" : conflictConclusionLabel[c.conclusion],
       source: manuallySet.has(c.id) ? "人工设置结论" : automatic ? "系统检索结果，尚非人工确认" : "待核实",
       decidedBy: automatic ? null : c.decidedBy?.name ?? null, decidedAt: automatic ? null : c.decidedAt, note: c.note,
       coversCurrentParties: conflictQueryCoverage(expected, payload.queries), ...payload,
-      hits: c.hits.map(h => {
+      waivers: await readWaiverViews(prisma, c.id),
+      // 放行门禁状态（与门禁同口径）：须复核命中数、未处理命中数、是否已满足
+      waiverGate: await readWaiverGate(prisma, c.id).then((g) => ({ relevant: g.hits.length, pending: g.pending.length, satisfied: g.satisfied })),
+      hits: liveHits.map(h => {
         const m = h.targetType === "Matter" ? byId.get(h.targetId) : undefined;
         const matched = m?.parties.filter(p => h.matchedField === "name" ? p.name === h.matchedName : h.matchedField === "idNumber" ? p.idNumber === h.matchedValue : h.matchedField === "enterpriseSocialCode" ? p.enterpriseSocialCode === h.matchedValue : false) ?? [];
-        return { id: h.id, matchedName: h.matchedName, matchedField: h.matchedField, matchedValue: h.matchedValue, matchedRatio: h.matchedRatio, severity: h.severity, reason: h.reason,
+        return { id: h.id, hitType: h.hitType, matchedName: h.matchedName, matchedField: h.matchedField, matchedValue: h.matchedValue, matchedRatio: h.matchedRatio, severity: h.severity, reason: h.reason,
           intake: h.targetType === "Intake" ? (() => { const i = intakeById.get(h.targetId); return i ? { title: i.title, status: intakeStatusLabel[i.status], registrant: i.ownerUser?.name ?? i.createdBy?.name ?? "未记录" } : null; })() : null,
-          matter: m ? { code: m.internalCode, title: m.title, ownerName: m.owner?.name ?? "未记录", roles: [...new Set(matched.map(p => `${conflictPartyRoleLabel[p.role]}${p.standing ? ` · ${litigationStandingLabel[p.standing]}` : ""}`))].join("、") || "当前档案无法核实命中角色" } : null };
+          matter: m ? { code: m.internalCode, title: m.teamAccessRestricted ? "【受限】" + m.title : m.title, ownerName: m.owner?.name ?? "未记录", roles: [...new Set(matched.map(p => `${conflictPartyRoleLabel[p.role]}${p.standing ? ` · ${litigationStandingLabel[p.standing]}` : ""}`))].join("、") || "当前档案无法核实命中角色" } : null };
       })
     };
-  });
-  return { rounds:await readIntakeRounds(prisma,id), sections, currentParties: expected, checks, attachments: r.documents };
+  }));
+  return { rounds, sections, currentParties: expected, checks, attachments: r.documents };
 }

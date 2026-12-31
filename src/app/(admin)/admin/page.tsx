@@ -1,6 +1,8 @@
+import { prisma } from "@/lib/prisma";
+import { MetricCard } from "@/components/patterns/moan";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, BellRing, BookOpenCheck, Bot, Building2, FileUp, KeyRound, Layers, ListChecks, Package, ScrollText, ShieldCheck, Users } from "lucide-react";
+import { ArrowRight, BellRing, BookOpenCheck, Bot, Building2, FileText, FileUp, KeyRound, ListChecks, Package, ScrollText, ShieldCheck, Users } from "lucide-react";
 
 import { getSession } from "@/lib/auth/session";
 import { isSystemAdmin } from "@/lib/auth/system-role";
@@ -23,7 +25,7 @@ const adminGroups = [
     items: [
       { href: "/admin/approval-permissions", label: "审批权限", icon: ShieldCheck },
       { href: "/admin/archive-policy", label: "归档制度", icon: BookOpenCheck },
-      { href: "/admin/templates", label: "阶段模板", icon: Layers },
+      { href: "/admin/document-templates", label: "文书模板", icon: FileText },
       { href: "/admin/custom-fields", label: "自定义字段", icon: ListChecks }
     ]
   },
@@ -56,25 +58,35 @@ export default async function AdminHomePage() {
   if (!systemAdmin) {
     return (
       <div className="space-y-5">
-        <PageHeader className="!mb-0" breadcrumb={<>设置 › <b>日常维护</b></>} title="日常维护" sub="你保留原有的期限规则库与批量导入权限，系统级配置仍仅向超级管理员开放。" />
+        <PageHeader className="!mb-0" breadcrumb={<>设置 › <b>日常维护</b></>} title="日常维护" sub="可下载导入模板并校验案件资料。系统设置由超级管理员维护。" />
         <div className="grid gap-4 sm:grid-cols-2">
-          <ManagementCard href="/admin/reminders" label="期限规则库" description="维护法定期限规则、查看提醒扫描与群机器人投递。" icon={BellRing} />
-          <ManagementCard href="/admin/import" label="批量导入" description="使用既有模板导入案件资料。" icon={FileUp} />
+          <ManagementCard href="/admin/import" label="批量导入" description="下载模板，预览并检查案件资料。" icon={FileUp} />
         </div>
       </div>
     );
   }
 
+  const counts = await Promise.all([
+    prisma.user.count({ where: { active: true } }),
+    prisma.team.count({ where: { active: true } }),
+    prisma.approvalPermissionGroup.count({ where: { active: true } }),
+    prisma.documentTemplate.count({ where: { enabled: true } })
+  ]);
   return (
-    <div className="space-y-6">
+    <div className="oa-console space-y-5">
       <PageHeader className="!mb-0" breadcrumb={<>设置 › <b>管理概览</b></>} title="管理后台" sub="在这里维护全所组织、业务规则、外部接入和安全记录。案件办理、客户沟通与审批处理仍在业务系统完成。" />
 
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div className="oa-kpis card">
+        {["在职人员","启用团队","审批权限组","启用模板"].map((name,i) => (
+          <MetricCard key={name} label={name} value={counts[i].toLocaleString("zh-CN")} />
+        ))}
+      </div>
+      <div className="oa-console-groups">
         {adminGroups.map((group) => (
           <section key={group.title} className="card p-4">
             <h2 className="text-[15px] font-semibold">{group.title}</h2>
             <p className="mt-1 text-[12px] leading-5 text-muted-foreground">{group.description}</p>
-            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               {group.items.map((item) => (
                 <ManagementCard key={item.href} {...item} />
               ))}
@@ -103,7 +115,7 @@ function ManagementCard({
   return (
     <Link
       href={href}
-      className="group flex min-h-16 items-start gap-3 rounded-lg border border-border bg-background/60 p-3 transition-[background-color,border-color,transform] duration-150 [transition-timing-function:var(--ease-out)] hover:border-primary/25 hover:bg-primary/[0.035] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 motion-reduce:transform-none"
+      className="oa-admin-link group flex min-h-16 items-start gap-3 rounded-lg border border-border bg-background/60 p-3 transition-[background-color,border-color,transform] duration-150 [transition-timing-function:var(--ease-out)] hover:border-primary/25 hover:bg-primary/[0.035] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 motion-reduce:transform-none"
     >
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-primary" strokeWidth={1.8} />
       <span className="min-w-0 flex-1">

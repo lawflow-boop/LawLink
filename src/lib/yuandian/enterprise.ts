@@ -7,6 +7,7 @@
 import { getYuandianSettings, type ResolvedYuandianSettings } from "./settings";
 import { YuandianNotConfiguredError, YuandianApiError } from "./client";
 import { ActionError } from "@/lib/action-error";
+import { safeFetch } from "@/lib/net/safe-url";
 
 // 元典企业搜索候选
 export type EnterpriseCandidate = {
@@ -19,6 +20,7 @@ export type EnterpriseCandidate = {
 export type MappedEnterpriseInfo = {
   id: string;
   name: string;
+  formerNames?: string[];
   creditCode: string;
   legalRep: string;
   registeredCapital: string;
@@ -63,7 +65,7 @@ export async function searchEnterpriseCandidates(
     data?: EnterpriseCandidate[] | null;
   };
   try {
-    const res = await fetch(url, {
+    const res = await safeFetch(url, {
       method: "GET",
       headers: {
         "X-API-Key": s.apiKey,
@@ -123,10 +125,23 @@ export async function getEnterpriseBaseInfo(
   }
   if (!json.data) return null;
 
+function parseFormerNames(raw: unknown, currentName: string): string[] {
+  const list = Array.isArray(raw)
+    ? raw.filter((v): v is string => typeof v === "string")
+    : typeof raw === "string"
+      ? raw.split(/[、，,;；/\n]+/)
+      : [];
+  const cur = currentName.trim();
+  return [...new Set(list.map((s) => s.trim()).filter((s) => s.length > 0 && s !== "-" && s !== "无" && s !== cur))];
+}
+
   const d = json.data as Record<string, unknown>;
+  const name = getStr(d, "企业名称");
+  const formerNames = parseFormerNames(d["曾用名"] ?? d["历史名称"], name);
   return {
     id: String(d.id ?? id),
-    name: getStr(d, "企业名称"),
+    name,
+    ...(formerNames.length > 0 ? { formerNames } : {}),
     creditCode: getStr(d, "统一社会信用代码"),
     legalRep: getStr(d, "法定代表人"),
     registeredCapital: getStr(d, "注册资本"),

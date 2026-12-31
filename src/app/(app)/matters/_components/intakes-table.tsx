@@ -1,6 +1,8 @@
 "use client";
 
 import type { IntakeStatus, ConflictSeverity } from "@prisma/client";
+import { SealMark } from "@/components/patterns/moan";
+import { matterCategoryTone } from "@/lib/ui/moan-tones";
 import { matterCategoryLabel, matterCategoryShort, intakeStatusLabel } from "@/lib/enums";
 import { formatDate } from "@/lib/utils";
 
@@ -50,7 +52,7 @@ export function IntakesTable({
 
   return (
     <div className="mo-scroll-x">
-      <table className="mo-table" style={{ minWidth: 900 }}>
+      <table data-stack="" className="mo-table" style={{ minWidth: 900 }}>
         <thead>
           <tr>
             <th style={{ width: "30%", paddingLeft: 20 }}>收案 / 当事人</th>
@@ -68,37 +70,44 @@ export function IntakesTable({
             const hitSeverities = it.conflictChecks.flatMap((c) => c.hits.map((h) => h.severity));
             const hasBlocking = hitSeverities.includes("BLOCKING");
             const pendingConclusion = it.conflictChecks.some((c) => c.conclusion === "PENDING");
-            const spine = hasBlocking ? "red" : "amber";
             return (
-              <tr key={it.id} data-spine={spine} className="is-link" onClick={() => { window.location.href = `/intakes/${it.id}`; }}>
-                <td style={{ paddingLeft: 20 }}>
-                  <a href={`/intakes/${it.id}`} className="block min-w-0 no-underline" onClick={(e) => e.stopPropagation()}>
-                    <span className="block truncate text-[13px] font-semibold leading-5 text-foreground">{it.title}</span>
-                    {it.parties.length > 0 ? (
-                      <span className="mt-0.5 block truncate text-[11px] leading-4 text-muted-foreground">
-                        当事人：{it.parties.map((p) => p.name).join("、")}
-                      </span>
-                    ) : null}
-                    {it.matter ? (
-                      <span className="mt-0.5 block font-mono text-[11px] leading-4 text-muted-foreground/70 tabular">
-                        已转案件 {it.matter.internalCode}
-                      </span>
-                    ) : null}
+              <tr key={it.id} className="is-link" onClick={() => { window.location.href = `/intakes/${it.id}`; }}>
+                <td data-label="收案 / 当事人" style={{ paddingLeft: 20 }}>
+                  <a href={`/intakes/${it.id}`} className="oa-case-lead no-underline" onClick={(e) => e.stopPropagation()}>
+                    <SealMark
+                      glyph={matterCategoryShort[it.category as keyof typeof matterCategoryShort] ?? "案"}
+                      tone={matterCategoryTone(it.category)}
+                      dot={hasBlocking}
+                      title={matterCategoryLabel[it.category]}
+                    />
+                    <span className="oa-case-body block">
+                      <span className="block truncate text-[13px] font-semibold leading-5 text-foreground">{it.title}</span>
+                      {it.parties.length > 0 ? (
+                        <span className="mt-0.5 block truncate text-[11px] leading-4 text-muted-foreground">
+                          当事人：{it.parties.map((p) => p.name).join("、")}
+                        </span>
+                      ) : null}
+                      {it.matter ? (
+                        <span className="mt-0.5 block font-mono text-[11px] leading-4 text-muted-foreground/70 tabular">
+                          已转案件 {it.matter.internalCode}
+                        </span>
+                      ) : null}
+                    </span>
                   </a>
                 </td>
-                <td>
-                  <span className="badge b-white">{matterCategoryShort[it.category as keyof typeof matterCategoryShort]}</span>
+                <td data-label="类别" className="text-[12.5px] text-[var(--t-secondary)]">
+                  {matterCategoryLabel[it.category as keyof typeof matterCategoryLabel] ?? it.category}
                 </td>
-                <td className="max-w-[9rem] truncate">
+                <td data-label="委托方" className="max-w-[9rem] truncate">
                   {it.client?.name ?? it.parties[0]?.name ?? "—"}
                 </td>
-                <td className="font-mono text-[12px] text-[var(--t-secondary)]">
+                <td data-label="收案时间" className="font-mono text-[12px] text-[var(--t-secondary)]">
                   {formatDate(new Date(it.receivedAt))}
                 </td>
-                <td className="num font-mono">
+                <td data-label="标的额" className="num font-mono">
                   {it.claimAmount != null ? it.claimAmount.toLocaleString("zh-CN", { maximumFractionDigits: 0 }) : "—"}
                 </td>
-                <td>
+                <td data-label="冲突核查">
                   {it.conflictChecks.length === 0 ? (
                     <span className="text-[12px] text-muted-foreground/55">未发起</span>
                   ) : (
@@ -118,7 +127,7 @@ export function IntakesTable({
                     </span>
                   )}
                 </td>
-                <td>
+                <td data-label="状态">
                   <span className={`badge ${hasBlocking ? "b-red" : "b-amber"}`}>
                     <span className="bdot" />
                     {statusLabel}

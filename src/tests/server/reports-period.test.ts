@@ -70,6 +70,11 @@ describe("periodPresets", () => {
 });
 
 describe("customPeriod", () => {
+  it("拒绝自动进位到次月的日期", () => {
+    expect(() => customPeriod("2026-02-29", "2026-03-02")).toThrow(/格式/);
+    expect(() => customPeriod("2026-04-01", "2026-04-31")).toThrow(/格式/);
+    expect(() => customPeriod("2024-02-29", "2024-02-29")).not.toThrow();
+  });
   it("2026-01-01 ~ 2026-03-31 → start=01-01, end=04-01（含末日 → 半开 +1）", () => {
     const p = customPeriod("2026-01-01", "2026-03-31");
     expect(ymd(p.start)).toEqual([2026, 1, 1]);

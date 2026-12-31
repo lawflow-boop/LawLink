@@ -1,7 +1,7 @@
 "use client";
 
-import { useTransition } from "react";
-import { useForm } from "react-hook-form";
+import { useId, useTransition } from "react";
+import { useForm, type UseFormRegisterReturn } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
@@ -54,15 +54,9 @@ export function ChangePasswordForm() {
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="max-w-md space-y-4">
-      <Field label="当前密码" error={errors.currentPassword?.message}>
-        <Input type="password" autoComplete="current-password" {...register("currentPassword")} />
-      </Field>
-      <Field label="新密码（至少 8 位）" error={errors.newPassword?.message}>
-        <Input type="password" autoComplete="new-password" {...register("newPassword")} />
-      </Field>
-      <Field label="确认新密码" error={errors.confirmPassword?.message}>
-        <Input type="password" autoComplete="new-password" {...register("confirmPassword")} />
-      </Field>
+      <Field label="当前密码" error={errors.currentPassword?.message} input={register("currentPassword")} />
+      <Field label="新密码（至少 8 位）" error={errors.newPassword?.message} input={register("newPassword")} />
+      <Field label="确认新密码" error={errors.confirmPassword?.message} input={register("confirmPassword")} />
       <Button type="submit" disabled={isPending} className="gap-1.5">
         {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
         修改密码
@@ -71,20 +65,24 @@ export function ChangePasswordForm() {
   );
 }
 
-function Field({
-  label,
-  error,
-  children
-}: {
+function Field({ label, error, input }: {
   label: string;
   error?: string;
-  children: React.ReactNode;
+  input: UseFormRegisterReturn<keyof FormValues>;
 }) {
+  const id = useId();
   return (
     <div className="space-y-1.5">
-      <Label className="text-xs">{label}</Label>
-      {children}
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      <Label htmlFor={id} className="text-xs">{label}</Label>
+      <Input
+        {...input}
+        id={id}
+        type="password"
+        autoComplete={input.name === "currentPassword" ? "current-password" : "new-password"}
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? `${id}-error` : undefined}
+      />
+      {error && <p role="alert" id={`${id}-error`} className="text-xs text-destructive">{error}</p>}
     </div>
   );
 }

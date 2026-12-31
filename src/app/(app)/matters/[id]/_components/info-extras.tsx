@@ -40,6 +40,9 @@ import { actionErrorMessage } from "@/lib/action-error";
 type DocLite = { id: string; name: string; size: number | null; createdAt: Date };
 
 export type SealContractItem = {
+  requesterName?:string;purpose?:string;sealDocTypeLabel?:string|null;stampedByMe?:boolean;
+  mine?: boolean;
+  progress?: { label: string; tone: string; handler: string | null };
   id: string;
   code: string;
   documentTitle: string;

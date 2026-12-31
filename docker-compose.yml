@@ -19,6 +19,7 @@ services:
 
   # 仅在 docker compose up app 时启动；本地开发用 npm run dev 就跳过 app
   app:
+    image: ${COMPOSE_PROJECT_NAME:-lawlink}-app
     build: .
     container_name: lawlink-app
     restart: unless-stopped
@@ -26,7 +27,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-lawlink}:${POSTGRES_PASSWORD:-lawlink}@db:5432/${POSTGRES_DB:-lawlink}?schema=public
+      DATABASE_URL: &database_url postgresql://${POSTGRES_USER:-lawlink}:${POSTGRES_PASSWORD:-lawlink}@db:5432/${POSTGRES_DB:-lawlink}?schema=public
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
       NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
       STORAGE_ENCRYPTION_KEY: ${STORAGE_ENCRYPTION_KEY}
@@ -40,6 +41,29 @@ services:
       - backups:/app/backups
     profiles:
       - full
+
+  # 仅空库首次初始化使用。先构建 app、执行迁移，再 docker compose run --rm init。
+  # 不随 full 启动，不对外暴露端口；初始密码只通过本服务的临时 secret 提供。
+  init:
+    profiles: ["init"]
+    image: ${COMPOSE_PROJECT_NAME:-lawlink}-app
+    pull_policy: never
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: *database_url
+      STORAGE_ENCRYPTION_KEY: ${STORAGE_ENCRYPTION_KEY:-}
+      APP_STORAGE_DIR: /app/storage
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-系统管理员}
+      DISABLE_CRON: "1"
+    volumes:
+      - app_storage:/app/storage
+    secrets:
+      - seed_admin_password
+    command: ["node", "scripts/init-admin.cjs"]
 
   # 本地开发用邮件收件箱（--profile dev 才启动，不影响默认部署）
   # 2026-09-20 第六轮体检 P1-1：此前误写在顶级 volumes: 下，导致整个
@@ -57,3 +81,7 @@ volumes:
   postgres_data:
   app_storage:
   backups:
+
+secrets:
+  seed_admin_password:
+    environment: SEED_ADMIN_PASSWORD

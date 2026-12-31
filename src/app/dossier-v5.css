@@ -1,0 +1,496 @@
+/* ══════════════════════════════════════════════════════════════════════════
+   案件详情页 v5 皮肤 —— 设计稿「案件详情页 v5」的视觉语言落地
+   ══════════════════════════════════════════════════════════════════════════
+
+   为什么单独一层令牌，而不是逐条改样式：
+   详情页现有样式 83% 走 var()，只要在作用域里重定义令牌，大部分视觉就换过来了。
+   写死色值的那 70 来处在文件末尾单独收敛。
+
+   作用域 [data-skin="v5"] 挂在 AppShell 根节点上，只在案件详情页路由生效。
+   若日后要全站采用这套皮，把下面的选择器换成 :root 即可，不必改任何组件。
+
+   与 v4 墨案的根本差别是色温：v4 是冷灰绿（#F2F4F3 / #E8ECEA），
+   v5 是暖纸米（#F7F5F0 / #E6E1D6）。这不是调色，是整体基调翻转，
+   所以只改栅格而不改这一层，视觉上不会有任何"像设计稿"的感觉。
+   ────────────────────────────────────────────────────────────────────────── */
+
+[data-skin="v5"] {
+  /* === 画布与表面：纸 ===================================================== */
+  --bg-canvas:   #F7F5F0;  /* 宣纸底 */
+  --bg-card:     #FFFFFF;
+  --bg-hover:    #F3F0E9;
+  --bg-sunken:   #EFEBE2;
+  --bg-tint:     #E4F0ED;  /* 青瓷淡 */
+  --bg-glass:    rgba(247,245,240,0.88);
+  --bg-inverse:  #141C28;  /* 墨 */
+  --bg-navy:     #141C28;
+
+  /* === 墨色文本 ========================================================== */
+  --t-primary:   #1A2230;
+  --t-secondary: #5A6472;
+  --t-muted:     #767B84;
+  --t-faint:     #9A9EA6;
+
+  /* === 品牌：青瓷 ======================================================== */
+  --teal:        #2E7D6F;
+  --teal-h:      #266A5E;
+  --teal-deep:   #1F5A50;
+  --teal-soft:   #E4F0ED;
+  --teal-line:   #BFD9D2;
+  --navy:        #141C28;
+
+  /* === 赭石 ============================================================== */
+  --bronze:      #8A6A2F;
+  --bronze-bg:   #F4EBDA;
+  --bronze-line: #E3D4B4;
+
+  /* === 语义色：朱砂 / 青瓷 / 赭石 / 靛青 ================================= */
+  --green:       #2E7D6F;  --green-bg:  #E4F0ED;  --green-line: #BFD9D2;
+  --blue:        #3D5A8C;  --blue-bg:   #E9EFF7;  --blue-line:  #C6D4E7;
+  --amber:       #8A6A2F;  --amber-bg:  #F4EBDA;  --amber-line: #E3D4B4;
+  --red:         #B33A28;  --red-bg:    #FBEDE9;  --red-line:   #EDC8BF;
+  --violet:      #6B4E8A;  --violet-bg: #F0EAF5;  --violet-line:#D9CBE5;
+  --slate:       #5A6472;  --slate-bg:  #EFEBE2;  --slate-line: #DCD7CA;
+
+  /* === 描边：暖米，不是冷灰 ============================================== */
+  --bd-hair:     #EFEBE2;
+  --bd-subtle:   #E6E1D6;
+  --bd-default:  #DCD7CA;
+  --bd-strong:   #C8C3B6;
+
+  /* === 字体 ==============================================================
+     Noto Sans SC 放在栈首，装了就用、没装退回 PingFang SC。
+     自部署律所可能没有外网，因此不引 Google Fonts，不做网络请求。 */
+  --font-sans: "Noto Sans SC", "PingFang SC", -apple-system, BlinkMacSystemFont, "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+
+  /* === 圆角：硬朗 ========================================================
+     v4 是 6/8/12 的圆润卡片，v5 收到 2/3/4/6。
+     这是"档案"质感与"消费级 App"质感的主要分野，比颜色更决定观感。 */
+  --r-xs: 2px; --r-sm: 3px; --r-md: 4px; --r-lg: 6px; --r-xl: 8px;
+
+  /* === 阴影：几乎不用，靠描边分层 ======================================== */
+  --sh-sm: none;
+  --sh-md: 0 1px 2px rgba(20,28,40,0.05);
+  --sh-lg: 0 6px 20px -12px rgba(20,28,40,0.22);
+
+  background: var(--bg-canvas);
+  font-family: var(--font-sans);
+  color: var(--t-primary);
+}
+
+/* ── 全局表面跟随皮肤 ────────────────────────────────────────────────── */
+[data-skin="v5"] .sidebar,
+[data-skin="v5"] .topbar {
+  background: #FFFFFF;
+  border-color: #E0DACC;
+}
+
+/* ── 详情页内写死的色值收敛到皮肤 ─────────────────────────────────────
+   这些是 v4 时期直接写进规则的十六进制值，不走 var()，
+   因此换令牌管不到，必须在皮肤层显式盖掉。 */
+[data-skin="v5"] .mo-dossier .dos-head {
+  /* 案卷头：墨色实底，不再是蓝黑渐变 */
+  background: linear-gradient(140deg, #141C28 0%, #1B2634 58%, #10161F 100%);
+  color: #F2EFE8;
+}
+[data-skin="v5"] .mo-dossier .dos-head .dos-eyebrow { color: #93A1B0; }
+[data-skin="v5"] .mo-dossier .dos-head .ctx-badges { border-top-color: rgba(255,255,255,0.10); }
+
+/* 卡片：描边转暖米，圆角收硬 */
+[data-skin="v5"] .mo-dossier .bk,
+[data-skin="v5"] .mo-dossier .card {
+  border-color: var(--bd-subtle);
+  border-radius: var(--r-md);
+  box-shadow: none;
+}
+
+/* 药丸形收为方角标签：档案感的关键一处 */
+[data-skin="v5"] .mo-dossier .chip,
+[data-skin="v5"] .mo-dossier .tag,
+[data-skin="v5"] .mo-dossier .dos-ct .it,
+[data-skin="v5"] .mo-dossier .dos-ct a {
+  border-radius: var(--r-sm);
+}
+
+/* 数字一律等宽体，金额与日期对得齐 */
+[data-skin="v5"] .mo-dossier .num,
+[data-skin="v5"] .mo-dossier .amt,
+[data-skin="v5"] .mo-dossier .dt,
+[data-skin="v5"] .mo-dossier .count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   案卷头 v5 —— 按设计稿重写（旧的 .dos-head 体系在 v5 皮肤下整体让位）
+   ══════════════════════════════════════════════════════════════════════════
+   设计稿把四件事压进同一块墨底：身份（面包屑+标题）、对阵（谁告谁）、
+   最急节点（唯一朱砂）、数据带（钱与人与时间）+ 程序轴。
+   旧版把程序轴做成案卷头外的独立卡片区，v5 收回头内做成标签页——
+   因为「在哪个程序」是案件身份的一部分，不是一个并列的功能区。
+   ────────────────────────────────────────────────────────────────────────── */
+
+[data-skin="v5"] .dh {
+  background: #141C28;
+  color: #EEF2F6;
+  padding: 16px 24px 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+}
+[data-skin="v5"] .dh-top { display: flex; align-items: flex-start; gap: 28px; }
+[data-skin="v5"] .dh-id { flex-grow: 1; min-width: 0; }
+
+/* 面包屑 */
+[data-skin="v5"] .dh-crumb { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; font-size: 11.5px; color: #93A1B0; }
+[data-skin="v5"] .dh-crumb a { color: #93A1B0; text-decoration: none; }
+[data-skin="v5"] .dh-crumb a:hover { color: #C9D5E0; text-decoration: underline; }
+[data-skin="v5"] .dh-crumb .sep { opacity: .45; }
+[data-skin="v5"] .dh-crumb .code { font-family: var(--font-mono); color: #BFCBD6; }
+[data-skin="v5"] .dh-crumb .st {
+  font-size: 11px; font-weight: 700; color: #7FD3C6;
+  border: 1px solid rgba(127,211,198,.4); border-radius: 3px; padding: 1px 7px;
+}
+[data-skin="v5"] .dh-crumb .st.warn { color: #DCB273; border-color: rgba(220,178,115,.4); }
+[data-skin="v5"] .dh-crumb .st.hot  { color: #FF8E74; border-color: rgba(255,142,116,.45); }
+[data-skin="v5"] .dh-crumb .st.mute { color: #9FAFBE; border-color: rgba(159,175,190,.35); }
+
+/* 标题 */
+[data-skin="v5"] .dh-title {
+  margin: 10px 0 0; font-size: 23px; font-weight: 900;
+  letter-spacing: -.01em; line-height: 1.32; color: #FFFFFF;
+}
+
+/* 对阵：色条 + 名称 + 角色。我方青瓷、对方赭石，中缝「诉」 */
+[data-skin="v5"] .dh-vs { margin-top: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+[data-skin="v5"] .dh-vs .side { display: flex; align-items: center; gap: 8px; min-width: 0; }
+[data-skin="v5"] .dh-vs .bar { width: 3px; height: 24px; border-radius: 2px; flex-shrink: 0; background: #2E7D6F; }
+[data-skin="v5"] .dh-vs .side.op .bar { background: #8A6A2F; }
+[data-skin="v5"] .dh-vs .nm { font-size: 13.5px; font-weight: 700; color: #F2F6F9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-skin="v5"] .dh-vs .role {
+  font-size: 10.5px; font-weight: 700; flex-shrink: 0; border-radius: 3px; padding: 2px 7px;
+  color: #7FD3C6; background: rgba(46,125,111,.22);
+}
+[data-skin="v5"] .dh-vs .side.op .role { color: #DCB273; background: rgba(138,106,47,.26); }
+[data-skin="v5"] .dh-vs .mid { font-size: 10.5px; color: #6E7E90; letter-spacing: .3em; flex-shrink: 0; }
+
+/* 最急节点：全页唯一的朱砂。不紧急时保持中性，避免到处红 */
+[data-skin="v5"] .dh-urgent {
+  flex-shrink: 0; width: 262px;
+  background: rgba(255,255,255,.05);
+  border: 1px solid rgba(255,255,255,.12);
+  border-left: 3px solid #6E7E90;
+  border-radius: 3px; padding: 12px 16px 13px;
+}
+[data-skin="v5"] .dh-urgent.hot { border-left-color: #D7503A; }
+[data-skin="v5"] .dh-urgent .lb { font-size: 10.5px; font-weight: 700; letter-spacing: .16em; color: #9FAFBE; }
+[data-skin="v5"] .dh-urgent .ti { margin-top: 7px; font-size: 14.5px; font-weight: 700; color: #FFFFFF; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-skin="v5"] .dh-urgent .at { margin-top: 3px; font-size: 11.5px; font-family: var(--font-mono); color: #A6B5C3; }
+[data-skin="v5"] .dh-urgent .cd { margin-top: 10px; display: flex; align-items: baseline; gap: 7px; }
+[data-skin="v5"] .dh-urgent .cd .n { font-family: var(--font-mono); font-size: 31px; font-weight: 700; line-height: 1; color: #D8E2EA; }
+[data-skin="v5"] .dh-urgent.hot .cd .n { color: #FF8E74; }
+[data-skin="v5"] .dh-urgent .cd .u { font-size: 11.5px; color: #93A1B0; }
+[data-skin="v5"] .dh-urgent.hot .cd .u { color: #D0A091; }
+
+/* 数据带：钱、时间、人。竖线分隔，数字等宽 */
+[data-skin="v5"] .dh-band {
+  margin-top: 15px; display: flex; align-items: center; flex-wrap: wrap;
+  border-top: 1px solid rgba(255,255,255,.1);
+}
+[data-skin="v5"] .dh-band .f { padding: 10px 20px 11px; display: flex; align-items: baseline; gap: 8px; border-left: 1px solid rgba(255,255,255,.1); }
+[data-skin="v5"] .dh-band .f:first-child { padding-left: 0; border-left: 0; }
+[data-skin="v5"] .dh-band .k { font-size: 11px; color: #8E9DAC; }
+[data-skin="v5"] .dh-band .v { font-family: var(--font-mono); font-size: 13.5px; color: #E4EAF0; }
+[data-skin="v5"] .dh-band .v.txt { font-family: var(--font-sans); font-size: 12.5px; }
+[data-skin="v5"] .dh-band .v.teal { color: #7FD3C6; }
+[data-skin="v5"] .dh-band .v.blue { color: #9EC2F0; }
+[data-skin="v5"] .dh-band .v.hot  { color: #FF8E74; }
+[data-skin="v5"] .dh-band .v.gold { color: #DCB273; }
+[data-skin="v5"] .dh-band .acts { margin-left: auto; display: flex; align-items: center; gap: 7px; padding-bottom: 2px; }
+
+/* 案卷头内的按钮：墨底上的浅描边 */
+[data-skin="v5"] .mo-dossier .dh .btn,
+[data-skin="v5"] .mo-dossier .dh-band .acts .btn {
+  height: 29px; padding: 0 11px; border-radius: 4px;
+  border: 1px solid rgba(255,255,255,.2); background: transparent;
+  font-size: 12px; color: #C9D5E0; box-shadow: none;
+}
+[data-skin="v5"] .mo-dossier .dh .btn:hover { background: rgba(255,255,255,.08); color: #FFFFFF; }
+[data-skin="v5"] .mo-dossier .dh .btn-primary {
+  background: #F0F3F6; border-color: #F0F3F6; color: #141C28; font-weight: 700; padding: 0 13px;
+}
+[data-skin="v5"] .mo-dossier .dh .btn-primary:hover { background: #FFFFFF; color: #141C28; }
+
+/* 程序轴：收进案卷头，当前程序是纸色标签页，与下方工作区连成一片 */
+[data-skin="v5"] .dh-procs { display: flex; align-items: stretch; flex-wrap: wrap; gap: 2px; margin-top: 2px; }
+[data-skin="v5"] .dh-proc {
+  padding: 9px 16px 10px; display: flex; align-items: center; gap: 8px;
+  color: #93A1B0; border: 0; background: transparent; border-radius: 3px 3px 0 0; cursor: pointer;
+}
+[data-skin="v5"] .dh-proc:hover { background: rgba(255,255,255,.06); color: #C9D5E0; }
+[data-skin="v5"] .dh-proc .dot { width: 6px; height: 6px; border-radius: 50%; background: #2E7D6F; flex-shrink: 0; }
+[data-skin="v5"] .dh-proc .nm { font-size: 13px; font-weight: 700; }
+[data-skin="v5"] .dh-proc .no { font-family: var(--font-mono); font-size: 10.5px; opacity: .8; }
+[data-skin="v5"] .dh-proc .stt { font-size: 10.5px; color: #7FD3C6; }
+[data-skin="v5"] .dh-proc.on {
+  background: #F7F5F0; color: #1A2230; border-bottom: 2px solid #D7503A;
+}
+[data-skin="v5"] .dh-proc.on:hover { background: #F7F5F0; }
+[data-skin="v5"] .dh-proc.on .dot { background: #D7503A; }
+[data-skin="v5"] .dh-proc.on .no { color: #5A6472; opacity: 1; }
+[data-skin="v5"] .dh-proc.on .stt { color: #2E7D6F; }
+[data-skin="v5"] .dh-proc.add { font-size: 12px; color: #8E9DAC; padding: 9px 14px 10px; }
+
+/* 窄屏：最急节点落到标题下方，不再挤在右侧 */
+@media (max-width: 1000px) {
+  [data-skin="v5"] .dh-top { flex-direction: column; gap: 14px; }
+  [data-skin="v5"] .dh-urgent { width: 100%; }
+}
+[data-skin="v5"] .dh-proc-del { margin-left: 2px; opacity: .45; display: inline-flex; }
+[data-skin="v5"] .dh-proc-del:hover { opacity: 1; color: #FF8E74; }
+/* 未登记的案号：说出来，但不抢视线 */
+[data-skin="v5"] .dh-proc .no.un { font-style: italic; opacity: .6; }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   三栏工作区 —— 设计稿的 200px + 1fr + 296px
+   ══════════════════════════════════════════════════════════════════════════
+   为什么用 @container 而不是 @media：
+   断点要判断的是「本容器还剩多少宽」，而这取决于侧栏是 64 还是 228。
+   视口两种情况下都是 1512，media query 量不到这个差别——
+   2026-09-22 就是在这里出的错，三栏硬挤进 1236 把工作面压到 700px。
+   容器查询量的正是容器自身宽度，因而能区分侧栏两态。
+   ────────────────────────────────────────────────────────────────────────── */
+[data-skin="v5"] .mo-dossier { container-type: inline-size; container-name: dossier; }
+
+[data-skin="v5"] .mo-dossier .dos-work-3 {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 296px;
+  gap: 18px;
+  align-items: start;
+  /* 与案卷头同一口径的 24px 内缩，两块因此左右对齐 */
+  padding: 18px 24px 0;
+}
+/* 脊柱提到第一列后，.dos-flow 只是纵向容器，不再自己切栅格 */
+[data-skin="v5"] .mo-dossier .dos-work-3 .dos-flow {
+  display: flex; flex-direction: column; gap: 14px; min-width: 0;
+  /* 必须显式改回 stretch：v4 的 .dos-flow 是 grid + align-items:start，
+     在 grid 里那只影响纵向，换成 flex column 后它会让子元素按内容宽度收缩——
+     办案视图曾因此被压成 56px 宽的一条（2026-09-22 实测）。 */
+  align-items: stretch;
+  grid-template-columns: none;
+}
+
+/* 侧栏展开：可用宽降到约 1236，右栏下沉为横排三卡，工作面不被压窄。
+   设计稿「侧栏展开时的自适应」画板就是这个形态。 */
+@container dossier (max-width: 1320px) {
+  [data-skin="v5"] .mo-dossier .dos-work-3 { grid-template-columns: 188px minmax(0, 1fr); }
+  [data-skin="v5"] .mo-dossier .dos-work-3 .dos-rail {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+}
+
+/* 更窄：脊柱转横向条，整体落单列 */
+@container dossier (max-width: 900px) {
+  [data-skin="v5"] .mo-dossier .dos-work-3 { grid-template-columns: minmax(0, 1fr); }
+  [data-skin="v5"] .mo-dossier .dos-vline { position: static; max-height: none; overflow: visible; }
+  [data-skin="v5"] .mo-dossier .dos-vline-head { flex-direction: row; align-items: baseline; gap: 8px; }
+  [data-skin="v5"] .mo-dossier .dos-vline-list { display: flex; overflow-x: auto; padding: 6px; gap: 2px; }
+  [data-skin="v5"] .mo-dossier .dos-vnode { flex: 0 0 auto; }
+  [data-skin="v5"] .mo-dossier .dos-vnode::before { left: 26px; right: -2px; top: 17px; bottom: auto; width: auto; height: 2px; }
+  [data-skin="v5"] .mo-dossier .dos-vnode button { flex-direction: column; align-items: flex-start; min-width: 96px; }
+}
+
+/* ── 视图页签：下划线式，位于工作面顶部 ──────────────────────────────
+   设计稿是 14px 文字 + 2px 下边框，当前项墨色加粗。
+   原来的按钮/胶囊式在这套纸质语言里过重。 */
+[data-skin="v5"] .mo-dossier .dos-views {
+  display: flex; align-items: center; gap: 24px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--bd-default);
+  padding: 0 2px; margin: 0 0 14px;
+  background: none; border-radius: 0;
+}
+[data-skin="v5"] .mo-dossier .dos-view {
+  padding: 0 0 10px; margin-bottom: -1px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: none; box-shadow: none;
+  font-size: 14px; font-weight: 500; color: var(--t-muted);
+  display: flex; align-items: center; gap: 6px;
+}
+[data-skin="v5"] .mo-dossier .dos-view:hover { color: var(--t-secondary); background: none; }
+[data-skin="v5"] .mo-dossier .dos-view.on {
+  font-weight: 700; color: var(--t-primary); border-bottom-color: var(--t-primary); background: none;
+}
+/* 页签图标在设计稿里不出现，留给计数角标 */
+[data-skin="v5"] .mo-dossier .dos-view > svg { display: none; }
+[data-skin="v5"] .mo-dossier .dos-view .n {
+  min-width: 17px; height: 17px; line-height: 17px; padding: 0 5px;
+  border-radius: 3px; background: var(--bg-sunken); color: var(--t-muted);
+  font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; text-align: center;
+}
+[data-skin="v5"] .mo-dossier .dos-view.on .n { background: var(--teal-soft); color: var(--teal-deep); }
+[data-skin="v5"] .mo-dossier .dos-view .n.hot { background: var(--red-bg); color: var(--red); }
+
+/* ── 页签行：左页签 + 右常驻入口 ─────────────────────────────────── */
+[data-skin="v5"] .mo-dossier .dos-viewbar {
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 16px;
+  border-bottom: 1px solid var(--bd-default); margin: 0 0 15px;
+}
+[data-skin="v5"] .mo-dossier .dos-viewbar .dos-views { border-bottom: 0; margin: 0; }
+[data-skin="v5"] .mo-dossier .dos-viewbar-acts { display: flex; align-items: center; gap: 7px; padding-bottom: 7px; flex-shrink: 0; }
+[data-skin="v5"] .mo-dossier .dos-viewbar-acts .btn {
+  height: 27px; padding: 0 10px; border: 1px solid var(--bd-default); border-radius: 4px;
+  background: var(--bg-card); font-size: 11.5px; color: var(--t-secondary); box-shadow: none;
+}
+[data-skin="v5"] .mo-dossier .dos-viewbar-acts .btn:hover { border-color: var(--bd-strong); color: var(--t-primary); }
+
+/* ── 环节卡：方形字块 + 名称 + 说明 + 右侧竖排指标 ────────────────── */
+[data-skin="v5"] .mo-dossier .dos-stage { border-radius: var(--r-md); border-color: var(--bd-subtle); box-shadow: none; }
+[data-skin="v5"] .mo-dossier .dos-stage-head { gap: 16px; align-items: flex-start; padding: 16px 18px; }
+[data-skin="v5"] .mo-dossier .dos-stage-head .ic-wrap {
+  width: 42px; height: 42px; border-radius: 3px; flex-shrink: 0;
+  font-size: 17px; font-weight: 900;
+}
+[data-skin="v5"] .mo-dossier .dos-stage-name { font-size: 17px; font-weight: 900; letter-spacing: -.01em; }
+[data-skin="v5"] .mo-dossier .dos-stage-summary {
+  margin: 5px 0 0; padding: 0; font-size: 12px; line-height: 1.75; color: var(--t-secondary); background: none;
+}
+[data-skin="v5"] .mo-dossier .dos-stage-meta { margin-top: 6px; font-size: 11px; color: var(--t-muted); }
+[data-skin="v5"] .mo-dossier .dos-stage-kpi { display: flex; gap: 22px; flex-shrink: 0; }
+[data-skin="v5"] .mo-dossier .dos-stage-kpi .lb { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; color: var(--t-muted); white-space: nowrap; }
+[data-skin="v5"] .mo-dossier .dos-stage-kpi .nv {
+  margin-top: 3px; font-family: var(--font-mono); font-size: 19px; font-weight: 700; color: var(--t-primary); white-space: nowrap;
+}
+[data-skin="v5"] .mo-dossier .dos-stage-kpi .nv.hot { color: var(--red); }
+[data-skin="v5"] .mo-dossier .dos-stage-kpi .nv.warn { color: var(--amber); }
+[data-skin="v5"] .mo-dossier .dos-stage-guide-btn { flex-shrink: 0; align-self: flex-start; }
+
+/* 窄工作面：指标换行到说明下方，不挤压标题 */
+@container dossier (max-width: 1100px) {
+  [data-skin="v5"] .mo-dossier .dos-stage-head { flex-wrap: wrap; }
+  [data-skin="v5"] .mo-dossier .dos-stage-kpi { gap: 18px; order: 3; width: 100%; }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   档案页 —— 字段表与区块卡改为设计稿形态
+   ══════════════════════════════════════════════════════════════════════════
+   v4 的字段表是「灰底标签列 + 全边框表格」，密度高但很重，像后台管理界面。
+   设计稿是两列列表：80px 灰标签 + 13px 值，行间一根细线，外框交给区块卡。
+   ────────────────────────────────────────────────────────────────────────── */
+[data-skin="v5"] .mo-dossier .mo-field-grid {
+  border: 0; border-radius: 0; background: none; overflow: visible;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 28px;
+}
+[data-skin="v5"] .mo-dossier .mo-field {
+  box-shadow: none; gap: 16px; padding: 9px 0;
+  border-bottom: 1px solid var(--bd-hair);
+  align-items: baseline;
+}
+[data-skin="v5"] .mo-dossier .mo-field-k {
+  width: 80px; padding: 0; background: none; border-right: 0;
+  font-size: 12px; line-height: 1.6; color: var(--t-muted);
+  text-align: left; text-align-last: left;
+}
+[data-skin="v5"] .mo-dossier .mo-field-v {
+  padding: 0; font-size: 13px; line-height: 1.6; font-weight: 400; color: var(--t-primary);
+}
+[data-skin="v5"] .mo-dossier .mo-field-v.mono { font-size: 12.5px; }
+/* 工作面变窄时字段落单列，标签仍占 80px */
+@container dossier (max-width: 1100px) {
+  [data-skin="v5"] .mo-dossier .mo-field-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 区块卡：白底 + 暖米描边 + 标题条。图标底色去掉，设计稿里标题是纯文字 */
+[data-skin="v5"] .mo-dossier .dos-group + .dos-group { border-top: 1px solid var(--bd-hair); }
+[data-skin="v5"] .mo-dossier .dos-group-h {
+  gap: 10px; padding: 13px 20px 12px;
+  border-bottom: 1px solid var(--bd-hair);
+}
+[data-skin="v5"] .mo-dossier .dos-group-h .ic {
+  width: 20px; height: 20px; padding: 0; border-radius: 0;
+  background: none; color: var(--t-muted);
+}
+[data-skin="v5"] .mo-dossier .dos-group-h .t { font-size: 14.5px; font-weight: 700; }
+[data-skin="v5"] .mo-dossier .dos-group-h .h { font-size: 12px; color: var(--t-muted); }
+[data-skin="v5"] .mo-dossier .dos-group-b { padding: 8px 20px 16px; }
+
+/* 当事人卡：我方青瓷、对方赭石，左侧 3px 色条（与案卷头对阵同一语言） */
+[data-skin="v5"] .mo-dossier .dos-vs-side { border-radius: var(--r-md); border-color: var(--bd-subtle); }
+
+/* ── 财务 KPI 卡：左对齐 + 副说明（设计稿形态）────────────────────────
+   v4 是居中小卡、10px 大写标签，像仪表盘。设计稿是左对齐的账目，
+   数字下面跟一句话说明它的含义——「¥50,000」不如「¥50,000 等客户付款」有用。 */
+[data-skin="v5"] .mo-dossier .fin-stat { text-align: left; padding: 13px 16px 14px; }
+[data-skin="v5"] .mo-dossier .fin-stat-k {
+  font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--t-muted);
+}
+[data-skin="v5"] .mo-dossier .fin-stat-v {
+  margin-top: 6px; font-size: 19px !important; font-weight: 700; line-height: 1.15;
+}
+[data-skin="v5"] .mo-dossier .fin-stat-h { margin-top: 5px; font-size: 11px; color: var(--t-muted); }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   控件：按钮 / 徽标 / 通用卡片
+   ══════════════════════════════════════════════════════════════════════════
+   v4 按钮是 34px 高、13px 字、8px 圆角，偏消费级；
+   设计稿是 27px / 11.5px / 4px，主按钮墨色实底。
+   这是「风格不像」最直接的一层——形和色都对了，按钮不对仍然不像。
+   ────────────────────────────────────────────────────────────────────────── */
+[data-skin="v5"] .mo-dossier .btn {
+  height: 27px; padding: 0 12px; gap: 5px;
+  font-size: 11.5px; font-weight: 500; letter-spacing: 0;
+  border-radius: 4px; box-shadow: none;
+  border: 1px solid var(--bd-default); background: var(--bg-card); color: var(--t-secondary);
+}
+[data-skin="v5"] .mo-dossier .btn:hover { background: var(--bg-hover); border-color: var(--bd-strong); color: var(--t-primary); }
+[data-skin="v5"] .mo-dossier .btn-sm { height: 25px; padding: 0 9px; font-size: 11px; }
+[data-skin="v5"] .mo-dossier .btn > svg { width: 13px; height: 13px; }
+
+/* 主按钮：墨色实底，不是品牌青——设计稿把青瓷留给「我方/已完成」的语义 */
+[data-skin="v5"] .mo-dossier .btn-primary {
+  background: #1A2230; border-color: #1A2230; color: #FFFFFF; font-weight: 700;
+}
+[data-skin="v5"] .mo-dossier .btn-primary:hover { background: #2A3444; border-color: #2A3444; color: #FFFFFF; }
+
+[data-skin="v5"] .mo-dossier .btn-secondary { background: var(--bg-card); border-color: var(--bd-default); color: var(--t-secondary); }
+[data-skin="v5"] .mo-dossier .btn-ghost { border-color: transparent; background: transparent; }
+[data-skin="v5"] .mo-dossier .btn-ghost:hover { background: var(--bg-hover); border-color: transparent; }
+
+/* 徽标：方角小标签，不是胶囊 */
+[data-skin="v5"] .mo-dossier .badge {
+  border-radius: 3px; font-size: 10.5px; font-weight: 700; padding: 1px 7px; height: auto; line-height: 17px;
+}
+
+/* 通用卡片：详情页里引用的共享组件（如事项责任与交接）用的是 Tailwind rounded-xl，
+   皮肤管不到，这里按 v5 收到 4px 并去掉阴影，否则它在一堆方角卡里格外扎眼 */
+[data-skin="v5"] .mo-dossier section.rounded-xl,
+[data-skin="v5"] .mo-dossier div.rounded-xl,
+[data-skin="v5"] .mo-dossier .rounded-lg {
+  border-radius: var(--r-md);
+  border-color: var(--bd-subtle);
+  box-shadow: none;
+}
+
+/* 工作面收为两列或单列时，跟进仍留在程序栏下方，其余侧栏卡片沿用原来的下沉规则。 */
+.mo-dossier .dos-rail-wrap { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.mo-dossier .dos-recent { min-width: 0; container: followups / inline-size; }
+.mo-dossier .dos-recent .rail-sec-head { padding: 10px 14px; font-size: 13px; }
+@container dossier (max-width: 1320px) {
+  .mo-dossier .dos-work-3 > .dos-rail-wrap { display: contents; }
+  .mo-dossier .dos-work-3 .dos-recent { grid-area: 1 / 1 / 2 / -1; }
+}
+@media (max-width: 1180px) {
+  .mo-dossier .dos-work:not(.dos-work-3) > .dos-rail-wrap { display: contents; }
+  .mo-dossier .dos-work:not(.dos-work-3) .dos-recent { grid-row: 1; }
+}
+@container followups (min-width: 340px) {
+  .mo-dossier .dos-recent-list { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(175px, 1fr); overflow-x: auto; }
+  .mo-dossier .dos-recent-list .dos-glance-row { min-width: 0; }
+  .mo-dossier .dos-recent-list .dos-glance-row + .dos-glance-row { border-left: 1px solid var(--bd-hair); }
+}

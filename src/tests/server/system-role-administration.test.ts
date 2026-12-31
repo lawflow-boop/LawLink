@@ -26,7 +26,7 @@ vi.mock("@/lib/auth/session", () => ({
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
-import { updateUserSystemRole } from "@/server/users/actions";
+import { setUserActive, updateUserSystemRole } from "@/server/users/actions";
 
 const targetId = "c222222222222222222222222";
 
@@ -40,6 +40,16 @@ beforeEach(() => {
 });
 
 describe("系统管理身份", () => {
+  it("禁用前资料已变化，阻止旧窗口覆盖", async () => {
+    db.user.findUniqueOrThrow.mockResolvedValue({ active: true, updatedAt: new Date(10) });
+    await expect(setUserActive({ id: targetId, active: false, expectedUpdatedAt: new Date(0) })).rejects.toThrow("已变化");
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+  it("岗位仍停用时不能恢复登录", async () => {
+    db.user.findUniqueOrThrow.mockResolvedValue({ active: false, updatedAt: new Date(10), role: "CUSTOM", roleDefinition: { active: false } });
+    await expect(setUserActive({ id: targetId, active: true, expectedUpdatedAt: new Date(10) })).rejects.toThrow("岗位");
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
   it("与业务岗位分开授予，并撤销目标账号的旧会话", async () => {
     await updateUserSystemRole({ id: targetId, systemRole: "SUPER_ADMIN", expectedSystemRole: "NONE" });
     expect(db.user.update).toHaveBeenCalledWith({
@@ -62,7 +72,7 @@ describe("系统管理身份", () => {
 
   it("撤销时保护最后一名有效系统超级管理员", async () => {
     db.user.findUniqueOrThrow.mockResolvedValue({ active: true, systemRole: "SUPER_ADMIN" });
-    db.user.count.mockResolvedValue(1);
+    db.user.count.mockResolvedValue(0);
     await expect(updateUserSystemRole({ id: targetId, systemRole: "NONE", expectedSystemRole: "SUPER_ADMIN" })).rejects.toThrow("至少一个有效系统超级管理员");
     expect(db.user.update).not.toHaveBeenCalled();
   });

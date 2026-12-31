@@ -36,9 +36,9 @@ describe("客户身份规范化（P0-1）", () => {
     expect(duplicateWhereInput({ idType: "USCC", idNumber: "Y", excludeId: "c1" })).toEqual({
       idType: "USCC", idNumberBlind: expect.any(String), id: { not: "c1" }
     });
-    expect(nameWhereInput({ name: "张三" })).toEqual({ name: "张三", deletedAt: null });
+    expect(nameWhereInput({ name: "张三" })).toEqual({ name: { equals: "张三", mode: "insensitive" }, deletedAt: null });
     expect(nameWhereInput({ name: "张三", excludeId: "c1" })).toEqual({
-      name: "张三", deletedAt: null, id: { not: "c1" }
+      name: { equals: "张三", mode: "insensitive" }, deletedAt: null, id: { not: "c1" }
     });
   });
 });
@@ -62,7 +62,7 @@ const { db, session } = vi.hoisted(() => {
   const dbObj = { ...models, $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({ ...models })) };
   return {
     db: dbObj as Record<string, any>,
-    session: { user: { id: "clawyer0000000000000000001", role: "PRINCIPAL_LAWYER", rolePermissions: undefined } }
+    session: { user: { id: "clawyer0000000000000000001", role: "PRINCIPAL_LAWYER", managerAuthorized: true, rolePermissions: undefined } }
   };
 });
 vi.mock("@/lib/prisma", () => ({ prisma: db }));

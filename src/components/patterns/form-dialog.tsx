@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import styles from "./form-dialog.module.css";
 
 /** 标题和操作留在窗口内，长表单只滚动正文；不改变表单提交关系。 */
-export const FormDialogContent = forwardRef<ElementRef<typeof DialogContent>, ComponentPropsWithoutRef<typeof DialogContent>>(({ className, ...props }, ref) => <DialogContent ref={ref} className={cn("flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0", styles.frame, className)} {...props} />);
+export const FormDialogContent = forwardRef<ElementRef<typeof DialogContent>, ComponentPropsWithoutRef<typeof DialogContent>>(({ className, ...props }, ref) => <DialogContent data-oa-form="true" ref={ref} className={cn("flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0", styles.frame, className)} {...props} />);
 FormDialogContent.displayName = "FormDialogContent";
 
 export function FormDialogBody({ className, ...props }: HTMLAttributes<HTMLDivElement>) {

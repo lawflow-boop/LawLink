@@ -6,6 +6,9 @@ import { requireSession } from "@/lib/auth/session";
 import { approvalAudit } from "@/lib/approvals/service";
 import { myProfileSchema, bindIdentitySchema, correctIdentitySchema } from "./profile-schema";
 import { ProfileInputError, assertProfileActor, assertProfileVersion, identitySummary, profileTransaction, saveBasicProfile, verifyProfilePassword } from "./profile-service";
+// ZodError 的 digest 透出靠 action-error 的原型注入（见该模块说明）。本文件用 zod
+// 校验但不抛 ActionError，显式副作用导入以免依赖「其他模块碰巧先加载」。
+import "@/lib/action-error";
 
 function refreshProfiles() {
   revalidatePath("/", "layout");

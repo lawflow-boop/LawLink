@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useForm, useFieldArray, useWatch } from "react-hook-form";
+import type { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 import { Plus, X, Loader2, Trash2, Star, Sparkles, Search } from "lucide-react";
@@ -28,6 +29,7 @@ import {
 } from "@/components/ui/sheet";
 import { PERSON_ID_TYPES, clientIdTypeLabel, personIdError, sanitizePersonIdInput } from "@/lib/clients/person-id";
 import { clientCreateSchema, type ClientCreateInput } from "@/server/clients/schemas";
+import { checkClientDuplicate } from "@/server/clients/dedup";
 import { createClient, updateClient } from "@/server/clients/actions";
 import {
   cooperationStatusLabel,
@@ -57,6 +59,7 @@ const emptyDefaults: ClientCreateInput = {
   idNumber: "",
   address: "",
   legalRep: "",
+  formerNames: [],
   phone: "",
   email: "",
   source: "",
@@ -66,7 +69,7 @@ const emptyDefaults: ClientCreateInput = {
   ethnicity: "",
   tags: [],
   notes: "",
-  contacts: [{ name: "", title: "", phone: "", email: "", wechat: "", isPrimary: true, notes: "" }]
+  contacts: []
 };
 
 export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
@@ -81,7 +84,7 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
     setValue,
     reset,
     formState: { errors }
-  } = useForm<ClientCreateInput>({
+  } = useForm<z.input<typeof clientCreateSchema>, unknown, ClientCreateInput>({
     resolver: zodResolver(clientCreateSchema),
     defaultValues: emptyDefaults
   });
@@ -90,9 +93,33 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
   const watchedValues = useWatch({ control });
   const watch = <T = any,>(path: string) => readFormPath<T>(watchedValues, path);
   const watchedType = watch<ClientCreateInput["type"]>("type");
-  const personIdType = watch<ClientCreateInput["idType"]>("idType") || "ID_CARD";
+  const personIdType = watch<ClientCreateInput["idType"]>("idType") || (watchedType === "INDIVIDUAL" ? "ID_CARD" : "USCC");
   const watchedIdNumber = watch<string | undefined>("idNumber") ?? "";
   const watchedTags = watch<string[]>("tags");
+  const watchedFormerNames = watch<string[]>("formerNames") ?? [];
+  const [formerNameDraft, setFormerNameDraft] = useState("");
+
+  const name = (watch<string>("name") ?? "").trim();
+  const identity = watchedIdNumber.trim();
+  const editingId = editingClient?.id;
+  const [check,setCheck] = useState<{key:string;result:Awaited<ReturnType<typeof checkClientDuplicate>>|null}>();
+  const key = JSON.stringify([editingId,name,personIdType,identity]);
+  const current = check?.key === key ? check.result : undefined;
+  const duplicate = current?.idNumberDuplicate;
+  const blocked = !!duplicate || !!current?.unavailable;
+  useEffect(()=>{
+    if (!open || (!name && !identity)) return;
+    let stale = false;
+    const timer = setTimeout(async ()=>{
+      try {
+        const result = await checkClientDuplicate({ name, idType: personIdType, idNumber:identity, excludeId:editingId });
+        if (!stale) setCheck({key,result});
+      } catch {
+        if (!stale) setCheck({key,result:null});
+      }
+    },350);
+    return ()=>{ stale=true; clearTimeout(timer); };
+  },[open,key,name,identity,personIdType,editingId]);
 
   // 当 editing 切换时重置表单
   useEffect(() => {
@@ -106,6 +133,7 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
         idNumber: editingClient.idNumber ?? "",
         address: editingClient.address ?? "",
         legalRep: (editingClient as any).legalRep ?? "",
+        formerNames: (editingClient as any).formerNames ?? [],
         phone: editingClient.phone ?? "",
         email: editingClient.email ?? "",
         source: editingClient.source ?? "",
@@ -118,6 +146,7 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
         contacts:
           editingClient.contacts && editingClient.contacts.length > 0
             ? editingClient.contacts.map((c) => ({
+                contactId: c.id,
                 name: c.name,
                 title: c.title ?? "",
                 phone: c.phone ?? "",
@@ -131,13 +160,17 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
     } else {
       reset(emptyDefaults);
     }
+    setFormerNameDraft("");
   }, [editingClient, open, reset]);
 
   function onSubmit(values: ClientCreateInput) {
+    if (blocked) return;
     startTransition(async () => {
       try {
         if (isEdit && editingClient) {
-          await updateClient({ id: editingClient.id, ...values });
+          const removedContactIds = (editingClient.contacts ?? []).filter(c =>
+            !values.contacts.some(v => v.contactId === c.id)).map(c=>c.id);
+          await updateClient({ id: editingClient.id, ...values, removedContactIds });
           toast.success("客户已更新");
         } else {
           await createClient(values);
@@ -197,8 +230,26 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
     });
   }
 
+  function addFormerNames(raw: string) {
+    const parts = raw
+      .split(/[、，,;；/\n]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s !== (getValues("name") || "").trim());
+    if (!parts.length) return;
+    const merged = [...new Set([...(watchedFormerNames || []), ...parts])];
+    setValue("formerNames", merged, { shouldDirty: true });
+    setFormerNameDraft("");
+  }
+
+  function removeFormerName(target: string) {
+    setValue("formerNames", (watchedFormerNames || []).filter((n) => n !== target), { shouldDirty: true });
+  }
+
   function handlePickCandidate(item: EnterpriseSearchItem) {
     startAiFill(async () => {
+      const prevName = (getValues("name") || "").trim();
+      const initialFormer = [...new Set([...(getValues("formerNames") ?? []), ...(prevName && prevName !== item.name ? [prevName] : [])])].filter((n) => n.trim() && n !== item.name);
+      if (initialFormer.length) setValue("formerNames", initialFormer, { shouldDirty: true });
       setValue("idNumber", item.creditCode, { shouldDirty: true, shouldValidate: true });
       setValue("name", item.name, { shouldDirty: true });
       setCandidates(null);
@@ -207,6 +258,10 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
         if (r.configured && r.info) {
           if (r.info.legalRep) setValue("legalRep", r.info.legalRep, { shouldDirty: true });
           if (r.info.address) setValue("address", r.info.address, { shouldDirty: true });
+          if (r.info.formerNames?.length) {
+            const merged = [...new Set([...(getValues("formerNames") ?? []), ...r.info.formerNames])].filter((n) => n.trim() && n !== item.name);
+            if (merged.length) setValue("formerNames", merged, { shouldDirty: true });
+          }
           toast.success(`已回填：${item.name}`);
         }
       } catch (err) {
@@ -276,8 +331,10 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
 
               <Field label="证件类型" required>
                 <Select
-                  value={watch<ClientCreateInput["idType"]>("idType") || (watchedType === "INDIVIDUAL" ? "ID_CARD" : "USCC")}
+                  value={personIdType}
                   onValueChange={(v) => {
+                    // 切换主体会卸载旧的证件选项，忽略下拉框短暂的空值。
+                    if (!v) return;
                     setValue("idType", v as NonNullable<ClientCreateInput["idType"]>, { shouldDirty: true });
                     if (watchedType === "INDIVIDUAL") setValue("idNumber", sanitizePersonIdInput(v, watch("idNumber") ?? ""), { shouldDirty: true });
                   }}
@@ -373,6 +430,20 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
                 )}
               </Field>
 
+              {current === null || blocked || current?.nameDuplicates.length ? (
+                <div role="status" className="col-span-2 space-y-1 rounded-md bg-[var(--bg-sunken)] p-3 text-sm">
+                  {current === null ? "暂时未能查重，保存时会再次核验证件号码。" :
+                   current?.unavailable ? "该证件号码已登记，档案已停用或不可查看。请联系管理员核对。" :
+                   duplicate ? <>该证件号码已登记，请核对已有客户。
+                    <a className="text-primary underline" target="_blank" rel="noreferrer" href={"/clients/"+duplicate.id}>
+                      {duplicate.name} {duplicate.internalCode} · 查看档案
+                    </a></> :
+                   <>有同名客户，请核对证件。不同主体可继续建档。
+                     {current?.nameDuplicates.map(c=><a key={c.id} className="block text-primary underline" target="_blank"
+                       rel="noreferrer" href={"/clients/"+c.id}>{c.name} {c.internalCode} · 查看档案</a>)}
+                   </>}
+                </div>
+              ) : null}
               <Field label="主要联系电话">
                 <Input className="font-mono" placeholder="11 位手机号" {...register("phone")} />
               </Field>
@@ -386,9 +457,62 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
               </Field>
 
               {watchedType !== "INDIVIDUAL" && (
-                <Field label="法定代表人">
-                  <Input placeholder="法定代表人姓名" {...register("legalRep")} />
-                </Field>
+                <>
+                  <Field label="法定代表人">
+                    <Input placeholder="法定代表人姓名" {...register("legalRep")} />
+                  </Field>
+                  <div className="col-span-2 space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">
+                      企业 / 机构曾用名（修改客户名称保存时将自动沉淀原名称，用于利益冲突防漏检）
+                    </Label>
+                    <div className="flex gap-1.5">
+                      <Input
+                        value={formerNameDraft}
+                        onChange={(e) => setFormerNameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            addFormerNames(formerNameDraft);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (formerNameDraft.trim()) addFormerNames(formerNameDraft);
+                        }}
+                        placeholder="输入历史曾用名后按回车添加（多个可用顿号「、」分隔）"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9 shrink-0"
+                        onClick={() => addFormerNames(formerNameDraft)}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        添加
+                      </Button>
+                    </div>
+                    {watchedFormerNames.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {watchedFormerNames.map((fn) => (
+                          <span
+                            key={fn}
+                            className="inline-flex items-center gap-1 rounded border border-border bg-muted/50 px-2 py-0.5 text-xs"
+                          >
+                            曾用名：{fn}
+                            <button
+                              type="button"
+                              aria-label={`移除曾用名 ${fn}`}
+                              onClick={() => removeFormerName(fn)}
+                              className="text-muted-foreground hover:text-foreground"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </>
               )}
 
               <Field label="案源">
@@ -482,7 +606,7 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
                       phone: "",
                       email: "",
                       wechat: "",
-                      isPrimary: false,
+                      isPrimary: fields.length===0,
                       notes: ""
                     })
                   }
@@ -591,7 +715,7 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
             </Button>
             <Button
               type="submit"
-              disabled={isPending}
+              disabled={isPending || blocked}
               className="gap-1.5 "
             >
               {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -617,7 +741,6 @@ function Section({
     <section className="mb-6">
       <header className="mb-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <span className="h-3 w-0.5 rounded-full bg-primary" />
           <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             {title}
           </h3>

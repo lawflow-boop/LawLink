@@ -1,3 +1,4 @@
+import { canReadDocument } from "@/lib/approvals/documents";
 import { prisma } from "@/lib/prisma";
 import { storage } from "@/lib/storage";
 import { decryptBuffer, sha256 } from "@/lib/storage/crypto";
@@ -39,27 +40,35 @@ export async function createArchiveDocumentSnapshots(input: {
   matterId: string;
   orderedDocumentIds: string[];
   itemIdsByDocumentId: Map<string, string[]>;
+  catalog?: {actorId:string; countPages:(buffer:Buffer, mime:string|null)=>Promise<number|null>};
 }): Promise<ArchiveDocumentSnapshot[]> {
   const uniqueIds = [...new Set(input.orderedDocumentIds)];
   if (!uniqueIds.length) return [];
   const rows = await prisma.document.findMany({
-    where: { id: { in: uniqueIds }, matterId: input.matterId, deletedAt: null },
+    where: { id: { in: uniqueIds }, matterId: input.matterId, deletedAt: null,
+      ...(input.catalog ? { NOT: [{ tags: { has: "卷宗封皮" } }, { tags: { has: "卷宗目录" } }] } : {}) },
     select: {
-      id: true, matterId: true, name: true, category: true, status: true, version: true, isLatest: true, path: true, mimeType: true,
+      intakeId: true, uploadedById: true, createdAt: true, id: true, matterId: true, name: true, category: true, status: true, version: true, isLatest: true, path: true, mimeType: true,
       size: true, sha256: true, encrypted: true, iv: true, authTag: true, deletedAt: true,
       folder: { select: { name: true } }
     }
   });
   if (rows.length !== uniqueIds.length) throw new ActionError("部分归档材料不存在、已删除或不属于本案");
   const byId = new Map(rows.map((row) => [row.id, row]));
-  return Promise.all(uniqueIds.map(async (id, index) => {
+  // 逐份读取，避免整卷解密及 PDF 解析占满内存。
+  const result: ArchiveDocumentSnapshot[] = [];
+  for (const [index, id] of uniqueIds.entries()) {
     const doc = byId.get(id)!;
+    if (input.catalog && !await canReadDocument(input.catalog.actorId, doc, "preview")) {
+      throw new ActionError("部分材料无权预览，请核对材料授权");
+    }
     const buffer = await readArchiveDocument(doc);
     const contentHash = sha256(buffer);
     if (doc.sha256 && doc.sha256 !== contentHash) {
       throw new ActionError(`材料“${doc.name}”的内容与登记校验值不一致`);
     }
-    return {
+    result.push({
+      ...(input.catalog ? { pages: await input.catalog.countPages(buffer, doc.mimeType), uploadedAt: doc.createdAt.toISOString() } : {}),
       id: doc.id,
       name: doc.name,
       category: doc.category,
@@ -72,8 +81,9 @@ export async function createArchiveDocumentSnapshots(input: {
       sha256: contentHash,
       checklistItemIds: input.itemIdsByDocumentId.get(doc.id) ?? [],
       order: index + 1
-    };
-  }));
+    });
+  }
+  return result;
 }
 
 export async function verifyArchiveSnapshotDocuments(

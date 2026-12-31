@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useTransition } from "react";
+import { useTransition } from "react";
 import { auditActionLabel, auditTargetLabel } from "@/lib/audit-labels";
 import { useRouter } from "next/navigation";
 import { RotateCcw } from "lucide-react";
@@ -14,20 +14,10 @@ import {
   SelectValue
 } from "@/components/ui/select";
 import { AdminPageHeader } from "@/components/layout/admin-page-header";
-import { shMonthDayTime } from "@/lib/ui/sh-time";
+import { formatDateTime } from "@/lib/utils";
+import type { listAuditLogs } from "@/server/settings/actions";
 
-type AuditItem = {
-  id: string;
-  userId: string | null;
-  action: string;
-  targetType: string | null;
-  targetId: string | null;
-  detail: unknown;
-  ip: string | null;
-  userAgent: string | null;
-  createdAt: Date;
-  user: { id: string; name: string } | null;
-};
+type Filters = { action: string; userId: string; targetUserId: string; days: string };
 
 const actionColor: Record<string, string> = {
   LOGIN: "#1E56C8",
@@ -54,98 +44,49 @@ function colorFor(action: string) {
 }
 
 export function AuditView({
-  items,
-  distinctActions,
-  userOptions,
-  initialFilters
-}: {
-  items: AuditItem[];
-  distinctActions: string[];
-  userOptions: { id: string; name: string }[];
-  initialFilters: { action: string; userId: string; days: string };
-}) {
+  items, distinctActions, userOptions, initialFilters, page, limit, total
+}: Awaited<ReturnType<typeof listAuditLogs>> & { initialFilters: Filters }) {
   const router = useRouter();
-  const [, startTransition] = useTransition();
-  const [action, setAction] = useState(initialFilters.action);
-  const [userId, setUserId] = useState(initialFilters.userId);
-  const [days, setDays] = useState(initialFilters.days);
+  const [pending, startTransition] = useTransition();
+  const { action, userId, targetUserId, days } = initialFilters;
+  function updateUrl(next: Partial<Filters>, nextPage = 1) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries({ ...initialFilters, ...next })) {
+      if (value !== "ALL" && !(key === "days" && value === "30")) params.set(key, value);
+    }
+    if (nextPage > 1) params.set("page", String(nextPage));
+    startTransition(() => router.replace(params.size ? `/admin/audit?${params}` : "/admin/audit"));
+  }
 
-  const updateUrl = useCallback(
-    (next: Partial<{ action: string; userId: string; days: string }>) => {
-      const params = new URLSearchParams();
-      const a = next.action ?? action;
-      const u = next.userId ?? userId;
-      const d = next.days ?? days;
-      if (a && a !== "ALL") params.set("action", a);
-      if (u && u !== "ALL") params.set("userId", u);
-      if (d && d !== "30") params.set("days", d);
-      startTransition(() => {
-        router.replace(`/admin/audit${params.toString() ? `?${params.toString()}` : ""}`);
-      });
-    },
-    [router, action, userId, days]
-  );
-
-  function reset() {
-    setAction("ALL");
-    setUserId("ALL");
-    setDays("30");
-    startTransition(() => router.replace("/admin/audit"));
+  function accountFilter(key: "userId" | "targetUserId", label: string) {
+    return <Select disabled={pending} value={initialFilters[key]} onValueChange={value => updateUrl({ [key]: value })}>
+      <SelectTrigger aria-label={label} className="h-9 w-48 bg-background">
+        <span className="shrink-0 text-muted-foreground">{label}</span><SelectValue placeholder="未知账号" />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="ALL">全部</SelectItem>
+        {userOptions.map(u => <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>)}
+      </SelectContent>
+    </Select>;
   }
 
   return (
     <div className="space-y-4">
-      <AdminPageHeader title="审计日志" sub={<>当前筛选下 <b>{items.length}</b> 条 · 敏感操作（明文查看、导出、权限变更）均在此留痕，不可删除</>} />
+      <AdminPageHeader title="审计日志" sub={<>当前筛选下 <b>{total}</b> 条 · 可分别追溯谁执行了操作、哪个账号发生了变更</>} />
 
       <div className="flex flex-wrap items-center gap-3 card p-3">
-        <Select
-          value={action}
-          onValueChange={(v) => {
-            setAction(v);
-            updateUrl({ action: v });
-          }}
-        >
-          <SelectTrigger className="h-9 w-44 bg-background">
-            <SelectValue placeholder="动作" />
-          </SelectTrigger>
-          <SelectContent className="max-h-80">
-            <SelectItem value="ALL">全部动作</SelectItem>
-            {distinctActions.map((a) => (
-              <SelectItem key={a} value={a}>
-                {auditActionLabel(a)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <Select
-          value={userId}
-          onValueChange={(v) => {
-            setUserId(v);
-            updateUrl({ userId: v });
-          }}
-        >
-          <SelectTrigger className="h-9 w-40 bg-background">
-            <SelectValue placeholder="用户" />
-          </SelectTrigger>
+        <Select disabled={pending} value={action} onValueChange={value => updateUrl({ action: value })}>
+          <SelectTrigger aria-label="操作类型" className="h-9 w-56 bg-background"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="ALL">全部用户</SelectItem>
-            {userOptions.map((u) => (
-              <SelectItem key={u.id} value={u.id}>
-                {u.name}
-              </SelectItem>
-            ))}
+            <SelectItem value="ALL">全部操作</SelectItem>
+            {[...new Set(action === "ALL" ? distinctActions : [action, ...distinctActions])].map(a =>
+              <SelectItem key={a} value={a}>{auditActionLabel(a)}</SelectItem>)}
           </SelectContent>
         </Select>
-
-        <Select
-          value={days}
-          onValueChange={(v) => {
-            setDays(v);
-            updateUrl({ days: v });
-          }}
-        >
-          <SelectTrigger className="h-9 w-32 bg-background">
+        {accountFilter("userId", "操作人")}
+        {accountFilter("targetUserId", "被操作账号")}
+        <Select disabled={pending} value={days} onValueChange={value => updateUrl({ days: value })}>
+          <SelectTrigger aria-label="时间范围" className="h-9 w-32 bg-background">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -156,8 +97,8 @@ export function AuditView({
           </SelectContent>
         </Select>
 
-        {(action !== "ALL" || userId !== "ALL" || days !== "30") && (
-          <Button variant="ghost" size="sm" onClick={reset} className="gap-1">
+        {(action !== "ALL" || targetUserId !== "ALL" || page > 1 || userId !== "ALL" || days !== "30") && (
+          <Button variant="ghost" size="sm" onClick={() => updateUrl({ action: "ALL", days: "30", userId: "ALL", targetUserId: "ALL" })} className="gap-1">
             <RotateCcw className="h-3.5 w-3.5" />
             重置
           </Button>
@@ -192,7 +133,7 @@ export function AuditView({
                     </Badge>
                     {it.targetType && (
                       <span className="font-mono text-xs text-muted-foreground">
-                        {auditTargetLabel(it.targetType)}
+                        {auditTargetLabel(it.targetType)} {it.targetName}
                       </span>
                     )}
                     {it.targetId && (
@@ -201,17 +142,18 @@ export function AuditView({
                       </span>
                     )}
                   </div>
+                  {it.summary && <p className="mt-1 text-xs">{it.summary}</p>}
                   <details className="mt-1 text-xs text-muted-foreground">
                     <summary className="cursor-pointer">技术详情</summary>
                     <pre className="mt-1 max-h-48 overflow-auto font-mono text-[10px]">
-                      {JSON.stringify({ action: it.action, targetType: it.targetType, detail: it.detail }, null, 2)}
+                      {JSON.stringify({ action: it.action, targetType: it.targetType }, null, 2)}
                     </pre>
                   </details>
                 </div>
                 <div className="text-right text-xs">
                   <div>{it.user?.name ?? "—"}</div>
                   <div className="font-mono text-[10px] text-muted-foreground tabular">
-                    {shMonthDayTime(it.createdAt)}
+                    {formatDateTime(it.createdAt)}
                   </div>
                 </div>
               </li>
@@ -219,6 +161,11 @@ export function AuditView({
           })}
         </ul>
       )}
+      {(total > limit || page > 1) && <div className="flex items-center justify-end gap-3 text-xs">
+        <Button size="sm" variant="outline" disabled={pending || page <= 1} onClick={() => updateUrl({}, page - 1)}>上一页</Button>
+        第 {page} 页 · 共 {Math.max(1, Math.ceil(total / limit))} 页
+        <Button size="sm" variant="outline" disabled={pending || page * limit >= total} onClick={() => updateUrl({}, page + 1)}>下一页</Button>
+      </div>}
     </div>
   );
 }

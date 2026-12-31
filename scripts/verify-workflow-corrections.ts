@@ -46,7 +46,7 @@ async function main(){assert.match(database,/^lawlink_workflow_trial_\d{8}_[a-f0
  await reject("必须明确撤回核销",()=>tx(t=>submitCorrectionTx(t,owner,input({allocationReversals:[]}))),/撤回足额核销/);
  await reject("必须明确撤回票款",()=>tx(t=>submitCorrectionTx(t,owner,input({invoiceReversals:[]}))),/撤回足额票款/);
  await reject("不能撤回跨案核销",()=>tx(t=>submitCorrectionTx(t,owner,input({allocationReversals:[{targetId:other.alloc.id,amount:"20000"}]}))),/不属于/);
- await reject("不能减免跨案应收",()=>tx(t=>submitCorrectionTx(t,owner,input({debtTreatment:"WAIVE_DEBT",waivers:[{targetId:other.ar.id,amount:"20000"}]}))),/本案/);
+ await reject("不能减免跨案应收",()=>tx(t=>submitCorrectionTx(t,owner,input({debtTreatment:"WAIVE_DEBT",waivers:[{targetId:other.ar.id,amount:"20000"}]}))),/免除应收须对应本笔实收的原核销关系/);
  await reject("免除额不能小于退款",()=>tx(t=>submitCorrectionTx(t,owner,input({debtTreatment:"WAIVE_DEBT",waivers:[{targetId:f.ar.id,amount:"10000"}]}))),/必须等于/);
  await reject("撤回金额不能超过更正额",()=>tx(t=>submitCorrectionTx(t,owner,input({allocationReversals:[{targetId:f.alloc.id,amount:"20001"}]}))),/超过本次/);
  await reject("误录冲销必须剩余全额",()=>tx(t=>submitCorrectionTx(t,owner,input({type:"REVERSAL"}))),/全部剩余/);
@@ -79,7 +79,7 @@ async function main(){assert.match(database,/^lawlink_workflow_trial_\d{8}_[a-f0
  let ledger=await readLedger(db,[f.m.id]);assert.equal(ledger.summary.outstanding,"20000.00");assert.equal(ledger.summary.netReceived,"80000.00");assert.equal(ledger.invoices[0].linked.toFixed(2),"80000.00");results.push("保留债权退款恢复应收并撤回票款");
  pos=(await commissionPositions(db,[f.m.id]))[0];assert.equal(pos.accrued.toFixed(2),"24000.00");assert.equal(pos.recoverable.toFixed(2),"6000.00");assert.equal(pos.netPaid.toFixed(2),"30000.00");results.push("原分成按快照调整，实际超付单列待扣回");
  await reject("不能重复确认退款",()=>decide(c2.id),/已处理/);
- await reject("不能超过实际支付额扣回",()=>tx(t=>settleCommissionTx(t,finance,{commissionEntryId:pos.id,revision:pos.revision,kind:"RECOVERED",amount:"30001",occurredAt:now,voucherReference:"超额"})),/超过实际/);
+ await reject("不能超过当前可扣回额",()=>tx(t=>settleCommissionTx(t,finance,{commissionEntryId:pos.id,revision:pos.revision,kind:"RECOVERED",amount:"6001",occurredAt:now,voucherReference:"超额"})),/扣回超过当前待扣回金额/);
  await tx(t=>settleCommissionTx(t,finance,{commissionEntryId:pos.id,revision:pos.revision,kind:"RECOVERED",amount:"6000",occurredAt:now,voucherReference:"实退六千"}));
  pos=(await commissionPositions(db,[f.m.id]))[0];assert.equal(pos.recoverable.toFixed(2),"0.00");assert.equal(pos.recovered.toFixed(2),"6000.00");results.push("实际扣回后超付消除");
  stage="waiver-discount";
@@ -101,7 +101,7 @@ async function main(){assert.match(database,/^lawlink_workflow_trial_\d{8}_[a-f0
  await decide(stale.id,finance,"REJECTED");assert.equal((await readLedger(db,[other.m.id])).summary.netReceived,"100000.00");results.push("退回申请不影响余额");
  await reject("已退回申请不能确认",()=>decide(stale.id),/已处理/);
  await db.matter.update({where:{id:other.m.id},data:{status:"ARCHIVED"}});
- await reject("归档案件继续锁定更正",()=>tx(t=>submitCorrectionTx(t,owner,of)),/归档.*收尾权限/);
+ await reject("归档案件继续锁定更正",()=>tx(t=>submitCorrectionTx(t,owner,of)),/归档后财务处理须独立的财务收尾权限/);
  const report=join(tmpdir(),`${prefix}.json`);writeFileSync(report,JSON.stringify({database,at:new Date(),status:"PASS",results},null,2));console.log(`PASS: ${results.length} correction and settlement cases; report ${report}`);
 }
 main().catch(e=>{console.error(`FAIL: stage=${stage}`);console.error(e instanceof Prisma.PrismaClientKnownRequestError?`Prisma ${e.code}`:e instanceof Error?e.message.replace(/postgres(?:ql)?:\/\/\S+/g,"[redacted]"):"Unknown");process.exitCode=1;}).finally(async()=>{if(db)await db.user.updateMany({where:{email:{endsWith:"@example.invalid"},id:{startsWith:prefix}},data:{active:false}});await db?.$disconnect();await config.$disconnect();});

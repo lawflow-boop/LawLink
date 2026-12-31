@@ -6,13 +6,15 @@ import type { InvoiceRequestStatus } from "@prisma/client";
 import { Button } from "@/components/ui/button";
 import { invoiceRequestStatusLabel, invoiceRequestStatusColor } from "@/lib/enums";
 import { formatCurrency, cn } from "@/lib/utils";
-import { approvalHref } from "@/lib/approvals/workspace";
+import { approvalHref, APPROVAL_STATUS_LABELS } from "@/lib/approvals/workspace";
 import type { InvoiceRequestRow } from "./finance-view";
 import { matterHref } from "@/lib/matters/route";
 import { shMonthDayTime } from "@/lib/ui/sh-time";
 
-const STATUS_TABS: { key: InvoiceRequestStatus | "ALL"; label: string }[] = [
-  { key: "PENDING", label: "待处理" },
+type InvoiceFilter = InvoiceRequestStatus | "ALL";
+const STATUS_TABS: { key: InvoiceFilter; label: string }[] = [
+  { key: "PENDING", label: "待审批" },
+  { key: "APPROVED", label: "待开票" },
   { key: "ISSUED", label: "已开具" },
   { key: "REJECTED", label: "已驳回" },
   { key: "ALL", label: "全部" }
@@ -31,24 +33,25 @@ const INVOICE_ITEM_LABEL = {
 } as const;
 
 export function InvoiceManagementSection({
-  requests,
-  canApprove
+  requests
 }: {
   requests: InvoiceRequestRow[];
-  canApprove: boolean;
 }) {
-  const [filter, setFilter] = useState<InvoiceRequestStatus | "ALL">("PENDING");
-
-  const filtered = requests.filter((r) => filter === "ALL" || r.status === filter);
+  function matches(r:InvoiceRequestRow, key:InvoiceFilter) {
+    return key==="ALL" || (key==="APPROVED" ? r.approvalStatus==="WAITING_INVOICE" : r.status===key);
+  }
+  const [filter, setFilter] = useState<InvoiceFilter>(()=>requests.some(r=>matches(r,"APPROVED")) ? "APPROVED"
+    : requests.some(r=>r.status==="PENDING") ? "PENDING" : "ALL");
+  const filtered = requests.filter(r=>matches(r,filter));
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-1 rounded-lg border border-border bg-muted/30 p-1">
+      <div className="flex flex-wrap gap-1 rounded-lg border border-border bg-muted/30 p-1">
         {STATUS_TABS.map((t) => {
           const count =
             t.key === "ALL"
               ? requests.length
-              : requests.filter((r) => r.status === t.key).length;
+              : requests.filter((r) => matches(r,t.key)).length;
           const active = filter === t.key;
           return (
             <button
@@ -88,16 +91,16 @@ export function InvoiceManagementSection({
               return (
                 <li
                   key={r.id}
-                  className="flex items-center gap-4 px-5 py-4 transition-colors hover:bg-popover/30"
+                  className="flex flex-wrap items-center gap-3 px-5 py-3 transition-colors hover:bg-popover/30"
                 >
                   <span
                     className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium"
                     style={{ borderColor: `${color}50`, color }}
                   >
                     <Icon className="h-3 w-3" />
-                    {invoiceRequestStatusLabel[r.status]}
+                    {APPROVAL_STATUS_LABELS[r.approvalStatus ?? ""] ?? invoiceRequestStatusLabel[r.status]}
                   </span>
-                  <div className="flex-1 overflow-hidden">
+                  <div className="min-w-0 flex-1 basis-48 break-words">
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-base tabular font-semibold text-foreground">
                         {formatCurrency(Number(r.amount))}
@@ -176,7 +179,7 @@ export function InvoiceManagementSection({
                       </div>
                     )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {r.contractScan && (
                       <a
                         href={`/api/documents/${r.contractScan.id}/download`}
@@ -199,7 +202,7 @@ export function InvoiceManagementSection({
                         电子发票
                       </a>
                     )}
-                    <Button size="sm" variant="outline" asChild><Link href={approvalHref("INVOICE_APPROVE", r.id)}>{canApprove && r.status === "PENDING" ? "前往审批工作台" : canApprove && r.status === "APPROVED" ? "前往开票回填" : "查看审批记录"}</Link></Button>
+                    {r.approvalLink && <Button size="sm" variant="outline" asChild><Link href={approvalHref("INVOICE_APPROVE", r.id)}>{r.approvalLink}</Link></Button>}
                   </div>
                 </li>
               );

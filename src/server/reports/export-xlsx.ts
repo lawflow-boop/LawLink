@@ -2,7 +2,7 @@ import { getFinanceFacts, periodReceipts } from "@/server/finance/facts";
 /**
  * v0.20: 律所报表 xlsx 导出
  *
- * 3 个 sheet：案件清单（本期新收）/ 收款明细（本期 RECEIVED）/ 律师产出（本期聚合）
+ * 案件、律师和团队，另按财务权限提供收款明细及客户应收。
  */
 import type { ReportAccess } from "@/lib/roles/report-scope";
 import ExcelJS from "exceljs";
@@ -10,24 +10,23 @@ import { prisma } from "@/lib/prisma";
 import { shDayKey } from "@/lib/ui/sh-time";
 import { matterCategoryLabel, matterStatusLabel } from "@/lib/enums";
 import type { ReportPeriod } from "./queries";
+import { newMatterWhere } from "./intake-date";
 import { getReportData } from "./queries";
 
-export async function buildReportWorkbook(period: ReportPeriod, access: ReportAccess = { matters: {}, finance: {} }): Promise<Buffer> {
+export async function buildReportWorkbook(period: ReportPeriod, access: ReportAccess): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.creator = "LawLink";
   wb.created = new Date();
 
   // Sheet 1: 案件清单（本期新收）
   const matters = await prisma.matter.findMany({
-    where: {
-      createdAt: { gte: period.start, lt: period.end },
-      deletedAt: null, AND: [access.matters]
-    },
+    where: newMatterWhere(period, access.matters),
     select: {
       internalCode: true,
       title: true,
       category: true,
       status: true,
+      intakeDate: true,
       createdAt: true,
       closedAt: true,
       archivedAt: true,
@@ -60,7 +59,7 @@ export async function buildReportWorkbook(period: ReportPeriod, access: ReportAc
       client: m.primaryClient?.name ?? "",
       owner: m.owner?.name ?? "",
       status: matterStatusLabel[m.status],
-      createdAt: shDayKey(m.createdAt),
+      createdAt: shDayKey(m.intakeDate ?? m.createdAt),
       closedAt: m.closedAt ? shDayKey(m.closedAt) : "",
       archivedAt: m.archivedAt ? shDayKey(m.archivedAt) : ""
     });
@@ -68,10 +67,10 @@ export async function buildReportWorkbook(period: ReportPeriod, access: ReportAc
   sheetMatters.getRow(1).font = { bold: true };
 
   // Sheet 2: 收款明细
-  const facts=await getFinanceFacts({deletedAt:null,AND:[access.finance]});
-  const receivedFees = facts ? periodReceipts(facts,period.start,period.end) : await prisma.feeEntry.findMany({
+  const facts = access.canFinance ? await getFinanceFacts({ deletedAt: null, AND: [access.finance] }) : null;
+  const receivedFees = facts ? periodReceipts(facts,period.start,period.end) : !access.canFinance ? [] : await prisma.feeEntry.findMany({
     where: {
-      type: "RECEIVED",
+      type: "RECEIVED", moneyKind: "LAWYER_FEE",
       confirmState: "CONFIRMED",
       occurredAt: { gte: period.start, lt: period.end },
       matter: { deletedAt: null, AND: [access.finance] }
@@ -125,13 +124,13 @@ export async function buildReportWorkbook(period: ReportPeriod, access: ReportAc
   sheetFees.getColumn("amount").numFmt = "#,##0.00";
 
   // Sheet 3: 律师产出（来自 getReportData 已聚合的数据，避免重算）
-  const data = await getReportData(period, access);
+  const data = await getReportData(period, access, facts);
   const sheetLawyer = wb.addWorksheet("律师产出");
   sheetLawyer.columns = [
     { header: "律师", key: "name", width: 12 },
     { header: "本期新收", key: "owned", width: 12 },
     { header: "本期已结", key: "closed", width: 12 },
-    { header: "本期收款金额", key: "received", width: 18 }
+    { header: "本期律师费净实收", key: "received", width: 18 }
   ];
   for (const row of data.byLawyer) {
     sheetLawyer.addRow({
@@ -150,14 +149,15 @@ export async function buildReportWorkbook(period: ReportPeriod, access: ReportAc
     { header: "客户", key: "name", width: 24 },
     { header: "应收金额", key: "receivable", width: 14 },
     { header: facts?"已核销金额":"已收金额", key: "received", width: 14 },
-    { header: "应收余额", key: "balance", width: 14 }
+    { header: "应收余额", key: "balance", width: 14 },
+    ...(facts ? [{ header: "其中逾期", key: "overdue", width: 14 }] : [])
   ];
   for (const row of data.byClientReceivable) {
     sheetClient.addRow({
       name: row.name,
       receivable: row.receivable,
       received: row.received,
-      balance: row.balance
+      balance: row.balance, overdue: row.overdue
     });
   }
   sheetClient.getRow(1).font = { bold: true };
@@ -165,6 +165,19 @@ export async function buildReportWorkbook(period: ReportPeriod, access: ReportAc
     sheetClient.getColumn(k).numFmt = "#,##0.00";
   });
 
+  if (!access.canFinance) {
+    wb.removeWorksheet(sheetFees.id);
+    wb.removeWorksheet(sheetClient.id);
+    sheetLawyer.spliceColumns(4, 1);
+  }
+  const teamSheet = wb.addWorksheet("当前团队汇总");
+  teamSheet.addRow(["当前主办团队", "本期新收", "本期结案", "当前在办", ...(facts ? ["本期净实收", "当前未收", "其中逾期"] : [])]);
+  for (const t of data.business.teams) {
+    teamSheet.addRow([t.name, t.fresh, t.closed, t.active, ...(facts ? [t.received, t.outstanding, t.overdue] : [])]);
+  }
+  teamSheet.getRow(1).font = { bold: true };
+  teamSheet.columns.forEach((col, i) => { col.width = i ? 16 : 24; if (i >= 4) col.numFmt = "#,##0.00"; });
+  if (facts) sheetClient.getColumn("overdue").numFmt = "#,##0.00";
   const buf = await wb.xlsx.writeBuffer();
   return Buffer.from(buf);
 }

@@ -11,7 +11,9 @@
  */
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
-import { isManager } from "@/lib/permissions";
+import { clientVisibilityFilter, isManager } from "@/lib/permissions";
+import { checkRoleMutation } from "@/lib/roles/service";
+import { scopeFor } from "@/lib/roles/catalog";
 import { auditTx } from "@/server/audit";
 import {
   normalizeIdNumber,
@@ -20,6 +22,7 @@ import {
   type ClientDuplicateCheck
 } from "@/lib/clients/identity";
 import type { ClientIdType } from "@prisma/client";
+import { clientIdTypeSchema } from "./schemas";
 import { z } from "zod";
 import { ActionError } from "@/lib/action-error";
 
@@ -37,35 +40,38 @@ export async function checkClientDuplicate(input: {
   name?: string;
   excludeId?: string;
 }): Promise<ClientDuplicateCheck> {
-  await requireSession("clients.write");
-  const idType = (input.idType || null) as ClientIdType | null;
+  const {user} = await requireSession("clients.write");
+  const idType = input.idType ? clientIdTypeSchema.parse(input.idType) : null;
   const idNumber = normalizeIdNumber(input.idNumber);
-
-  if (!idType || !idNumber) {
-    // 未提供证件信息：仅做同名提示
-    const nameDuplicates = input.name
-      ? await prisma.client.findMany({ where: nameWhereInput({ name: input.name, excludeId: input.excludeId }), select: candidateSelect })
-      : [];
-    return { idNumberDuplicate: null, nameDuplicates };
-  }
-
+  const visible = clientVisibilityFilter(user.id,user.role,user.rolePermissions,isManager(user));
   const [exact, names] = await Promise.all([
-    prisma.client.findFirst({
-      where: duplicateWhereInput({ idType, idNumber, excludeId: input.excludeId }),
-      select: candidateSelect,
-      orderBy: { deletedAt: { sort: "asc", nulls: "last" } }
-    }),
-    input.name
-      ? prisma.client.findMany({ where: nameWhereInput({ name: input.name, excludeId: input.excludeId }), select: candidateSelect })
-      : Promise.resolve([])
+    idType && idNumber ? prisma.client.findFirst({
+      where: duplicateWhereInput({idType, idNumber, excludeId:input.excludeId}),
+      select: {id:true, deletedAt:true}
+    }) : null,
+    input.name?.trim() ? prisma.client.findMany({
+      where:{AND:[visible,nameWhereInput({name:input.name,excludeId:input.excludeId})]},
+      select:candidateSelect, orderBy:[{updatedAt:"desc"},{id:"asc"}], take:5
+    }) : []
   ]);
-  return { idNumberDuplicate: exact, nameDuplicates: names };
+  const match = exact && !exact.deletedAt ? await prisma.client.findFirst({
+    where: { id:exact.id, deletedAt:null, AND:[visible] }, select:candidateSelect
+  }) : null;
+  return {idNumberDuplicate:match, unavailable:!!exact && !match, nameDuplicates:names};
+}
+
+async function requireMergeAccess() {
+  const session = await requireSession("clients.write");
+  if (session.user.role !== "CUSTOM" && !isManager(session.user)) {
+    throw new ActionError("仅具备行政职务或获授权岗位可合并客户档案");
+  }
+  return session;
 }
 
 const mergeSchema = z.object({
   keepId: z.string().cuid(),
   mergeId: z.string().cuid(),
-  basis: z.string().min(1, "请填写合并依据").max(200)
+  basis: z.string().trim().min(1, "请填写合并依据").max(200)
 }).refine(v => v.keepId !== v.mergeId, { message: "不能与自身合并" });
 
 /** 按客户编号（KH-…）发起合并（页面入口用；编号解析后走 mergeClients 同一事务） */
@@ -74,9 +80,10 @@ export async function mergeClientsByCode(input: {
   mergeCode: string;
   basis: string;
 }) {
+  const {user} = await requireMergeAccess();
   const code = input.mergeCode.trim();
   const target = await prisma.client.findFirst({
-    where: { internalCode: code, deletedAt: null },
+    where: { internalCode: code, deletedAt: null, AND:[clientVisibilityFilter(user.id,user.role,user.rolePermissions,isManager(user))] },
     select: { id: true, name: true }
   });
   if (!target) throw new ActionError(`未找到编号为 ${code} 的有效客户`);
@@ -85,19 +92,30 @@ export async function mergeClientsByCode(input: {
 }
 
 export async function mergeClients(input: z.infer<typeof mergeSchema>) {
-  const session = await requireSession("clients.write");
-  if (session.user.role !== "CUSTOM" && !isManager(session.user.role)) {
-    throw new ActionError("仅管理员可合并客户档案");
-  }
+  const session = await requireMergeAccess();
+  const {user} = session;
+  const visible = clientVisibilityFilter(user.id,user.role,user.rolePermissions,isManager(user));
   const data = mergeSchema.parse(input);
 
+  const writable = user.role === "CUSTOM"
+    ? clientVisibilityFilter(user.id, user.role, [{ permissionKey: "clients.read", scope: scopeFor(user, "clients.write")! }])
+    : visible;
+  const select = { ...candidateSelect, idType: true, idNumberBlind: true, formerNames: true } as const;
   const result = await prisma.$transaction(async tx => {
+    await checkRoleMutation(tx, user, "clients.write");
     const [keep, merge] = await Promise.all([
-      tx.client.findUnique({ where: { id: data.keepId }, select: { id: true, name: true, deletedAt: true } }),
-      tx.client.findUnique({ where: { id: data.mergeId }, select: { id: true, name: true, deletedAt: true, internalCode: true } })
+      tx.client.findFirst({ where: { id: data.keepId, AND:[visible, writable] }, select }),
+      tx.client.findFirst({ where: { id: data.mergeId, AND:[visible, writable] }, select })
     ]);
     if (!keep || keep.deletedAt) throw new ActionError("保留的客户不存在或已删除");
     if (!merge || merge.deletedAt) throw new ActionError("被合并的客户不存在或已删除");
+
+    if ((keep.type === "INDIVIDUAL") !== (merge.type === "INDIVIDUAL"))
+      throw new ActionError("自然人与机构不能合并，请核对客户类型");
+    if (merge.idNumberBlind && !keep.idNumberBlind)
+      throw new ActionError("请从已登记证件的客户档案发起合并，保留证件信息");
+    if (keep.idNumberBlind && merge.idNumberBlind && keep.idType === merge.idType && keep.idNumberBlind !== merge.idNumberBlind)
+      throw new ActionError("两份档案的同类证件号码不同，请先核对并更正资料");
 
     // 1. 联系人迁移
     await tx.contact.updateMany({ where: { clientId: merge.id }, data: { clientId: keep.id } });
@@ -105,8 +123,8 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
     // 2. 收案归属迁移
     await tx.intake.updateMany({ where: { clientId: merge.id }, data: { clientId: keep.id } });
 
-    // 3. 案件-客户关联：跳过已存在关联（matterId+clientId 复合主键），其余迁移
-    const links = await tx.matterClient.findMany({ where: { clientId: merge.id }, select: { matterId: true } });
+    // 3. 同案已有关联时合并重复关联，保留主客户标记，避免在案卷中继续展示停用档案。
+    const links = await tx.matterClient.findMany({ where: { clientId: merge.id }, select: { matterId: true, isPrimary: true } });
     for (const link of links) {
       const exists = await tx.matterClient.findUnique({
         where: { matterId_clientId: { matterId: link.matterId, clientId: keep.id } }
@@ -116,11 +134,38 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
           where: { matterId_clientId: { matterId: link.matterId, clientId: merge.id } },
           data: { clientId: keep.id }
         });
+      } else {
+        if (link.isPrimary && !exists.isPrimary) {
+          await tx.matterClient.update({
+            where: { matterId_clientId: { matterId: link.matterId, clientId: keep.id } },
+            data: { isPrimary: true }
+          });
+        }
+        await tx.matterClient.delete({
+          where: { matterId_clientId: { matterId: link.matterId, clientId: merge.id } }
+        });
       }
     }
 
     // 4. 主办客户指向迁移
     await tx.matter.updateMany({ where: { primaryClientId: merge.id }, data: { primaryClientId: keep.id } });
+
+    // 4b. 机构合并时把被合并档案的名称与曾用名沉淀入保留档案曾用名，防止软删后历史曾用名冲突漏检
+    if (keep.type !== "INDIVIDUAL") {
+      const nextFormer = [
+        ...new Set(
+          [...(keep.formerNames ?? []), merge.name.trim(), ...(merge.formerNames ?? [])]
+            .map((s) => s.trim())
+            .filter((s) => s.length > 0 && s !== keep.name.trim())
+        )
+      ];
+      if (nextFormer.length !== (keep.formerNames ?? []).length) {
+        await tx.client.update({
+          where: { id: keep.id },
+          data: { formerNames: nextFormer }
+        });
+      }
+    }
 
     // 5. 被合并档案软删 + 名称标注（保留可读的合并痕迹；身份仍被占用）
     await tx.client.update({
@@ -146,7 +191,7 @@ export async function mergeClients(input: z.infer<typeof mergeSchema>) {
     });
 
     return { keptId: keep.id, mergedId: merge.id };
-  });
+  }, { isolationLevel: "Serializable" });
 
   const { revalidatePath } = await import("next/cache");
   revalidatePath("/clients");

@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 process.env.STORAGE_ENCRYPTION_KEY ??= Buffer.alloc(32, 7).toString("base64");
 import { normalizeOrgName, nameMatchLevel, buildNameProbes } from "@/lib/conflicts/name-normalize";
 
-const { db } = vi.hoisted(() => ({ db: { party: { findMany: vi.fn() }, client: { findMany: vi.fn() }, intake: { findMany: vi.fn() } } }));
+const { db } = vi.hoisted(() => ({ db: { party: { findMany: vi.fn() }, client: { findMany: vi.fn() }, intake: { findMany: vi.fn() }, $queryRaw: vi.fn(async () => []) } }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 import { runConflictCheck } from "@/server/conflicts/algorithm";
 
@@ -113,7 +113,7 @@ describe("runConflictCheck 归一化双向匹配", () => {
   });
 
   it("在办收案当事人分支：归一命中降级并披露收案最小信息", async () => {
-    const intake = { id: "test-intake", title: "测试收案", status: "INTAKE", receivedAt: new Date("2026-09-01T02:00:00Z"), ownerUser: { name: "测试律师" }, createdBy: { name: "登记人" } };
+    const intake = { id: "test-intake", title: "测试收案", status: "PENDING_CONFIRMATION", receivedAt: new Date("2026-09-01T02:00:00Z"), ownerUser: { name: "测试律师" }, createdBy: { name: "登记人" } };
     db.party.findMany
       .mockResolvedValueOnce([]) // 历史精确
       .mockResolvedValueOnce([]) // 历史模糊

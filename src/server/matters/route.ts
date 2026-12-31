@@ -1,4 +1,5 @@
 import { revalidatePath } from "next/cache";
+import { matterSummaryFilter } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { matterHref, normalizeMatterParam } from "@/lib/matters/route";
 
@@ -12,13 +13,13 @@ import { matterHref, normalizeMatterParam } from "@/lib/matters/route";
  * 返回 `internalCode` 供调用方判断是否需要重定向到规范地址。
  */
 export async function resolveMatterRoute(
-  param: string
+  param: string, userId: string
 ): Promise<{ id: string; internalCode: string } | null> {
   const normalized = normalizeMatterParam(param);
 
   const matter = await prisma.matter.findFirst({
     where: {
-      deletedAt: null,
+      ...matterSummaryFilter(userId),
       OR: [{ id: param }, { internalCode: normalized }]
     },
     select: { id: true, internalCode: true }

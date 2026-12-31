@@ -53,9 +53,6 @@ export function suggestFolderByTemplateCategory(
   const mapLitigation: Record<string, string> = {
     INTAKE: "收案",
     RETAINER: "委托手续",
-    LITIGATION: matterCategory === "CRIMINAL" ? "庭前" : "程序文书",
-    HEARING: matterCategory === "CRIMINAL" ? "庭审" : "庭审",
-    WORK_PRODUCT: matterCategory === "CRIMINAL" ? "取证" : "证据",
     ARCHIVE: matterCategory === "CRIMINAL" ? "结案" : "结案",
     CLOSING: "结案",
     BLANK: matterCategory === "CRIMINAL" ? "收案" : "收案"
@@ -64,9 +61,6 @@ export function suggestFolderByTemplateCategory(
   const mapNonLitigation: Record<string, string> = {
     INTAKE: "立项",
     RETAINER: "立项",
-    LITIGATION: "出具文件",
-    HEARING: "工作底稿",
-    WORK_PRODUCT: "出具文件",
     ARCHIVE: "归档",
     CLOSING: "归档",
     BLANK: "工作底稿"

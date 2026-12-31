@@ -17,7 +17,7 @@ import { sha256 } from "@/lib/storage/crypto";
 import { validateUploadedFile } from "@/lib/storage/file-validator";
 import { audit } from "@/server/audit";
 import { revalidatePath } from "next/cache";
-import type { FirmFileCategory, Prisma } from "@prisma/client";
+import { FirmFileCategory, type Prisma } from "@prisma/client";
 import { assertFirmFileNotUsedByArchivePolicy } from "@/server/archive/verification";
 import { ActionError } from "@/lib/action-error";
 
@@ -40,12 +40,12 @@ export type FirmFileEntry = {
 async function requireUploader() {
   const session = await requireSession("firm-files.manage");
   if (!customOrLegacy(session.user, "firm-files.manage", isManager(session.user))) {
-    throw new ActionError("仅主任律师或获授权岗位可管理律所资料");
+    throw new ActionError("仅具备行政职务或获授权岗位可管理律所资料");
   }
   return session;
 }
 
-const CATEGORY_VALUES: FirmFileCategory[] = ["POLICY", "GUIDE", "TEMPLATE", "REFERENCE"];
+const CATEGORY_VALUES = Object.values(FirmFileCategory);
 
 function parseCategory(raw: unknown): FirmFileCategory {
   if (typeof raw !== "string") throw new ActionError("分类必填");
@@ -73,7 +73,7 @@ export async function listFirmFiles(input: {
     archivedAt: null
   };
   if (input.category) where.category = input.category;
-  if (!input.includeSuperseded) where.supersedes = { none: {} };
+  if (!input.includeSuperseded) where.supersededById = null;
 
   if (input.search?.trim()) {
     const q = input.search.trim();
@@ -183,9 +183,10 @@ export async function uploadFirmFile(formData: FormData): Promise<{
   if (supersedesId) {
     const old = await prisma.firmFile.findUnique({
       where: { id: supersedesId },
-      select: { id: true, supersededById: true, archivedAt: true }
+      select: { id: true, category: true, supersededById: true, archivedAt: true }
     });
     if (!old) throw new ActionError("被替代的旧版不存在");
+    if (old.category !== category) throw new ActionError("只能替代同分类的资料");
     if (old.supersededById) throw new ActionError("该旧版已被其他新版替代");
     if (old.archivedAt) throw new ActionError("该旧版已删除，无法被替代");
   }
@@ -219,10 +220,11 @@ export async function uploadFirmFile(formData: FormData): Promise<{
       select: { id: true, name: true }
     });
     if (supersedesId) {
-      await tx.firmFile.update({
-        where: { id: supersedesId },
+      const result = await tx.firmFile.updateMany({
+        where: { id: supersedesId, category, archivedAt: null, supersededById: null },
         data: { supersededById: doc.id }
       });
+      if (result.count !== 1) throw new ActionError("旧版状态已变更，请刷新后重试");
     }
     return doc;
   });
@@ -236,6 +238,7 @@ export async function uploadFirmFile(formData: FormData): Promise<{
   });
 
   revalidatePath("/firm-resources");
+  revalidatePath("/policy");
   return { ok: true, id: created.id, name: created.name };
 }
 
@@ -271,6 +274,7 @@ export async function updateFirmFile(input: {
     detail: input
   });
   revalidatePath("/firm-resources");
+  revalidatePath("/policy");
   return { ok: true };
 }
 
@@ -289,5 +293,6 @@ export async function deleteFirmFile(input: { id: string }) {
     detail: {}
   });
   revalidatePath("/firm-resources");
+  revalidatePath("/policy");
   return { ok: true };
 }

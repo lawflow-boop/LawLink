@@ -1,5 +1,7 @@
 "use client";
 
+import { RiskPanel, TeamPanel } from "./management";
+import type { RiskReport } from "@/server/reports/risks";
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -8,15 +10,13 @@ import type { LucideIcon } from "lucide-react";
 import { Wallet, Briefcase, Archive, CheckCircle2, Download, CircleAlert, Send, Loader2, Printer } from "lucide-react";
 import { matterCategoryLabel, matterCategoryColor } from "@/lib/enums";
 import type { ReportData } from "@/server/reports/queries";
-import type {
-  CycleStats,
-  ReviewIssueAnalysis
-} from "@/server/reports/analytics";
+import type { CycleStats } from "@/server/reports/analytics";
 import { pushWeeklyReportToAll } from "@/server/reports/push-weekly";
 import { triggerArchiveOverdueScanNow } from "@/server/cron/manual-triggers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
+import { cn, formatCurrency } from "@/lib/utils";
+import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { confirmDialog } from "@/components/patterns/confirm-dialog";
 import { actionErrorMessage } from "@/lib/action-error";
 
@@ -36,8 +36,7 @@ export function ReportsView({
   customEnd,
   resolveError,
   data,
-  cycle,
-  reviewAnalysis,
+  cycle, risk, canScan, canPush, canExport,
   presetLabels
 }: {
   periodKey: PeriodKey;
@@ -47,7 +46,10 @@ export function ReportsView({
   resolveError?: string;
   data: ReportData;
   cycle: CycleStats[];
-  reviewAnalysis: ReviewIssueAnalysis;
+  risk: RiskReport;
+  canScan: boolean;
+  canPush: boolean;
+  canExport: boolean;
   presetLabels: Record<Exclude<PeriodKey, "custom">, string>;
 }) {
   const router = useRouter();
@@ -102,7 +104,7 @@ export function ReportsView({
 
   function applyCustom() {
     if (!start || !end) return;
-    const next = new URLSearchParams();
+    const next = new URLSearchParams(sp.toString());
     next.set("period", "custom");
     next.set("start", start);
     next.set("end", end);
@@ -122,15 +124,15 @@ export function ReportsView({
   })();
 
   return (
-    <div className="space-y-5">
-      <header className="ll-page-head">
-        <div>
-          <h1 className="mo-ph-title">律所报表</h1>
+    <div className="oa-reports space-y-4">
+      <header className="ll-page-head flex-wrap">
+        <div className="shrink-0">
+          <h1 className="mo-ph-title">经营报表</h1>
           <p className="ll-page-sub">
             统计期：<span className="text-foreground">{periodLabel}</span>
           </p>
         </div>
-        <div className="flex items-center gap-2 ll-no-print">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 ll-no-print">
           <div className="ll-segmented">
             {(["month", "quarter", "year", "lastYear"] as const).map((k) => (
               <button
@@ -157,7 +159,7 @@ export function ReportsView({
               自定义
             </button>
           </div>
-          <Button
+          {canScan && <Button
             size="sm"
             variant="outline"
             onClick={handleScanOverdue}
@@ -170,9 +172,9 @@ export function ReportsView({
             ) : (
               <Send className="h-3.5 w-3.5" />
             )}
-            扫归档逾期
-          </Button>
-          <Button
+            扫描归档逾期
+          </Button>}
+          {canPush && <Button
             size="sm"
             variant="outline"
             onClick={handlePushWeekly}
@@ -186,7 +188,7 @@ export function ReportsView({
               <Send className="h-3.5 w-3.5" />
             )}
             推送周报
-          </Button>
+          </Button>}
           <Button
             size="sm"
             variant="outline"
@@ -197,20 +199,20 @@ export function ReportsView({
             <Printer className="h-3.5 w-3.5" />
             打印 / PDF
           </Button>
-          <Link href={exportHref} prefetch={false}>
-            <Button size="sm" className="gap-1.5">
+          {canExport && <Button asChild size="sm" className="gap-1.5">
+            <Link href={exportHref} prefetch={false} title="按案件详情和导出权限生成，数量可能少于页面汇总">
               <Download className="h-3.5 w-3.5" />
               导出 xlsx
-            </Button>
-          </Link>
+            </Link>
+          </Button>}
         </div>
       </header>
 
       {customOpen && (
         <div className="ll-no-print ll-surface flex flex-wrap items-end gap-2 p-3 text-xs">
           <div>
-            <label className="text-muted-foreground">起始（含）</label>
-            <Input
+            <label htmlFor="report-start" className="text-muted-foreground">起始（含）</label>
+            <Input id="report-start"
               type="date"
               value={start}
               onChange={(e) => setStart(e.target.value)}
@@ -219,8 +221,8 @@ export function ReportsView({
           </div>
           <span className="pb-2 text-muted-foreground">~</span>
           <div>
-            <label className="text-muted-foreground">结束（含）</label>
-            <Input
+            <label htmlFor="report-end" className="text-muted-foreground">结束（含）</label>
+            <Input id="report-end"
               type="date"
               value={end}
               onChange={(e) => setEnd(e.target.value)}
@@ -242,18 +244,26 @@ export function ReportsView({
       )}
 
       {/* KPI */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Kpi icon={Briefcase} label="本期新收" value={data.kpis.newIntake} color="#1E56C8" />
-        <Kpi icon={Wallet} label="在办中" value={data.kpis.inProgress} color="#96650B" />
-        <Kpi icon={CheckCircle2} label="本期已结" value={data.kpis.closed} color="#1A7F45" />
+      <div className="card oa-kpis">
+        <Kpi icon={Briefcase} label="本期新收" hint="按收案日，缺失时用建档日" value={data.kpis.newIntake} color="#1E56C8" />
+        <Kpi icon={Wallet} label="当前在办" value={data.kpis.inProgress} color="#96650B" />
+        <Kpi icon={CheckCircle2} label="本期已结" hint={data.kpis.closed ? `截至今日已归档 ${data.kpis.archivedOfClosed} 件 · ${(data.kpis.archiveRate * 100).toFixed(1)}%` : undefined} value={data.kpis.closed} color="#1A7F45" />
         <Kpi
           icon={Archive}
           label="本期已归档"
           value={data.kpis.archived}
           color="#6C3FC5"
-          hint={data.kpis.closed > 0 ? `归档率 ${Math.round(data.kpis.archiveRate * 100)}%` : ""}
+          hint="含往期结案、本期归档"
         />
       </div>
+
+      <div className={data.financeReady && data.receiptMonths?.length ? "oa-analysis" : undefined}>
+        {data.canFinance && data.financeReady && !!data.receiptMonths?.length &&
+          <ReceiptGraph key={periodLabel} rows={data.receiptMonths} period={periodLabel} />}
+        <RiskPanel risk={risk} />
+      </div>
+      <TeamPanel data={data} />
+      {canExport && <p className="text-xs text-muted-foreground">报表按可见案件汇总，财务数据另按财务权限统计。导出限可查看详情且有导出权限的案件，数量可能少于页面汇总。</p>}
 
       {/* 类别分布 */}
       <section className="ll-surface p-5">
@@ -293,7 +303,7 @@ export function ReportsView({
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {/* 客户来源渠道分布（P0-1 第三步） */}
         <section className="ll-surface p-4">
-          <h3 className="mb-3 text-sm font-medium">客户来源渠道 · 存量</h3>
+          <h3 className="mb-3 text-sm font-medium">客户来源 · 已关联可见案件</h3>
           {data.byClientSource.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">暂无客户数据</p>
           ) : (
@@ -317,7 +327,7 @@ export function ReportsView({
               })}
             </ul>
           )}
-          <p className="mt-2 text-[11px] text-muted-foreground">客户数 / 关联案件数 · 未记录来源的客户可在客户档案中补录</p>
+          <p className="mt-2 text-[11px] text-muted-foreground">客户数 / 客户与案件关联次数 · 未记录来源的客户可在客户档案中补录</p>
         </section>
 
         {/* 律师产出 */}
@@ -326,28 +336,28 @@ export function ReportsView({
           {data.byLawyer.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">本期无产出数据</p>
           ) : (
-            <div className="overflow-hidden rounded border border-border">
-              <table className="w-full text-xs">
+            <div className="overflow-x-auto rounded border border-border">
+              <table data-stack="" className="w-full whitespace-nowrap text-xs">
                 <thead className="bg-muted/30 text-muted-foreground">
                   <tr>
                     <th className="px-2 py-1.5 text-left font-normal">律师</th>
                     <th className="px-2 py-1.5 text-right font-normal">新收</th>
                     <th className="px-2 py-1.5 text-right font-normal">已结</th>
-                    <th className="px-2 py-1.5 text-right font-normal">收款（元）</th>
+                    {data.canFinance && <th className="px-2 py-1.5 text-right font-normal">净实收（元）</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {data.byLawyer.map((r) => (
                     <tr key={r.userId}>
-                      <td className="px-2 py-1.5">{r.name}</td>
-                      <td className="px-2 py-1.5 text-right font-mono">{r.ownedCount}</td>
-                      <td className="px-2 py-1.5 text-right font-mono">{r.closedCount}</td>
-                      <td className="px-2 py-1.5 text-right font-mono">
+                      <td data-label="律师" className="px-2 py-1.5">{r.name}</td>
+                      <td data-label="新收" className="px-2 py-1.5 text-right font-mono">{r.ownedCount}</td>
+                      <td data-label="已结" className="px-2 py-1.5 text-right font-mono">{r.closedCount}</td>
+                      {data.canFinance && <td data-label="净实收（元）" className="px-2 py-1.5 text-right font-mono">
                         {r.receivedAmount.toLocaleString("zh-CN", {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2
                         })}
-                      </td>
+                      </td>}
                     </tr>
                   ))}
                 </tbody>
@@ -357,46 +367,50 @@ export function ReportsView({
         </section>
 
         {/* 客户应收 */}
-        <section className="ll-surface p-4">
+        {data.canFinance && <section className="ll-surface min-w-0 p-4 md:col-span-2">
           <h3 className="mb-3 text-sm font-medium">{data.financeReady?"客户应收 · 当前余额":"客户应收 · 本期"}</h3>
           {data.byClientReceivable.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">暂无应收数据</p>
           ) : (
-            <div className="overflow-hidden rounded border border-border">
-              <table className="w-full text-xs">
+            <div className="overflow-x-auto rounded border border-border">
+              <table data-stack="" className="w-full whitespace-nowrap text-xs">
                 <thead className="bg-muted/30 text-muted-foreground">
                   <tr>
                     <th className="px-2 py-1.5 text-left font-normal">客户</th>
                     <th className="px-2 py-1.5 text-right font-normal">应收</th>
                     <th className="px-2 py-1.5 text-right font-normal">{data.financeReady?"已核销":"已收"}</th>
                     <th className="px-2 py-1.5 text-right font-normal">余额</th>
+                    {data.financeReady && <th className="px-2 py-1.5 text-right font-normal">其中逾期</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {data.byClientReceivable.map((r) => (
                     <tr key={r.clientId}>
-                      <td className="px-2 py-1.5">{r.name}</td>
-                      <td className="px-2 py-1.5 text-right font-mono">
+                      <td data-label="客户" className="px-2 py-1.5">{r.name}</td>
+                      <td data-label="应收" className="px-2 py-1.5 text-right font-mono">
                         {r.receivable.toLocaleString("zh-CN", { minimumFractionDigits: 2 })}
                       </td>
-                      <td className="px-2 py-1.5 text-right font-mono text-[var(--green)]">
+                      <td data-label={data.financeReady?"已核销":"已收"} className="px-2 py-1.5 text-right font-mono text-[var(--green)]">
                         {r.received.toLocaleString("zh-CN", { minimumFractionDigits: 2 })}
                       </td>
-                      <td
+                      <td data-label="余额"
                         className={cn(
                           "px-2 py-1.5 text-right font-mono",
-                          r.balance > 0 ? "text-[var(--red)]" : "text-muted-foreground"
+                          r.balance > 0 ? "text-foreground" : "text-muted-foreground"
                         )}
                       >
                         {r.balance.toLocaleString("zh-CN", { minimumFractionDigits: 2 })}
                       </td>
+                      {data.financeReady && <td data-label="其中逾期" className={cn("px-2 py-1.5 text-right tabular-nums", r.overdue > 0 && "text-destructive")}>
+                        {r.overdue.toLocaleString("zh-CN", { minimumFractionDigits: 2 })}
+                      </td>}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           )}
-        </section>
+        </section>}
       </div>
 
       {/* 办案周期分析 */}
@@ -405,8 +419,8 @@ export function ReportsView({
         {cycle.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">本期无已结案件</p>
         ) : (
-          <div className="overflow-hidden rounded border border-border">
-            <table className="w-full text-xs">
+          <div className="overflow-x-auto rounded border border-border">
+            <table data-stack="" className="w-full whitespace-nowrap text-xs">
               <thead className="bg-muted/30 text-muted-foreground">
                 <tr>
                   <th className="px-2 py-1.5 text-left font-normal">类别</th>
@@ -420,12 +434,12 @@ export function ReportsView({
               <tbody className="divide-y divide-border">
                 {cycle.map((r) => (
                   <tr key={r.category}>
-                    <td className="px-2 py-1.5">{matterCategoryLabel[r.category]}</td>
-                    <td className="px-2 py-1.5 text-right font-mono">{r.count}</td>
-                    <td className="px-2 py-1.5 text-right font-mono">{r.avgDays}</td>
-                    <td className="px-2 py-1.5 text-right font-mono">{r.medianDays}</td>
-                    <td className="px-2 py-1.5 text-right font-mono text-[var(--green)]">{r.minDays}</td>
-                    <td className="px-2 py-1.5 text-right font-mono text-[var(--red)]">{r.maxDays}</td>
+                    <td data-label="类别" className="px-2 py-1.5">{matterCategoryLabel[r.category]}</td>
+                    <td data-label="样本数" className="px-2 py-1.5 text-right font-mono">{r.count}</td>
+                    <td data-label="均值（天）" className="px-2 py-1.5 text-right font-mono">{r.avgDays}</td>
+                    <td data-label="中位数（天）" className="px-2 py-1.5 text-right font-mono">{r.medianDays}</td>
+                    <td data-label="最快（天）" className="px-2 py-1.5 text-right font-mono text-[var(--green)]">{r.minDays}</td>
+                    <td data-label="最慢（天）" className="px-2 py-1.5 text-right font-mono text-[var(--red)]">{r.maxDays}</td>
                   </tr>
                 ))}
               </tbody>
@@ -433,77 +447,6 @@ export function ReportsView({
           </div>
         )}
       </section>
-
-      {/* AI 审查 top issues */}
-      <section className="ll-surface p-5">
-        <h3 className="mb-3 flex items-center gap-2 text-sm font-medium">
-          AI 审查 · 本期高频问题
-          <span className="text-[10px] font-normal text-muted-foreground">
-            （{reviewAnalysis.recordCount} 次审查 / {reviewAnalysis.documentCount} 份文档 /{" "}
-            {reviewAnalysis.totalItems} 条问题）
-          </span>
-        </h3>
-        {reviewAnalysis.totalItems === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">本期没有 AI 审查记录</p>
-        ) : (
-          <div className="space-y-4">
-            <div className="grid grid-cols-3 gap-2 text-xs">
-              <SevTotalChip sev="HIGH" n={reviewAnalysis.bySeverity.HIGH} />
-              <SevTotalChip sev="MEDIUM" n={reviewAnalysis.bySeverity.MEDIUM} />
-              <SevTotalChip sev="LOW" n={reviewAnalysis.bySeverity.LOW} />
-            </div>
-            <div className="overflow-hidden rounded border border-border">
-              <table className="w-full text-xs">
-                <thead className="bg-muted/30 text-muted-foreground">
-                  <tr>
-                    <th className="px-2 py-1.5 text-left font-normal">问题标题</th>
-                    <th className="px-2 py-1.5 text-left font-normal w-20">类型</th>
-                    <th className="px-2 py-1.5 text-right font-normal w-16">次数</th>
-                    <th className="px-2 py-1.5 text-right font-normal w-32">高/中/低</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {reviewAnalysis.topIssues.map((iss) => (
-                    <tr key={iss.title}>
-                      <td className="px-2 py-1.5">{iss.title}</td>
-                      <td className="px-2 py-1.5 text-muted-foreground">{TYPE_CN[iss.type]}</td>
-                      <td className="px-2 py-1.5 text-right font-mono">{iss.occurrences}</td>
-                      <td className="px-2 py-1.5 text-right font-mono text-[10px]">
-                        <span className="text-[var(--red)]">{iss.severityCounts.HIGH}</span>
-                        <span className="mx-0.5 text-muted-foreground">/</span>
-                        <span className="text-[var(--amber)]">{iss.severityCounts.MEDIUM}</span>
-                        <span className="mx-0.5 text-muted-foreground">/</span>
-                        <span className="text-[var(--t-muted)]">{iss.severityCounts.LOW}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </section>
-    </div>
-  );
-}
-
-const TYPE_CN = {
-  MISSING: "缺失",
-  RISK: "风险",
-  ISSUE: "问题",
-  SUGGESTION: "建议"
-} as const;
-
-function SevTotalChip({ sev, n }: { sev: "HIGH" | "MEDIUM" | "LOW"; n: number }) {
-  const meta = {
-    HIGH: { label: "高严重", cls: "border-[var(--red-line)] bg-[var(--red-bg)] text-[var(--red)]" },
-    MEDIUM: { label: "中严重", cls: "border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)]" },
-    LOW: { label: "低严重", cls: "border-[var(--bd-subtle)] bg-[var(--bg-hover)] text-[var(--t-muted)]" }
-  }[sev];
-  return (
-    <div className={cn("rounded border px-3 py-2 text-xs", meta.cls)}>
-      <div className="text-[10px] opacity-80">{meta.label}</div>
-      <div className="mt-0.5 font-mono text-lg">{n}</div>
     </div>
   );
 }
@@ -536,4 +479,39 @@ function Kpi({
       {hint && <div className="mt-0.5 text-[10px] text-muted-foreground">{hint}</div>}
     </div>
   );
+}
+
+function ReceiptGraph({rows, period}: {rows: ReportData["receiptMonths"]; period: string}) {
+  const [month,setMonth] = useState<string>();
+  const selected = rows.find(r => r.month === month);
+  const max = Math.max(1,...rows.map(r => Math.abs(r.netReceived)));
+  const negative = rows.some(r => r.netReceived < 0);
+  return <section className="card oa-graph" aria-label="律师费净实收趋势">
+    <div className="oa-line"><h2>律师费净实收</h2><span className="t-xs t-mute">元 · 点击月份核对</span></div>
+    <div className="oa-months">
+      <div className={cn("oa-bars",negative && "signed")} style={{ minWidth: rows.length * 72 }}>
+        {rows.map(r => <button type="button" key={r.month} onClick={() => setMonth(r.month)}
+          aria-label={r.month + " 净实收 " + formatCurrency(r.netReceived)} title={formatCurrency(r.netReceived)}>
+          <span className="oa-scale">
+            <i className={r.netReceived < 0 ? "refund" : undefined}
+              style={{ height: Math.abs(r.netReceived) / max * (negative ? 42 : 83) + "%" }}>
+              <b>{r.netReceived.toLocaleString("zh-CN",{maximumFractionDigits:2})}</b>
+            </i>
+          </span>
+          <span>{r.month}</span>
+        </button>)}
+      </div>
+    </div>
+    <Sheet open={!!selected} onOpenChange={open=>{if(!open)setMonth(undefined);}}>
+      <SheetContent className="w-full sm:max-w-md">
+        <SheetTitle>{selected?.month} 律师费收款核对</SheetTitle>
+        <SheetDescription>统计范围 · {period}，只汇总所选期间内本月的记录。</SheetDescription>
+        {selected && <dl className="oa-fields mt-4">
+          <div><dt>确认收款</dt><dd>{selected.confirmedCount} 笔</dd></div>
+          <div><dt>退款及冲销</dt><dd>{formatCurrency(selected.refundTotal)}</dd></div>
+          <div><dt>净实收</dt><dd>{formatCurrency(selected.netReceived)}</dd></div>
+        </dl>}
+      </SheetContent>
+    </Sheet>
+  </section>;
 }

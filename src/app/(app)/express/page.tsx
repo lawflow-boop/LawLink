@@ -1,3 +1,4 @@
+import { sourceProgress } from "@/server/events/source-progress";
 /**
  * v0.38: 快递跟踪恢复独立页（v0.37 曾并入 /service-center，现拆回）
  */
@@ -26,9 +27,10 @@ export default async function ExpressPage() {
     getExpressSettings()
   ]);
 
+  const progress = await sourceProgress(session.user, "EXPRESS", items);
   return (
     <ExpressView
-      items={items}
+      items={items.map(e=>({...e,progress:progress.get(e.id)}))}
       matters={matters}
       configured={s.kdniao.configured || s.kuaidi100.configured}
     />

@@ -30,6 +30,7 @@ import { scanSealBackfillReminders } from "./jobs/scan-seal-backfill-reminders";
 import { runDatabaseBackup, backupCronEnabled } from "./jobs/backup-database";
 import { audit } from "@/server/audit";
 import { processDueJobs } from "./worker";
+import { scanPendingNotices } from "@/server/sms/follow-up";
 import { scanScheduleReminders } from "@/server/reminders/schedule";
 import { deliverPendingReminders } from "@/server/reminders/delivery";
 import { shParts } from "@/lib/ui/sh-time";
@@ -174,6 +175,7 @@ export function registerCronJobs() {
         (async () => {
           await recoverStaleLeases();
           const now = new Date();
+          if(shParts(now).hh>=9)await runWithFailureAudit("法院来件催办","SMS_FOLLOWUP_FAILED_CRON",()=>scanPendingNotices(now));
           // 09:00 前补当日紧急项，之后补所有应提醒档；保存后进程中断也不会等到次日。
           await runWithFailureAudit("日程提醒补扫", "SCHEDULE_REMINDER_CATCHUP_FAILED_CRON", () => scanScheduleReminders(now, shParts(now).hh < 9));
           // 第六轮体检 P1-2：保全提醒同样每 2 分钟补扫——档位命中式触发对当日

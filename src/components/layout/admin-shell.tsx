@@ -11,7 +11,6 @@ import {
   Clock3,
   FileUp,
   KeyRound,
-  Layers,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -51,10 +50,9 @@ export const adminNavigation: Array<{ label: string; items: AdminNavItem[] }> = 
   {
     label: "业务规则",
     items: [
-      { href: "/admin/reminders", label: "期限规则库", icon: Clock3 },
+      { href: "/admin/reminders", label: "期限规则库", icon: Clock3, adminOnly: true },
       { href: "/admin/archive-policy", label: "归档制度", icon: Archive, adminOnly: true },
       { href: "/admin/document-templates", label: "文书模板", icon: FileText, adminOnly: true },
-      { href: "/admin/templates", label: "阶段模板", icon: Layers, adminOnly: true },
       { href: "/admin/custom-fields", label: "自定义字段", icon: ListChecks, adminOnly: true }
     ]
   },
@@ -95,7 +93,7 @@ export function AdminShell({
 
   return (
     // 墨案 12 效果图：管理壳沿用业务侧栏形态 + 顶部深墨「系统管理模式」横幅
-    <div className="mo-rules min-h-screen bg-[var(--bg-canvas)]">
+    <div className="oa-shell oa-admin mo-rules min-h-screen bg-[var(--bg-canvas)]">
       <aside className="sidebar fixed left-0 top-0 z-30 hidden w-[228px] md:flex" aria-label="管理后台导航">
         <div className="flex h-full w-full flex-col">
           <Link href="/admin" className="brand no-underline hover:bg-[var(--bg-hover)]">
@@ -141,11 +139,11 @@ export function AdminShell({
         </div>
       </aside>
 
-      <div className="md:pl-[228px]">
+      <div className="oa-body md:pl-[228px]">
         <div className="admin-strip sticky top-0 z-20">
           <ShieldCheck className="h-4 w-4 shrink-0" strokeWidth={1.8} />
           <span className="badge">系统管理模式</span>
-          <span className="hidden truncate sm:inline" style={{ color: "rgba(255,255,255,0.55)" }}>当前修改影响全所规则，保存将记录审计</span>
+          <span className="hidden truncate sm:inline t-mute">组织与权限　/　业务规则　/　系统接入　/　安全审计</span>
           <Link href="/" className="back no-underline">
             返回业务系统
             <ChevronRight className="h-3.5 w-3.5" />
@@ -164,7 +162,7 @@ export function AdminShell({
           })}
         </nav>
 
-        <main className="mx-auto w-full max-w-[1440px] px-4 pb-12 pt-6 sm:px-6">{children}</main>
+        <main className="mx-auto w-full max-w-[1440px] px-4 pb-10 pt-5 sm:px-6">{children}</main>
       </div>
     </div>
   );

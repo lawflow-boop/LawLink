@@ -42,18 +42,38 @@ export function normalizeOrgName(raw: string): string {
   return s.toLowerCase();
 }
 
-/** 省/直辖市/常见地域前缀（仅用于探针生成，不用于等价判定） */
-const REGION_PREFIXES = [
+/** 省/直辖市/副省级及高频商号冠名城市前缀（仅用于探针生成与核心商号关联提示，不用于直接等价判定） */
+const REGION_RAW = [
   "北京", "上海", "天津", "重庆", "河北", "山西", "辽宁", "吉林", "黑龙江", "江苏", "浙江", "安徽",
   "福建", "江西", "山东", "河南", "湖北", "湖南", "广东", "海南", "四川", "贵州", "云南", "陕西",
-  "甘肃", "青海", "广西", "内蒙古", "西藏", "宁夏", "新疆", "香港", "澳门"
+  "甘肃", "青海", "广西", "内蒙古", "西藏", "宁夏", "新疆", "香港", "澳门",
+  "深圳", "广州", "苏州", "杭州", "宁波", "青岛", "厦门", "大连", "成都", "武汉", "南京", "西安",
+  "长沙", "郑州", "合肥", "福州", "济南", "沈阳", "哈尔滨", "长春", "石家庄", "太原", "南昌", "南宁",
+  "海口", "贵阳", "昆明", "兰州", "西宁", "银川", "乌鲁木齐", "呼和浩特", "拉萨",
+  "东莞", "佛山", "无锡", "常州", "南通", "温州", "嘉兴", "绍兴", "金华", "台州", "珠海", "惠州", "中山", "泉州", "烟台", "潍坊"
 ];
 
-function stripLeadingRegion(core: string): string | null {
-  for (const r of REGION_PREFIXES) {
-    if (core.startsWith(r) && core.length - r.length >= 3) return core.slice(r.length);
+export const REGION_PREFIXES = Array.from(
+  new Set(REGION_RAW.flatMap((r) => [`${r}壮族自治区`, `${r}回族自治区`, `${r}维吾尔自治区`, `${r}自治区`, `${r}特别行政区`, `${r}省`, `${r}市`, r]))
+).sort((a, b) => b.length - a.length);
+
+/** 剥离 1~2 层省市抬头（如「广东省深圳市星河科技」→「星河科技」）；剩余不足 3 字时不剥离以防误伤短商号 */
+export function stripLeadingRegion(core: string): string | null {
+  let current = core;
+  let stripped = false;
+  for (let pass = 0; pass < 2; pass++) {
+    let hit = false;
+    for (const r of REGION_PREFIXES) {
+      if (current.startsWith(r) && current.length - r.length >= 3) {
+        current = current.slice(r.length);
+        stripped = true;
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) break;
   }
-  return null;
+  return stripped ? current : null;
 }
 
 /**
@@ -76,9 +96,14 @@ export type NameMatchLevel =
   | { level: "EXACT"; ratio: 1 }
   | { level: "NORMALIZED_EQUAL"; ratio: 1 }
   | { level: "CONTAINS"; ratio: number }
-  | { level: "NORMALIZED_CONTAINS"; ratio: number };
+  | { level: "NORMALIZED_CONTAINS"; ratio: number }
+  | { level: "CORE_BRAND_EQUAL"; ratio: number; coreBrand: string };
 
-/** 双向匹配分级：EXACT（原文相同）＞ NORMALIZED_EQUAL（归一后相同）＞ CONTAINS（原文双向包含）＞ NORMALIZED_CONTAINS（归一后双向包含）；null＝不匹配 */
+/**
+ * 双向匹配分级：
+ *   EXACT（原文相同）＞ NORMALIZED_EQUAL（归一后相同）＞ CONTAINS（原文双向包含）
+ *   ＞ NORMALIZED_CONTAINS（归一后双向包含）＞ CORE_BRAND_EQUAL（去省市抬头后 ≥3 字核心商号一致）；null＝不匹配
+ */
 export function nameMatchLevel(query: string, stored: string): NameMatchLevel | null {
   const q = query.trim();
   const s = stored.trim();
@@ -93,9 +118,35 @@ export function nameMatchLevel(query: string, stored: string): NameMatchLevel | 
     return { level: "CONTAINS", ratio: ratio(q.toLowerCase(), s.toLowerCase()) };
   }
   if (nq.includes(ns) || ns.includes(nq)) return { level: "NORMALIZED_CONTAINS", ratio: ratio(nq, ns) };
+  const cq = stripLeadingRegion(nq);
+  const cs = stripLeadingRegion(ns);
+  const brandQ = cq ?? nq;
+  const brandS = cs ?? ns;
+  if ((cq || cs) && brandQ.length >= 3 && brandQ === brandS) {
+    return { level: "CORE_BRAND_EQUAL", ratio: ratio(nq, ns), coreBrand: brandQ };
+  }
   return null;
 }
 
 export function isNormalizedMatch(m: NameMatchLevel | null | undefined): boolean {
   return m?.level === "NORMALIZED_EQUAL" || m?.level === "NORMALIZED_CONTAINS";
+}
+
+/** 仅向非自然人检索词补充法定代表人（用于运行期关联比对，不污染检索指纹快照）。 */
+export function enrichOrgLegalReps<T extends { role: string; name: string; legalRep?: string }>(
+  queries: T[],
+  source: {
+    client?: { name: string; type?: string | null; legalRep?: string | null } | null;
+    parties?: { role: string; partyType?: string | null; name: string; legalRep?: string | null }[];
+  }
+): T[] {
+  const clientRep = source.client && source.client.type !== "INDIVIDUAL" ? source.client.legalRep?.trim() || "" : "";
+  return queries.map((q) => {
+    if (q.legalRep) return q;
+    const partyMatch = (source.parties ?? []).find(
+      (p) => p.role === q.role && p.name.trim() === q.name && p.partyType !== "NATURAL_PERSON" && p.legalRep?.trim()
+    );
+    const rep = partyMatch?.legalRep?.trim() || (q.role === "CLIENT_PARTY" && source.client?.name.trim() === q.name ? clientRep : "");
+    return rep ? { ...q, legalRep: rep } : q;
+  });
 }

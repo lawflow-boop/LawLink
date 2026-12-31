@@ -2,6 +2,9 @@
  * 卷宗 / 模板相关的共享类型（v0.8）
  */
 
+import type { ActiveTemplateCategory } from "@/lib/template-categories";
+export { templateCategoryLabel as TEMPLATE_CATEGORY_CN } from "@/lib/template-categories";
+
 export type FolderPayload = {
   id: string;
   name: string;
@@ -21,30 +24,11 @@ export type FolderDocument = {
 export type TemplateSummary = {
   id: string;
   name: string;
-  category:
-    | "INTAKE"
-    | "RETAINER"
-    | "LITIGATION"
-    | "HEARING"
-    | "WORK_PRODUCT"
-    | "ARCHIVE"
-    | "CLOSING"
-    | "BLANK";
+  category: ActiveTemplateCategory;
   description: string | null;
   applicableCategories: string[];
   variables: string[];
   isBuiltIn: boolean;
-};
-
-export const TEMPLATE_CATEGORY_CN: Record<TemplateSummary["category"], string> = {
-  INTAKE: "收案文书",
-  RETAINER: "委托文书",
-  LITIGATION: "诉讼文书",
-  HEARING: "庭审文书",
-  WORK_PRODUCT: "工作成果",
-  ARCHIVE: "卷宗文书",
-  CLOSING: "结案文书",
-  BLANK: "空白文档"
 };
 
 export const VARIABLE_LABEL_CN: Record<string, string> = {

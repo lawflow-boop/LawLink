@@ -1,6 +1,6 @@
 "use server";
 import {recordOffboardingRisk} from "@/server/reminders/offboarding";
-import {responsibilityReady} from "@/server/reminders/responsibility";
+import { assertCurrentAdmin, requireRemainingAdmin } from "@/server/users/admin-guard";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { requireSystemAdmin } from "@/lib/auth/session";
@@ -26,8 +26,7 @@ export async function saveRoleDefinition(input: RoleDefinitionInput) {
   if (!parsed.success) throw new Error(parsed.error.issues[0].message);
   const data = parsed.data;
   const result = await approvalTransaction(async db => {
-    const actor = await db.user.findUnique({ where: { id: session.user.id }, select: { systemRole: true, active: true } });
-    if (!actor?.active || actor.systemRole !== "SUPER_ADMIN") throw new ActionError("系统管理权限已失效");
+    await assertCurrentAdmin(db, session.user.id);
     const old = data.id ? await db.roleDefinition.findUnique({ where: { id: data.id }, include: { permissions: true } }) : null;
     if (data.id && (!old || old.version !== data.version)) throw new ActionError("角色配置已变化，请刷新后再保存");
     await assertUniqueRoleName(db, data.name, data.id);
@@ -40,7 +39,14 @@ export async function saveRoleDefinition(input: RoleDefinitionInput) {
     if (data.permissions.length) await db.rolePermission.createMany({ data: data.permissions.map(p => ({ ...p, roleId: definition.id })) });
     const affected = await db.user.updateMany({ where: { role: "CUSTOM", roleDefinitionId: definition.id }, data: { sessionVersion: { increment: 1 } } });
     await db.auditLog.create({ data: { userId: session.user.id, action: "ROLE_DEFINITION_SAVE", targetType: "RoleDefinition", targetId: definition.id, detail: { before: old ? { name: old.name, active: old.active, permissions: old.permissions.map(p => ({ permissionKey: p.permissionKey, scope: p.scope })) } : null, after: { ...values, permissions: data.permissions }, affectedUsers: affected.count } } });
-    if(await responsibilityReady(db)&&(!data.active||!data.permissions.some(p=>p.permissionKey==='matters.write'))){const people=await db.user.findMany({where:{roleDefinitionId:definition.id},select:{id:true}});await recordOffboardingRisk(db,session.user.id,people.map(p=>p.id));}
+    if (old?.active && !data.active) await requireRemainingAdmin(db);
+    const lostWrite = old?.permissions.some(p =>
+      ["matters.write", "schedule.write"].includes(p.permissionKey) && !data.permissions.some(next => next.permissionKey === p.permissionKey)
+    );
+    if (old?.active && (!data.active || lostWrite)) {
+      const people = await db.user.findMany({ where: { roleDefinitionId: definition.id, active: true }, select: { id: true } });
+      await recordOffboardingRisk(db, session.user.id, people.map(p => p.id));
+    }
     return { id: definition.id };
   });
   revalidatePath("/", "layout");
@@ -65,8 +71,7 @@ export async function saveBuiltinRolePresentation(input: BuiltinRolePresentation
   if (!parsed.success) throw new Error(parsed.error.issues[0].message);
   const data = parsed.data;
   await approvalTransaction(async db => {
-    const actor = await db.user.findUnique({ where: { id: session.user.id }, select: { systemRole: true, active: true } });
-    if (!actor?.active || actor.systemRole !== "SUPER_ADMIN") throw new ActionError("系统管理权限已失效");
+    await assertCurrentAdmin(db, session.user.id);
     const presentations = await readBuiltinPresentations(db);
     const stored = data.id === ADMINISTRATIVE_ROLE_ID
       ? await db.roleDefinition.findUnique({ where: { id: ADMINISTRATIVE_ROLE_ID }, select: { name: true, description: true, version: true } })

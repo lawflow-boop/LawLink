@@ -12,7 +12,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { auditTx } from "@/server/audit";
-import { assertCanHandleMatter } from "@/lib/permissions";
+import { assertCanHandleMatter, isManager } from "@/lib/permissions";
 import { ActionError } from "@/lib/action-error";
 
 const createSchema = z.object({
@@ -132,8 +132,8 @@ export async function terminateEngagement(input: z.infer<typeof terminateSchema>
       }
     }
     if (!allowed) throw new ActionError("仅该委托关联案件的经办律师或合伙人可终止委托");
-  } else if (session.user.role !== "PRINCIPAL_LAWYER") {
-    throw new ActionError("未关联案件的委托仅合伙人可终止");
+  } else if (!isManager(session.user)) {
+    throw new ActionError("未关联案件的委托仅具备行政职务人员可终止");
   }
 
   await prisma.$transaction(async tx => {

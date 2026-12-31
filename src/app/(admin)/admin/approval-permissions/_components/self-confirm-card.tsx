@@ -1,83 +1,95 @@
 "use client";
 
-/**
- * 自确认清单管理卡（4.3）：按操作开关低影响动作的申请人自确认。
- * 归档、开票、盖章回填、法定代表人章由服务端硬排除，任何配置不可自确认。
- */
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, ShieldCheck } from "lucide-react";
+import { MatterCategory, SealType } from "@prisma/client";
+import { ShieldCheck } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Button } from "@/components/ui/button";
+import { confirmDialog } from "@/components/patterns/confirm-dialog";
 import { saveSelfConfirmListAdmin } from "@/server/approval-permissions/self-confirm-actions";
 import { actionErrorMessage } from "@/lib/action-error";
+import { matterCategoryLabel } from "@/lib/enums";
+import { SEAL_TYPE_LABELS } from "@/lib/approvals/unified-types";
+import type { SelfConfirmItem } from "@/lib/approvals/self-confirm";
 
-const ACTION_META: { action: string; label: string; hint: string }[] = [
-  { action: "DOCUMENT_APPROVE", label: "文书送审", hint: "上传人自我确认即生效，不再进入审批队列" },
-  { action: "SEAL_APPROVE", label: "用章申请（非法人章）", hint: "申请人自确认后直接进入待盖章；法定代表人章始终走完整审批" },
-  // M-2c（2026-09-20 C 批）：收案自确认明确禁用——其语义与收案轮次/转化门禁耦合，
-  // 未接线的可配置开关是配置幻觉；服务端 sanitizeSelfConfirmList 同步硬排除。
-  { action: "INTAKE_APPROVE", label: "收案审批（未启用）", hint: "收案审批暂不支持自确认，勾选不生效；单人执业请走 allowSelfApproval 本人审批例外" }
-];
+const labels = { DOCUMENT_APPROVE: "文书送审", SEAL_APPROVE: "用章申请（单章）" };
+type Action = keyof typeof labels;
+type Scope = { categories: MatterCategory[]; sealTypes: SealType[] };
 
-export function SelfConfirmCard({ initialActions }: { initialActions: string[] }) {
+function scopeOf(item?: SelfConfirmItem): Scope {
+  return { categories: (item?.categories ?? []) as MatterCategory[], sealTypes: (item?.sealTypes ?? []) as SealType[] };
+}
+
+function describe(action: Action, scope: Scope) {
+  const categories = scope.categories.map(c => matterCategoryLabel[c]).join("、") || "所有案类（含未关联案件）";
+  if (action === "DOCUMENT_APPROVE") return categories;
+  return categories + "，" + (scope.sealTypes.map(t => SEAL_TYPE_LABELS[t]).join("、") || "全部启用的印章（含律所主任章）");
+}
+
+function toggled<T>(list: T[], value: T) {
+  return list.includes(value) ? list.filter(v => v !== value) : [...list, value];
+}
+
+export function SelfConfirmCard({ initialItems }: { initialItems: SelfConfirmItem[] }) {
   const router = useRouter();
-  const [pending, startTransition] = useTransition();
-  const [enabled, setEnabled] = useState<string[]>(initialActions);
-  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const [items, setItems] = useState(initialItems);
+  const [editing, setEditing] = useState<Action | null>(null);
+  const [draft, setDraft] = useState<Scope>(scopeOf());
+  const [error, setError] = useState("");
 
-  function toggle(action: string) {
-    const next = enabled.includes(action) ? enabled.filter(a => a !== action) : [...enabled, action];
-    setEnabled(next);
-    setError(null);
-    startTransition(async () => {
+  function save(action: Action, after: Scope | null) {
+    const current = items.find(item => item.action === action);
+    const before = current ? scopeOf(current) : null;
+    start(async () => {
+      if (after && !await confirmDialog({
+        title: "确认自确认范围",
+        description: labels[action] + "适用于" + describe(action, after) + "。符合条件的申请将跳过审批队列。",
+        confirmText: "确认保存"
+      })) return;
       try {
-        await saveSelfConfirmListAdmin({
-          items: next.map(a => ({ action: a, categories: [], sealTypes: [] }))
-        });
+        setItems(await saveSelfConfirmListAdmin({ action, before, after }));
+        setError("");
+        setEditing(null);
         router.refresh();
       } catch (e) {
-        setError(e instanceof Error ? actionErrorMessage(e) : "保存失败");
-        setEnabled(initialActions);
+        setError(actionErrorMessage(e));
       }
     });
   }
 
-  return (
-    <div className="card p-4">
-      <div className="flex items-center gap-2 text-sm font-medium">
-        <ShieldCheck className="h-4 w-4 text-primary" />
-        自确认清单（低影响动作）
-      </div>
-      <p className="mt-1 text-[12px] leading-5 text-muted-foreground">
-        命中清单的提交动作由申请人自我确认即完成原审批环节，审计动作标记为「自确认」。
-        归档、开票、盖章回填与法定代表人章由服务端硬排除，永远走完整审批，不可在此配置。
-      </p>
-      <div className="mt-3 space-y-2">
-        {ACTION_META.map(meta => (
-          <label
-            key={meta.action}
-            className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2"
-            style={meta.action === "INTAKE_APPROVE" ? { opacity: 0.6 } : undefined}
-          >
-            <span className="min-w-0">
-              <span className="block text-[13px] font-medium">{meta.label}</span>
-              <span className="block text-[11.5px] text-muted-foreground">{meta.hint}</span>
-            </span>
-            <input
-              type="checkbox"
-              className="h-4 w-4 shrink-0"
-              checked={false}
-              disabled={pending || meta.action === "INTAKE_APPROVE"}
-              onChange={() => toggle(meta.action)}
-            />
-          </label>
-        ))}
-      </div>
-      {pending && (
-        <div className="mt-2 flex items-center gap-1.5 text-[12px] text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" /> 保存中…
+  return <section className="card space-y-3 p-4">
+    <h3 className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="h-4 w-4" />自确认清单</h3>
+    <p className="text-xs text-muted-foreground">符合条件的申请直接生效并留痕。单章自确认后仍须回填，多章合单须完整审批。</p>
+    {(Object.keys(labels) as Action[]).map(action => {
+      const current = items.find(item => item.action === action);
+      const edit = () => { setEditing(action); setDraft(scopeOf(current)); setError(""); };
+      return <div className="space-y-2 rounded-lg border p-3 text-sm" key={action}>
+        <div className="flex items-center justify-between gap-2">
+          <label className="flex items-center gap-2"><Checkbox disabled={pending || !!editing} checked={!!current}
+            onCheckedChange={() => current ? save(action, null) : edit()} />{labels[action]}</label>
+          {current && <Button variant="outline" size="sm" disabled={pending || !!editing} onClick={edit}>调整范围</Button>}
         </div>
-      )}
-      {error && <div className="mt-2 text-[12.5px] text-destructive">{error}</div>}
-    </div>
-  );
+        {current && <p className="text-xs text-muted-foreground">{describe(action, scopeOf(current))}</p>}
+        {editing === action && <fieldset disabled={pending} className="space-y-2">
+          <legend>适用案类（不选则不限案类）</legend>
+          <div className="flex flex-wrap gap-3">{Object.values(MatterCategory).map(c =>
+            <label key={c} className="flex items-center gap-1"><Checkbox checked={draft.categories.includes(c)}
+              onCheckedChange={() => setDraft({ ...draft, categories: toggled(draft.categories, c) })} />{matterCategoryLabel[c]}</label>)}</div>
+          {action === "SEAL_APPROVE" && <>
+            <p>适用章种（不选则包含全部启用的印章）</p>
+            <div className="flex flex-wrap gap-3">{Object.values(SealType).map(t =>
+              <label key={t} className="flex items-center gap-1"><Checkbox checked={draft.sealTypes.includes(t)}
+                onCheckedChange={() => setDraft({ ...draft, sealTypes: toggled(draft.sealTypes, t) })} />{SEAL_TYPE_LABELS[t]}</label>)}</div>
+          </>}
+          <p className="text-xs">保存后适用于{describe(action, draft)}。</p>
+          <div className="flex gap-2"><Button size="sm" onClick={() => save(action, draft)}>保存范围</Button>
+            <Button size="sm" variant="outline" onClick={() => setEditing(null)}>取消</Button></div>
+        </fieldset>}
+      </div>;
+    })}
+    <label className="flex items-center gap-2 text-xs text-muted-foreground"><Checkbox disabled checked={false} />收案审批不支持自确认</label>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </section>;
 }

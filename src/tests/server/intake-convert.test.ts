@@ -30,6 +30,10 @@ const {
       user: { findUnique: vi.fn() },
       systemSetting: { findUnique: vi.fn() },
       approvalPermissionRule: { findMany: vi.fn() },
+      conflictHit: { findMany: vi.fn() },
+      matter: { findMany: vi.fn() },
+      conflictWaiver: { findMany: vi.fn() },
+      document: { findFirst: vi.fn() },
       $transaction: vi.fn((fn) => fn(tx))
     },
     auditMock: vi.fn(),
@@ -75,6 +79,7 @@ import { convertIntakeToMatter } from "@/server/intakes/actions";
 function validConflictChecks() {
   return [
     {
+      id: "check-1",
       conclusion: "DIFFERENT",
       note: "未命中历史案件冲突",
       queryPayload: {
@@ -101,6 +106,11 @@ beforeEach(() => {
   }
   generateInternalCodeMock.mockResolvedValue("LL-2026-001");
   generateFirmCaseNoMock.mockResolvedValue("YS-2026-民-001");
+  // P2 豁免门禁默认无高风险命中（count=0），既有转案用例不受影响
+  prismaMock.conflictHit.findMany.mockResolvedValue([]);
+  prismaMock.matter.findMany.mockResolvedValue([]);
+  prismaMock.conflictWaiver.findMany.mockResolvedValue([]);
+  prismaMock.document.findFirst.mockImplementation(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id }));
   txMock.matter.create.mockResolvedValue({ id: "matter-1", internalCode: "LL-2026-001" });
   txMock.matterProcedure.create.mockResolvedValue({ id: "procedure-1" });
   txMock.party.create
@@ -281,4 +291,103 @@ describe("convertIntakeToMatter", () => {
     );
     expect(prismaMock.$transaction).not.toHaveBeenCalled();
   });
+});
+
+describe("转案豁免门禁（P2 分级审批）", () => {
+  function highRiskIntake() {
+    return {
+      id: "intake-1",
+      title: "甲与乙合同纠纷",
+      category: "CIVIL_COMMERCIAL",
+      createdById: "applicant",
+      ownerUserId: "lawyer-1",
+      coUserIds: [],
+      status: "PENDING_CONFIRMATION",
+      firstProcedureType: "FIRST_INSTANCE",
+      clientId: "client-1",
+      client: { id: "client-1", name: "甲公司", type: "COMPANY", idNumber: null },
+      parties: [],
+      conflictChecks: [
+        {
+          id: "check-1",
+          conclusion: "DIFFERENT",
+          note: "已披露冲突并取得当事人书面知情同意",
+          queryPayload: { queries: [{ role: "CLIENT_PARTY", name: "甲公司" }] },
+          hits: [{ severity: "BLOCKING" }]
+        }
+      ],
+      documents: []
+    };
+  }
+  // 仅复核人 partner-1 按用例设定在职/停用；会话用户 approver-1 保持默认（在职 LAWYER），
+  // 避免全局覆盖 user.findUnique 误伤转案前置的事项审批校验。
+  function approverLookup(partnerActive: boolean) {
+    return ({ where }: { where: { id: string } }) =>
+      where.id === "partner-1"
+        ? { active: partnerActive, role: "PRINCIPAL_LAWYER", managerAuthorized: false, systemRole: "SUPER_ADMIN" }
+        : { active: true, role: "LAWYER" };
+  }
+
+  it("BLOCKING 命中无书面豁免 → 拒绝转案", async () => {
+    prismaMock.intake.findUnique.mockResolvedValue(highRiskIntake());
+    prismaMock.conflictHit.findMany.mockResolvedValue([{ id: "hit-1", targetType: "Matter", targetId: "matter-x", severity: "BLOCKING", matchedField: "name", matchedName: "乙公司", matchedValue: "乙公司", reason: "历史案件当事人命中" }]);
+    prismaMock.conflictWaiver.findMany.mockResolvedValue([]);
+    await expect(convertIntakeToMatter("intake-1")).rejects.toThrow("存在高风险或阻塞冲突命中，须由律所指定的冲突放行复核人处理");
+    expect(txMock.matter.create).not.toHaveBeenCalled();
+  });
+
+  it("BLOCKING 命中有有效豁免（指定复核人 + 书面附件）→ 放行转案", async () => {
+    prismaMock.intake.findUnique.mockResolvedValue(highRiskIntake());
+    prismaMock.conflictHit.findMany.mockResolvedValue([{ id: "hit-1", targetType: "Matter", targetId: "matter-x", severity: "BLOCKING", matchedField: "name", matchedName: "乙公司", matchedValue: "乙公司", reason: "历史案件当事人命中" }]);
+    prismaMock.conflictWaiver.findMany.mockResolvedValue([{ approverId: "partner-1", documentId: "doc-1", kind: "WAIVER", hitId: null }]);
+    prismaMock.user.findUnique.mockImplementation(approverLookup(true));
+    await convertIntakeToMatter("intake-1");
+    expect(txMock.matter.create).toHaveBeenCalled();
+  });
+
+  it("豁免复核人已停用 → 豁免失效，拒绝转案", async () => {
+    prismaMock.intake.findUnique.mockResolvedValue(highRiskIntake());
+    prismaMock.conflictHit.findMany.mockResolvedValue([{ id: "hit-1", targetType: "Matter", targetId: "matter-x", severity: "BLOCKING", matchedField: "name", matchedName: "乙公司", matchedValue: "乙公司", reason: "历史案件当事人命中" }]);
+    prismaMock.conflictWaiver.findMany.mockResolvedValue([{ approverId: "partner-1", documentId: "doc-1", kind: "WAIVER", hitId: null }]);
+    prismaMock.user.findUnique.mockImplementation(approverLookup(false));
+    await expect(convertIntakeToMatter("intake-1")).rejects.toThrow("签核书面豁免");
+    expect(txMock.matter.create).not.toHaveBeenCalled();
+  });
+
+  it("豁免附件已被删除 → 豁免失效，拒绝转案", async () => {
+    prismaMock.intake.findUnique.mockResolvedValue(highRiskIntake());
+    prismaMock.conflictHit.findMany.mockResolvedValue([{ id: "hit-1", targetType: "Matter", targetId: "matter-x", severity: "BLOCKING", matchedField: "name", matchedName: "乙公司", matchedValue: "乙公司", reason: "历史案件当事人命中" }]);
+    prismaMock.conflictWaiver.findMany.mockResolvedValue([{ approverId: "partner-1", documentId: "doc-1", kind: "WAIVER", hitId: null }]);
+    prismaMock.user.findUnique.mockImplementation(approverLookup(true));
+    prismaMock.document.findFirst.mockResolvedValue(null);
+    await expect(convertIntakeToMatter("intake-1")).rejects.toThrow("签核书面豁免");
+    expect(txMock.matter.create).not.toHaveBeenCalled();
+  });
+
+  it("豁免缺少书面附件 → 豁免无效，拒绝转案", async () => {
+    prismaMock.intake.findUnique.mockResolvedValue(highRiskIntake());
+    prismaMock.conflictHit.findMany.mockResolvedValue([{ id: "hit-1", targetType: "Matter", targetId: "matter-x", severity: "BLOCKING", matchedField: "name", matchedName: "乙公司", matchedValue: "乙公司", reason: "历史案件当事人命中" }]);
+    prismaMock.conflictWaiver.findMany.mockResolvedValue([{ approverId: "partner-1", documentId: null, kind: "WAIVER", hitId: null }]);
+    prismaMock.user.findUnique.mockImplementation(approverLookup(true));
+    await expect(convertIntakeToMatter("intake-1")).rejects.toThrow("签核书面豁免");
+    expect(txMock.matter.create).not.toHaveBeenCalled();
+  });
+  it("仅名称命中已认定为非同一主体 → 放行转案（无须书面附件）", async () => {
+    prismaMock.intake.findUnique.mockResolvedValue(highRiskIntake());
+    prismaMock.conflictHit.findMany.mockResolvedValue([{ id: "hit-1", targetType: "Matter", targetId: "matter-x", severity: "BLOCKING", matchedField: "name", matchedName: "乙公司", matchedValue: "乙公司", reason: "历史案件当事人命中" }]);
+    prismaMock.conflictWaiver.findMany.mockResolvedValue([{ approverId: "partner-1", documentId: null, kind: "NOT_SAME_SUBJECT", hitId: "hit-1" }]);
+    prismaMock.user.findUnique.mockImplementation(approverLookup(true));
+    await convertIntakeToMatter("intake-1");
+    expect(txMock.matter.create).toHaveBeenCalled();
+  });
+
+  it("命中案件已结案或归档满一年 → 不受原案件限制，放行转案", async () => {
+    prismaMock.intake.findUnique.mockResolvedValue(highRiskIntake());
+    prismaMock.conflictHit.findMany.mockResolvedValue([{ id: "hit-1", targetType: "Matter", targetId: "matter-x", severity: "BLOCKING", matchedField: "name", matchedName: "乙公司", matchedValue: "乙公司", reason: "历史案件当事人命中" }]);
+    prismaMock.matter.findMany.mockResolvedValue([{ id: "matter-x", status: "CLOSED", closedAt: new Date(Date.now() - 400 * 24 * 60 * 60 * 1000), archivedAt: null }]);
+    await convertIntakeToMatter("intake-1");
+    expect(txMock.matter.create).toHaveBeenCalled();
+    expect(prismaMock.conflictWaiver.findMany).not.toHaveBeenCalled();
+  });
+
 });

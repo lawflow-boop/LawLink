@@ -33,18 +33,24 @@ export async function readLedger(db: Prisma.TransactionClient, matterIds: string
     SELECT id, "matterId", amount, "allocatedAmount", "feeEntryId", "occurredAt", "moneyKind"::text, revision,
       "refundedAmount"
     FROM "Payment" WHERE "matterId" IN (${ids}) ORDER BY "occurredAt", id`);
-  const entries = await db.$queryRaw<{ id: string; matterId: string; amount: Prisma.Decimal; confirmState: string; moneyKind: string }[]>(Prisma.sql`
-    SELECT id,"matterId",amount,"confirmState"::text,"moneyKind"::text FROM "FeeEntry" WHERE "matterId" IN (${ids}) AND type='RECEIVED'`);
+  const entries = await db.$queryRaw<{ id: string; matterId: string; amount: Prisma.Decimal; confirmState: string; invoiceNo: string | null; payerOrPayee: string | null; moneyKind: string }[]>(Prisma.sql`
+    SELECT id,"matterId",amount,"invoiceNo","payerOrPayee","confirmState"::text,"moneyKind"::text FROM "FeeEntry" WHERE "matterId" IN (${ids}) AND type='RECEIVED'`);
   const sources = new Map(entries.map(e => [e.id, e]));
   const payments: LedgerPayment[] = rawPayments.map(p => {
     const entry = p.feeEntryId ? sources.get(p.feeEntryId) : undefined;
-    return { ...p, sourceValid: Boolean(entry && entry.matterId === p.matterId && entry.confirmState === "CONFIRMED" && entry.amount.eq(p.amount) && entry.moneyKind === p.moneyKind) };
+    return { ...p, payerOrPayee: entry?.payerOrPayee ?? null, invoiceNo: entry?.invoiceNo ?? null, sourceValid: Boolean(entry && entry.matterId === p.matterId && entry.confirmState === "CONFIRMED" && entry.amount.eq(p.amount) && entry.moneyKind === p.moneyKind) };
   });
+  const invoices = await readIssuedInvoices(db, matterIds);
+  return { ready, receivables, payments, invoices, summary: summarizeLedger(receivables, payments) };
+}
+
+export async function readIssuedInvoices(db: Prisma.TransactionClient, matterIds: string[], invoiceId?: string) {
+  if (!matterIds.length) return [];
+  const ids = Prisma.join(matterIds);
   const [adjustments]=await db.$queryRaw<{ready:boolean}[]>`SELECT to_regclass('public."InvoiceAdjustment"') IS NOT NULL AS ready`;
   const invoiceAmount=adjustments?.ready?Prisma.sql`i.amount-COALESCE((SELECT SUM(j.amount) FROM "InvoiceAdjustment" j WHERE j."invoiceId"=i.id),0)`:Prisma.sql`i.amount`;
-  const invoices = await db.$queryRaw<LedgerInvoice[]>(Prisma.sql`
+  return db.$queryRaw<LedgerInvoice[]>(Prisma.sql`
     SELECT i.id, i."matterId", i."invoiceNo", ${invoiceAmount} AS amount,
       COALESCE((SELECT SUM(a.amount-a."reversedAmount") FROM "InvoicePaymentAllocation" a WHERE a."invoiceId"=i.id),0) AS linked
-    FROM "InvoiceRequest" i WHERE i."matterId" IN (${ids}) AND i.status='ISSUED' ORDER BY i."createdAt", i.id`);
-  return { ready, receivables, payments, invoices, summary: summarizeLedger(receivables, payments) };
+    FROM "InvoiceRequest" i WHERE i."matterId" IN (${ids}) AND ${invoiceId ? Prisma.sql`i.id=${invoiceId}` : Prisma.sql`TRUE`} AND i.status='ISSUED' ORDER BY i."createdAt", i.id`);
 }

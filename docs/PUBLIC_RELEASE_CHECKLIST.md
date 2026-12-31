@@ -1,6 +1,6 @@
 # LawLink Public Release Checklist
 
-This checklist applies to each public source release. Publishing source is separate from production deployment or security certification. Current user-facing behavior is documented in [the v2 release guide](./RELEASE-GUIDE-v2.md).
+This checklist applies to each public source release. Publishing source is separate from production deployment or security certification. Current user-facing behavior is documented in [the v3 release guide](./RELEASE-GUIDE-v3.md).
 
 ## What Must Not Be Published
 
@@ -15,7 +15,7 @@ This checklist applies to each public source release. Publishing source is separ
 - `.env*` is ignored except `.env.example`.
 - `storage/`, `backups/`, `outputs/`, Next build output, logs, and local caches are ignored.
 - `.dockerignore` excludes local data and secrets from Docker build context.
-- `prisma/seed.ts` creates only baseline system data: admin account, cause samples, stage templates, system settings, document templates, and seal configs.
+- `prisma/seed.ts` creates only baseline system data: admin account, cause samples, system settings, administrative templates, seal configs, deadline rules, and default approval routes.
 - Demo matters are disabled for public release.
 - AI and Yuandian API keys are not hard-coded. Runtime keys are stored in the database as encrypted `SystemSetting` values and must never be committed.
 

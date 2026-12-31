@@ -1,13 +1,19 @@
+import { requireSession } from "@/lib/auth/session";
+import { hasCustomPermission } from "@/lib/roles/catalog";
+import { matterReadVisibilityFilter } from "@/lib/permissions";
+import { prisma } from "@/lib/prisma";
 import { listReadableTeams } from "@/server/teams/actions";
+import { matchingNumber } from "@/lib/matters/number-search";
 import { listMatters, getMatterTabCounts } from "@/server/matters/actions";
 import { listIntakes } from "@/server/intakes/actions";
 import { listClients } from "@/server/clients/actions";
 import { listActiveColleagues } from "@/server/users/actions";
 import { MattersViewV4 } from "./_components/matters-view-v4";
+import type { MatterRowDetail } from "./_components/matters-table";
 import type { MatterCategory } from "@prisma/client";
 
 export type MattersTab = "intake" | "active" | "archived" | "revision" | "all";
-export type MatterSortBy = "hearing" | "intakeDate" | "claimAmount" | "archivedAt";
+export type MatterSortBy = "intakeDate";
 export type MatterSortDir = "asc" | "desc";
 
 const MATTERS_PAGE_SIZE = 12;
@@ -15,28 +21,6 @@ const MATTERS_PAGE_SIZE = 12;
 function resolveTab(input?: string): MattersTab {
   if (input === "intake" || input === "archived" || input === "revision" || input === "all") return input;
   return "active";
-}
-
-function defaultSortByForTab(tab: MattersTab): MatterSortBy {
-  if (tab === "active") return "hearing";
-  if (tab === "archived") return "archivedAt";
-  return "intakeDate";
-}
-
-function supportsSortBy(tab: MattersTab, sortBy: MatterSortBy) {
-  if (sortBy === "hearing") return tab === "active" || tab === "all";
-  if (sortBy === "archivedAt") return tab === "archived";
-  if (sortBy === "claimAmount") return tab !== "archived";
-  return true;
-}
-
-function resolveSortBy(input: string | undefined, tab: MattersTab): MatterSortBy {
-  const candidate =
-    input === "hearing" || input === "intakeDate" || input === "claimAmount" || input === "archivedAt"
-      ? input
-      : undefined;
-  if (candidate && supportsSortBy(tab, candidate)) return candidate;
-  return defaultSortByForTab(tab);
 }
 
 function resolveSortDir(input?: string): MatterSortDir {
@@ -60,16 +44,7 @@ function resolveDateBoundary(input: string | undefined, endOfDay: boolean) {
   if (!input) return undefined;
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(input);
   if (!match) return undefined;
-  const [, year, month, day] = match;
-  return new Date(
-    Number(year),
-    Number(month) - 1,
-    Number(day),
-    endOfDay ? 23 : 0,
-    endOfDay ? 59 : 0,
-    endOfDay ? 59 : 0,
-    endOfDay ? 999 : 0
-  );
+  return new Date(input + (endOfDay ? "T23:59:59.999+08:00" : "T00:00:00+08:00"));
 }
 
 type Props = {
@@ -93,27 +68,31 @@ type Props = {
 
 export default async function MattersPage({ searchParams }: Props) {
   const params = await searchParams;
-  const tab = resolveTab(params.tab);
+  const { user } = await requireSession("personal");
+  const canIntake = hasCustomPermission(user, "matters.read");
+  const canCreate = hasCustomPermission(user, "intakes.create");
+  const tab = !canIntake && ["intake", "revision"].includes(params.tab ?? "") ? "active" : resolveTab(params.tab);
   const page = resolvePage(params.page);
-  const sortBy = resolveSortBy(params.sortBy, tab);
+  const sortBy = "intakeDate";
   const sortDir = resolveSortDir(params.sortDir);
   const dateFrom = resolveDateStart(params.from);
   const dateTo = resolveDateEnd(params.to);
 
   // 收案抽屉所需：客户下拉 + 同事列表
   const [clientsResponse, colleagues, readableTeams] = await Promise.all([
-    listClients({ pageSize: 100 }),
+    canCreate && hasCustomPermission(user, "clients.read") ? listClients({ pageSize: 100 }) : { items: [] },
     listActiveColleagues(),
     listReadableTeams()
   ]);
 
   const tabCounts = await getMatterTabCounts({
+    search: params.search, intakeDateFrom: dateFrom, intakeDateTo: dateTo,
     scope: params.scope, teamId: params.teamId, ownerId: params.ownerId, category: params.category
   });
 
   if (tab === "intake" || tab === "revision") {
     // 待审批 / 待补正：从 Intake 表筛
-    const intakeSortBy = sortBy === "claimAmount" ? "claimAmount" : "intakeDate";
+    const intakeSortBy = "intakeDate";
     const intakes = await listIntakes({
       search: params.search,
       scope: params.scope, teamId: params.teamId, ownerId: params.ownerId,
@@ -130,7 +109,7 @@ export default async function MattersPage({ searchParams }: Props) {
       pageSize: MATTERS_PAGE_SIZE
     });
     return (
-      <MattersViewV4
+      <MattersViewV4 canIntake={canIntake} canCreate={canCreate}
         tab={tab}
         intakeData={{
           items: intakes.items.map((i) => ({
@@ -167,7 +146,7 @@ export default async function MattersPage({ searchParams }: Props) {
           sortBy: intakeSortBy,
           sortDir
         }}
-        autoOpenIntake={params.new === "1"}
+        autoOpenIntake={canCreate && params.new === "1"}
         initialClientId={params.clientId}
         tabCounts={tabCounts}
       />
@@ -207,14 +186,64 @@ export default async function MattersPage({ searchParams }: Props) {
     sortDir
   });
 
+  // 两层可见性：仅对当前页内具备详情查看权的案件补齐原版墨案阶段进度、期限阶梯与标的额；
+  // 无详情权的案件 detail=null，服务端不查询、不下发任何详情层字段。
+  const pageIds = matters.items.map((m) => m.id);
+  const detailRows = pageIds.length > 0
+    ? await prisma.matter.findMany({
+        where: {
+          AND: [
+            { id: { in: pageIds }, deletedAt: null },
+            matterReadVisibilityFilter(user.id, user.role, user.rolePermissions)
+          ]
+        },
+        select: {
+          id: true,
+          category: true,
+          ourStanding: true,
+          claimAmount: true,
+          archiveRecords: { where: { status: "PENDING_REVIEW" }, select: { id: true }, take: 1 },
+          procedures: {
+            where: { engagement: "ENGAGED" },
+            orderBy: { order: "desc" },
+            select: {
+              id: true,
+              type: true,
+              customLabel: true,
+              caseNumber: true,
+              status: true,
+              deadlines: {
+                where: { completed: false },
+                select: { id: true, title: true, dueAt: true, category: true },
+                orderBy: { dueAt: "asc" }
+              }
+            }
+          }
+        }
+      })
+    : [];
+  const detailMap = new Map<string, MatterRowDetail>(
+    detailRows.map((d) => [
+      d.id,
+      {
+        category: d.category,
+        ourStanding: d.ourStanding,
+        claimAmount: d.claimAmount != null ? Number(d.claimAmount) : null,
+        archiving: d.archiveRecords.length > 0,
+        procedures: d.procedures
+      }
+    ])
+  );
+
   return (
-    <MattersViewV4
+    <MattersViewV4 canIntake={canIntake} canCreate={canCreate}
       tab={tab}
       tabCounts={tabCounts}
       matterData={{
         items: matters.items.map((m) => ({
           ...m,
-          claimAmount: m.claimAmount ? Number(m.claimAmount) : null
+          matchedCaseNumber: params.search ? matchingNumber(m.caseNumbers,params.search) : undefined,
+          detail: detailMap.get(m.id) ?? null
         })),
         total: matters.total,
         page: matters.page,
@@ -237,7 +266,7 @@ export default async function MattersPage({ searchParams }: Props) {
         sortBy,
         sortDir
       }}
-      autoOpenIntake={params.new === "1"}
+      autoOpenIntake={canCreate && params.new === "1"}
       initialClientId={params.clientId}
     />
   );

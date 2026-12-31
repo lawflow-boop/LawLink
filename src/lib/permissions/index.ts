@@ -4,13 +4,11 @@ import { prisma } from "@/lib/prisma";
 import { ActionError } from "@/lib/action-error";
 
 /**
- * 业务管理判定：合伙人岗位，或获按人授予的业务管理权（User.managerAuthorized，
- * 2026-09-19 与岗位解耦）。系统管理身份不自动获得业务权限。
- * 传岗位字符串时仅认合伙人；有用户对象时请整体传入。
+ * 行政职务管理权判定（2026-12-25 方案 A）：只认按人授予的行政职务（User.managerAuthorized），
+ * 合伙人岗位（PRINCIPAL_LAWYER）与系统管理身份均不自动获得业务管理权。
  */
-export function isManager(roleOrUser: string | { role: string; managerAuthorized?: boolean | null }): boolean {
-  if (typeof roleOrUser === "string") return roleOrUser === "PRINCIPAL_LAWYER";
-  return roleOrUser.role === "PRINCIPAL_LAWYER" || roleOrUser.managerAuthorized === true;
+export function isManager(user: { managerAuthorized?: boolean | null } | null | undefined): boolean {
+  return user?.managerAuthorized === true;
 }
 
 /** 内置岗位用户携带全所范围授权（业务管理权合成的 grants）时，按该范围放开可见性。 */
@@ -47,11 +45,12 @@ export function financeRoleAssociatesAnyMatter(user: { role: string; rolePermiss
 export function matterVisibilityFilter(
   userId: string,
   role: string,
-  grants?: RoleGrant[]
+  grants?: RoleGrant[],
+  managerAuthorized = false
 ): Prisma.MatterWhereInput {
   if (role === "CUSTOM") return customMatterFilter(userId, grants, "matters.read", false);
-  if (isManager(role) || role === "FINANCE" || hasAllScope(grants, "matters.read")) return {};
-  if (role === "LAWYER" || role === "INDEPENDENT_LAWYER") {
+  if (managerAuthorized || role === "FINANCE" || hasAllScope(grants, "matters.read")) return {};
+  if (role === "PRINCIPAL_LAWYER" || role === "LAWYER" || role === "INDEPENDENT_LAWYER") {
     return {
       OR: [
         { ownerId: userId },
@@ -73,31 +72,23 @@ export function matterAssociationFilter(userId: string): Prisma.MatterWhereInput
   };
 }
 
-/** 团队只读授权实时走成员关系，不能用于写入、财务、附件或导出。 */
+// 调用方须先取得实时有效岗位（requireSession 或 resolveRoleUser）。
+export const enabledUserWhere = {
+  active: true, OR: [{ role: { not: "CUSTOM" } }, { roleDefinition: { active: true } }]
+} satisfies Prisma.UserWhereInput;
+
 export function readableTeamFilter(userId: string): Prisma.TeamWhereInput {
-  return {
-    active: true,
-    members: { some: { userId, active: true, user: { active: true } } },
-    OR: [
-      { leaderId: userId },
-      { members: { some: { userId, active: true, canViewAllMatters: true } } }
-    ]
-  };
+  return { active: true, members: { some: { userId, active: true, user: enabledUserWhere } } };
 }
 
 function teamSubjectFilter(userId: string, teamId?: string): Prisma.UserWhereInput {
-  return {
-    teamMemberships: { some: {
-      active: true,
-      team: { ...readableTeamFilter(userId), ...(teamId ? { id: teamId } : {}) }
-    } }
-  };
+  return { teamMemberships: { some: {
+    active: true, team: { ...readableTeamFilter(userId), ...(teamId ? { id: teamId } : {}) }
+  } } };
 }
 
 export function teamMatterFilter(userId: string, teamId?: string): Prisma.MatterWhereInput {
   const subject = teamSubjectFilter(userId, teamId);
-  // v1.x 制度决策 4.1（选项 A）：受限事项（teamAccessRestricted）不进入
-  // 团队汇总视图——限制优先于团队授权；个人直接授权（主办/成员）不受影响。
   return { AND: [{ teamAccessRestricted: false }], OR: [{ owner: subject }, { registeredBy: subject }] };
 }
 
@@ -106,14 +97,39 @@ export function teamIntakeFilter(userId: string, teamId?: string): Prisma.Intake
   return { OR: [{ ownerUser: subject }, { createdBy: subject }] };
 }
 
-export function matterReadVisibilityFilter(userId: string, role: string, grants?: RoleGrant[]): Prisma.MatterWhereInput {
-  if (role === "CUSTOM") return customMatterFilter(userId, grants, "matters.read", true);
-  if (isManager(role) || hasAllScope(grants, "matters.read")) return {};
-  const own = role === "FINANCE" ? matterAssociationFilter(userId) : matterVisibilityFilter(userId, role, grants);
-  return { AND: [{ OR: [own, teamMatterFilter(userId)] }] };
+export function matterSummaryFilter(userId: string): Prisma.MatterWhereInput {
+  return { deletedAt: null, AND: [{ OR: [matterAssociationFilter(userId), { teamAccessRestricted: false }] }] };
 }
 
-export function intakeReadVisibilityFilter(userId: string, role: string, grants?: RoleGrant[]): Prisma.IntakeWhereInput {
+export function activeReadGrant(userId: string, now = new Date()): Prisma.MatterReadGrantWhereInput {
+  return { userId, revokedAt: null, user: enabledUserWhere, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] };
+}
+
+export function matterReadVisibilityFilter(userId: string, role: string, grants?: RoleGrant[], includeReadGrants = true): Prisma.MatterWhereInput {
+  const scope = role === "CUSTOM" ? scopeFor({ role, rolePermissions: grants }, "matters.read") : undefined;
+  if (scope === "ALL") return matterSummaryFilter(userId);
+  const paths: Prisma.MatterWhereInput[] = [];
+  if (includeReadGrants) paths.push({ teamAccessRestricted: false, readGrants: { some: activeReadGrant(userId) } });
+  if (role !== "CUSTOM" || scope) paths.push(matterAssociationFilter(userId));
+  if (role === "PRINCIPAL_LAWYER" || scope === "TEAM") paths.push(teamMatterFilter(userId));
+  else if (role === "LAWYER" || role === "INDEPENDENT_LAWYER") {
+    // 负责人必须仍是该团队的有效成员，不能据此读取同时加入的其他团队。
+    const subject: Prisma.UserWhereInput = {
+      teamMemberships: { some: { active: true, team: { ...readableTeamFilter(userId), leaderId: userId } } }
+    };
+    paths.push({ teamAccessRestricted: false, OR: [{ owner: subject }, { registeredBy: subject }] });
+  }
+  return { deletedAt: null, AND: [{ OR: paths }] };
+}
+
+export function grantManagerFilter(userId: string, role: string): Prisma.MatterWhereInput {
+  return { deletedAt: null, teamAccessRestricted: false, OR: [
+    matterAssociationFilter(userId), ...(role === "PRINCIPAL_LAWYER" ? [teamMatterFilter(userId)] : [])
+  ] };
+}
+
+export function intakeReadVisibilityFilter(userId: string, role: string, grants?: RoleGrant[], managerAuthorized = false): Prisma.IntakeWhereInput {
+  if (managerAuthorized) return {};
   if (role === "CUSTOM") {
     const scope = scopeFor({ role, rolePermissions: grants }, "matters.read");
     if (!scope) return { id: { in: [] } };
@@ -121,88 +137,56 @@ export function intakeReadVisibilityFilter(userId: string, role: string, grants?
     const own = intakeVisibilityFilter(userId, "LAWYER");
     return { AND: [scope === "TEAM" ? { OR: [own, teamIntakeFilter(userId)] } : own] };
   }
-  if (isManager(role) || hasAllScope(grants, "matters.read")) return {};
-  return { AND: [{ OR: [intakeVisibilityFilter(userId, role), teamIntakeFilter(userId)] }] };
+  if (hasAllScope(grants, "matters.read")) return {};
+  return { AND: [intakeVisibilityFilter(userId, role, grants, managerAuthorized)] };
 }
 
-export async function assertCanReadMatter(userId: string, role: string, matterId: string, grants?: RoleGrant[]): Promise<void> {
-  const row = await prisma.matter.findFirst({
-    where: { id: matterId, deletedAt: null, ...matterReadVisibilityFilter(userId, role, grants) },
-    select: { id: true }
-  });
-  if (row) return;
-  // F-6 归档借阅：常规可见性不通过时，实时校验该案有效借阅单（已批准、未归还、
-  // 未到期）——到期即失效，不靠隐藏入口；借阅只读，不改变其余权限面
-  const borrowed = await prisma.archiveBorrowRequest.findFirst({
-    where: {
-      applicantId: userId,
-      status: "APPROVED",
-      accessUntil: { gte: new Date() },
-      archiveRecord: { status: "APPROVED", matterId }
-    },
-    select: { id: true }
-  });
-  if (!borrowed) throw new ActionError("案件不存在");
-}
-
-export async function hasMatterBusinessAccess(userId: string, role: string, matterId: string, grants?: RoleGrant[]): Promise<boolean> {
-  if (role === "CUSTOM") return Boolean(scopeFor({ role, rolePermissions: grants }, "matters.read")) && Boolean(await prisma.matter.count({ where: { id: matterId, deletedAt: null, ...matterAssociationFilter(userId) } }));
+export async function canReadMatterDetail(userId: string, role: string, matterId: string, grants?: RoleGrant[]) {
+  if (typeof matterId !== "string" || !matterId.trim()) return false;
   return Boolean(await prisma.matter.findFirst({
-    where: { id: matterId, deletedAt: null, ...(role === "FINANCE" ? matterAssociationFilter(userId) : matterVisibilityFilter(userId, role, grants)) },
-    select: { id: true }
+    where: { id: matterId, ...matterReadVisibilityFilter(userId, role, grants) }, select: { id: true }
   }));
 }
 
-/** 原有访问断言：团队只读授权不扩大此范围。 */
-export async function assertCanAccessMatter(
-  userId: string,
-  role: string,
-  matterId: string,
-  grants?: RoleGrant[]
-): Promise<void> {
-  if (isManager(role)) {
-    const exists = await prisma.matter.findFirst({
-      where: { id: matterId, deletedAt: null },
-      select: { id: true }
-    });
-    if (!exists) throw new ActionError("案件不存在");
+export async function assertCanReadMatter(userId: string, role: string, matterId: string, grants?: RoleGrant[]) {
+  if (!await canReadMatterDetail(userId, role, matterId, grants)) throw new ActionError("案件不存在");
+}
+
+export async function hasMatterBusinessAccess(userId: string, role: string, matterId: string, grants?: RoleGrant[]) {
+  if (role === "CUSTOM" && !scopeFor({ role, rolePermissions: grants }, "matters.read")) return false;
+  return Boolean(await prisma.matter.findFirst({
+    where: { id: matterId, deletedAt: null, ...matterAssociationFilter(userId) }, select: { id: true }
+  }));
+}
+
+export async function assertCanAccessMatter(userId: string, role: string, matterId: string, grants?: RoleGrant[]) {
+  if (!await hasMatterBusinessAccess(userId, role, matterId, grants)) throw new ActionError("案件不存在");
+}
+
+/** 财务授权仅用于财务字段，不能作为案件正文或材料访问授权。 */
+export async function assertCanAccessMatterFinance(userId: string, role: string, matterId: string, grants?: RoleGrant[], managerAuthorized = false): Promise<void> {
+  if (role === "CUSTOM") {
+    if (!await prisma.matter.count({ where: { id: matterId, deletedAt: null, ...matterFinanceVisibilityFilter(userId, role, grants) } })) throw new ActionError("案件不存在或无财务权限");
     return;
   }
+  if (role === "FINANCE" || managerAuthorized) {
+    if (!await prisma.matter.count({ where: { id: matterId, deletedAt: null } })) throw new ActionError("案件不存在");
+    return;
+  }
+  // 与财务列表共用 finance.read 范围，行政职务不扩大案件正文或经办权限。
   const row = await prisma.matter.findFirst({
-    where: {
-      id: matterId,
-      deletedAt: null,
-      ...(role === "FINANCE" ? matterAssociationFilter(userId) : matterVisibilityFilter(userId, role, grants))
-    },
+    where: { id: matterId, deletedAt: null, ...matterFinanceVisibilityFilter(userId, role, grants, managerAuthorized) },
     select: { id: true }
   });
   if (!row) throw new ActionError("案件不存在");
 }
 
-/** 财务授权仅用于财务字段，不能作为案件正文或材料访问授权。 */
-export async function assertCanAccessMatterFinance(userId: string, role: string, matterId: string, grants?: RoleGrant[]): Promise<void> {
-  if (role === "CUSTOM") {
-    if (!await prisma.matter.count({ where: { id: matterId, deletedAt: null, ...matterFinanceVisibilityFilter(userId, role, grants) } })) throw new ActionError("案件不存在或无财务权限");
-    return;
-  }
-  if (role === "FINANCE") {
-    if (!await prisma.matter.count({ where: { id: matterId, deletedAt: null } })) throw new ActionError("案件不存在");
-    return;
-  }
-  await assertCanAccessMatter(userId, role, matterId);
-}
-
-/**
- * 案件办理/材料操作断言（2026-09-20 A 批 P1-1）：合伙人岗位沿用全所可见口径，
- * 其余岗位（含 managerAuthorized 业务管理权）须本案经办关联——管理权只放大「可见」
- * 不放大「写入」。结构性案件编辑（程序当事人信息、证据、材料新版本/归档）统一走此断言，
- * 不各自调用 assertCanAccessMatter 导致 MANAGER_GRANTS 的 matters.read:ALL 渗入写路径。
- */
+/** 只读与经办分离，处理案件必须本人关联。 */
 export async function assertCanHandleMatter(
   user: { id: string; role: string; rolePermissions?: RoleGrant[] },
   matterId: string
 ): Promise<void> {
-  if (user.role === "PRINCIPAL_LAWYER") {
+  if (user.role === "CUSTOM") {
     return assertCanAccessMatter(user.id, user.role, matterId, user.rolePermissions);
   }
   return assertCanAssociateMatter(user.id, matterId);
@@ -224,7 +208,7 @@ export async function assertCanAssociateMatter(
   if (!row) throw new ActionError("案件不存在或无权关联");
 }
 
-/** 案件处理断言（并入 2026-09-20 A 批 assertCanHandleMatter）：合伙人全所、其余须经办。 */
+/** 案件处理断言（并入 2026-09-20 A 批 assertCanHandleMatter）：均须经办。 */
 
 /** 主办/协办断言：用于归档、团队、核心信息、文书生成等较敏感处理 */
 export async function assertCanLeadMatter(
@@ -285,14 +269,15 @@ export async function assertCanModifyMatter(
 export function intakeVisibilityFilter(
   userId: string,
   role: string,
-  grants?: RoleGrant[]
+  grants?: RoleGrant[], managerAuthorized = false
 ): Prisma.IntakeWhereInput {
+  if (managerAuthorized) return {};
   if (role === "CUSTOM") {
     const scope = scopeFor({ role, rolePermissions: grants }, "matters.read");
     if (!scope) return { id: { in: [] } };
     if (scope === "ALL") return {};
   }
-  if (isManager(role) || hasAllScope(grants, "matters.read")) return {};
+  if (hasAllScope(grants, "matters.read")) return {};
   return {
     OR: [
       { createdById: userId },
@@ -304,22 +289,29 @@ export function intakeVisibilityFilter(
 
 // ============ 客户可见性 ============
 
-/** 客户通过关联的案件判断可见性；manager/finance 看全部 */
+/** 客户通过关联的案件判断可见性；行政职务 / 财务看全部 */
 export function clientVisibilityFilter(
   userId: string,
   role: string,
-  grants?: RoleGrant[]
+  grants?: RoleGrant[],
+  managerAuthorized = false
 ): Prisma.ClientWhereInput {
   if (role === "CUSTOM") {
     const scope = scopeFor({ role, rolePermissions: grants }, "clients.read");
     if (!scope) return { id: { in: [] } };
     if (scope === "ALL") return {};
-    return { AND: [{ OR: [{ matters: { some: { deletedAt: null, ...matterAssociationFilter(userId) } } }, { intakes: { some: intakeVisibilityFilter(userId, "LAWYER") } }] }] };
+    const mine = { deletedAt: null, ...matterAssociationFilter(userId) };
+    return { AND: [{ OR: [
+      { matters: { some: mine } },
+      { matterLinks: { some: { matter: mine } } },
+      { intakes: { some: intakeVisibilityFilter(userId, "LAWYER") } }
+    ] }] };
   }
-  if (isManager(role) || role === "FINANCE" || hasAllScope(grants, "clients.read")) return {};
+  if (managerAuthorized || role === "FINANCE" || hasAllScope(grants, "clients.read")) return {};
   return {
     OR: [
       { matters: { some: { deletedAt: null, ...matterVisibilityFilter(userId, role, grants) } } },
+      { matterLinks: { some: { matter: { deletedAt: null, ...matterAssociationFilter(userId) } } } },
       { intakes: { some: intakeVisibilityFilter(userId, role) } }
     ]
   };
@@ -327,9 +319,9 @@ export function clientVisibilityFilter(
 
 // ============ 通用断言 ============
 
-export function assertManagerOrRole(role: string, ...allowed: string[]): void {
-  if (isManager(role)) return;
-  if (allowed.includes(role)) return;
+export function assertManagerOrRole(user: { role: string; managerAuthorized?: boolean | null }, ...allowed: string[]): void {
+  if (isManager(user)) return;
+  if (allowed.includes(user.role)) return;
   throw new ActionError("权限不足");
 }
 
@@ -341,8 +333,23 @@ export function customMatterFilter(userId: string, grants: RoleGrant[] | undefin
   const own = matterAssociationFilter(userId);
   return { AND: [scope === "TEAM" && includeTeam ? { OR: [own, teamMatterFilter(userId)] } : own] };
 }
-export function matterFinanceVisibilityFilter(userId: string, role: string, grants?: RoleGrant[]): Prisma.MatterWhereInput {
+export function matterFinanceVisibilityFilter(userId: string, role: string, grants?: RoleGrant[], managerAuthorized = false): Prisma.MatterWhereInput {
   if (role === "CUSTOM") return customMatterFilter(userId, grants, "finance.read", false);
-  if (isManager(role) || hasAllScope(grants, "finance.read") || hasAllScope(grants, "matters.read")) return {};
+  if (managerAuthorized || role === "FINANCE" || hasAllScope(grants, "finance.read") || hasAllScope(grants, "matters.read")) return {};
   return matterVisibilityFilter(userId, role, grants);
+}
+
+export function scheduleMatterFilter(user: { id: string; role: string; rolePermissions?: RoleGrant[] }): Prisma.MatterWhereInput {
+  const detail = matterReadVisibilityFilter(user.id, user.role, user.rolePermissions);
+  return user.role === "CUSTOM" ? { AND: [detail, customMatterFilter(user.id, user.rolePermissions, "schedule.read", true)] } : detail;
+}
+
+export function matterExportFilter(user: { id: string; role: string; rolePermissions?: RoleGrant[]; managerAuthorized?: boolean | null }): Prisma.MatterWhereInput {
+  return { AND: [
+    matterReadVisibilityFilter(user.id, user.role, user.rolePermissions),
+    user.role === "PRINCIPAL_LAWYER" ? {} : matterAssociationFilter(user.id),
+    matterFinanceVisibilityFilter(user.id, user.role, user.rolePermissions, user.managerAuthorized === true),
+    ...(user.role === "CUSTOM" ? ["matters.export", "documents.download"].map(key =>
+      customMatterFilter(user.id, user.rolePermissions, key as PermissionKey, false)) : [])
+  ] };
 }

@@ -20,6 +20,7 @@ const { db, session } = vi.hoisted(() => {
   };
   const created: { id: string; version: number; sha256: string }[] = [];
   const db = {
+    companionEvidenceLink:{findMany:vi.fn(async()=>[]),findFirst:vi.fn(async()=>null),updateMany:vi.fn(),createMany:vi.fn()},
     document: {
       findUnique: vi.fn(async ({ where }: any) => docState[where.id] ?? null),
       updateMany: vi.fn(async ({ where, data }: any) => {
@@ -46,6 +47,7 @@ const { db, session } = vi.hoisted(() => {
     },
     auditLog: { create: vi.fn() },
     // 样例 B：期限确认 + 队列接续共用同一 prisma mock
+    notification: { updateMany: vi.fn(async () => ({ count: 1 })) },
     deadline: {
       findUnique: vi.fn(async () => ({ id: "cidl000000000000000000001", confirmStatus: db.__deadline.confirmStatus, procedure: { matterId: "m1" }, sourceRuleId: "r1", dueAt: new Date() })),
       updateMany: vi.fn(async ({ data }: any) => { Object.assign(db.__deadline, data); return { count: 1 }; })
@@ -124,6 +126,9 @@ describe("纵向样例 B：确认与队列接续", () => {
     const res = await confirmDeadline({ id: "cidl000000000000000000001" });
     expect(res).toEqual({ ok: true });
     expect(db.__deadline.confirmStatus).toBe("CONFIRMED");
+    expect(db.notification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { refType: "DeadlineDraft", refId: db.__deadline.id, read: false }
+    }));
     await expect(confirmDeadline({ id: "cidl000000000000000000001" })).rejects.toThrow("该期限已确认");
   });
 

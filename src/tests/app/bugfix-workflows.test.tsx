@@ -21,7 +21,7 @@ import { ApprovalInbox } from "@/app/(app)/approvals/approval-inbox";
 import { AuditView } from "@/app/(admin)/admin/audit/_components/audit-view";
 import type { listApprovalWorkspace } from "@/server/approval-permissions/inbox";
 function workspace(task: "approve" | "issue" | null = null): Awaited<ReturnType<typeof listApprovalWorkspace>> {
-  return { rows: [{ id: "invoice-test", action: "INVOICE_APPROVE", title: "测试申请", submittedAt: new Date(), requester: "申请人", matter: "案件", status: task === "issue" ? "WAITING_INVOICE" : task ? "PENDING" : "ISSUED", task, processedAt: null, processor: null }], counts: { pending: task ? 1 : 0, processed: task ? 0 : 1, mine: 0, all: 1 }, canViewAll: false, total: 1, page: 1, pageSize: 20, query: { tab: task ? "pending" : "processed", page: 1 } };
+  return { followUp: { returned:0, waiting:0, execution:0, returns:[], pending:[] }, rows: [{ id: "invoice-test", action: "INVOICE_APPROVE", title: "测试申请", submittedAt: new Date(), requester: "申请人", matter: "案件", status: task === "issue" ? "WAITING_INVOICE" : task ? "PENDING" : "ISSUED", task, processedAt: null, processor: null }], counts: { waitingTwoDays: 0, pending: task ? 1 : 0, processed: task ? 0 : 1, mine: 0, all: 1 }, canViewAll: false, total: 1, page: 1, pageSize: 20, query: { tab: task ? "pending" : "processed", page: 1 } };
 }
 beforeEach(() => {
   vi.resetAllMocks();
@@ -60,7 +60,7 @@ describe("缺陷修复界面流程", () => {
     expect(screen.queryByRole("button", { name: "审批通过" })).not.toBeInTheDocument();
   });
   it("上传发票后无号码会提示；补上号码后可提交", async () => {
-    render(<ApprovalInbox data={{ rows: [{ id: "invoice-test", action: "INVOICE_APPROVE", title: "测试申请", submittedAt: new Date(), requester: "申请人", matter: "案件", status: "PENDING", task: "approve", processedAt: null, processor: null }], counts: { pending: 1, processed: 0, mine: 0, all: 1 }, canViewAll: true, total: 1, page: 1, pageSize: 20, query: { tab: "pending", page: 1 } }} />);
+    render(<ApprovalInbox data={{ rows: [{ id: "invoice-test", action: "INVOICE_APPROVE", title: "测试申请", submittedAt: new Date(), requester: "申请人", matter: "案件", status: "PENDING", task: "approve", processedAt: null, processor: null }], counts: { waitingTwoDays: 0, pending: 1, processed: 0, mine: 0, all: 1 }, canViewAll: true, total: 1, page: 1, pageSize: 20, query: { tab: "pending", page: 1 } }} />);
     fireEvent.click(screen.getByRole("button", { name: "查看并处理" }));
     const upload = await screen.findByLabelText("电子发票（上传后记为已开具）");
     fireEvent.change(upload, { target: { files: [new File(["pdf"], "invoice.pdf", { type: "application/pdf" })] } });
@@ -112,9 +112,21 @@ describe("缺陷修复界面流程", () => {
     expect(stampSealRequest).not.toHaveBeenCalled();
   });
   it("审计界面只保留管理后台版本", () => {
-    render(<AuditView items={[]} distinctActions={[]} userOptions={[]} initialFilters={{ action: "ALL", userId: "ALL", days: "30" }} />);
+    render(<AuditView items={[]} distinctActions={[]} userOptions={[]} page={1} limit={50} total={0} initialFilters={{ targetUserId: "ALL", action: "ALL", userId: "ALL", days: "30" }} />);
     expect(screen.getByRole("heading", { name: /审计日志/ })).toBeVisible();
     expect(screen.getByText("没有匹配的审计记录")).toBeVisible();
     expect(screen.queryByRole("button", { name: "检查归档候选" })).not.toBeInTheDocument();
   });
+});
+
+it("审批队列切换仅更新摘要，选定原单后按当前申请重新鉴权读取", async () => {
+  const data = workspace("approve");
+  const second = { ...data.rows[0], id: "second", title: "另一份开票申请" };
+  render(<ApprovalInbox data={{ ...data, rows:[...data.rows,second], total:2 }} />);
+  fireEvent.click(screen.getByRole("button", { name:/另一份开票申请/ }));
+  expect(screen.getByRole("region",{name:"申请摘要"})).toHaveTextContent("另一份开票申请");
+  expect(detail).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"查看并处理"}));
+  await waitFor(()=>expect(detail).toHaveBeenCalledWith(expect.objectContaining({id:"second"})));
+  expect(approve).not.toHaveBeenCalled();
 });

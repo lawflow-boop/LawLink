@@ -18,7 +18,7 @@ import { matterAssociationFilter, matterFinanceVisibilityFilter } from "@/lib/pe
 import { readLedger } from "./ledger-storage";
 import { allocateLedgerTx } from "./ledger-mutations";
 import { closureReady } from "@/server/archive/closure";
-import { dueBucket, paymentBalance, receivableBalance, type AllocateLedgerInput } from "@/lib/finance/ledger";
+import { dueBucket, paymentBalance, paymentInvoiceBalance, receivableBalance, type AllocateLedgerInput } from "@/lib/finance/ledger";
 import { ActionError } from "@/lib/action-error";
 
 export async function getFinanceLedger(matterId?: string) {
@@ -28,13 +28,18 @@ export async function getFinanceLedger(matterId?: string) {
     if (matterId && matters.length === 0) throw new ActionError("案件不存在或无权查看财务");
     const data = await readLedger(db, matters.map(m => m.id));
     const ids=matters.map(m=>m.id);
-    const pending = data.ready && ids.length ? await db.$queryRaw<{id:string;matterId:string;amount:Prisma.Decimal;moneyKind:MoneyKind;occurredAt:Date;recordedById:string;name:string;payerOrPayee:string|null;note:string|null}[]>(Prisma.sql`
-      SELECT f.id,f."matterId",f.amount,f."moneyKind"::text,f."occurredAt",f."recordedById",f."payerOrPayee",f.note,u.name FROM "FeeEntry" f JOIN "User" u ON u.id=f."recordedById" WHERE f.type='RECEIVED' AND f."confirmState"='PENDING' AND f."matterId" IN (${Prisma.join(ids)}) ORDER BY f."createdAt"`) : [];
+    const pending = data.ready && ids.length ? await db.$queryRaw<{id:string;matterId:string;amount:Prisma.Decimal;moneyKind:MoneyKind;occurredAt:Date;recordedById:string;name:string;payerOrPayee:string|null;invoiceNo:string|null;note:string|null}[]>(Prisma.sql`
+      SELECT f.id,f."matterId",f.amount,f."moneyKind"::text,f."occurredAt",f."recordedById",f."payerOrPayee",f."invoiceNo",f.note,u.name FROM "FeeEntry" f JOIN "User" u ON u.id=f."recordedById" WHERE f.type='RECEIVED' AND f."confirmState"='PENDING' AND f."matterId" IN (${Prisma.join(ids)}) ORDER BY f."createdAt"`) : [];
     const billings = data.ready && ids.length ? await db.$queryRaw<{id:string;matterId:string;title:string;contractAmount:Prisma.Decimal;moneyKind:MoneyKind;status:string;signedAt:Date|null;revision:number;sourceBillingId:string|null;amendmentType:string|null;resultingAmount:Prisma.Decimal|null;previousAmount:Prisma.Decimal|null;effectiveAt:Date|null;endsAt:Date|null;draftTerms:ContractTermsInput|null;completedWork:string|null;handoverWork:string|null;terminationReason:string|null}[]>(Prisma.sql`
       SELECT id,"matterId",title,"contractAmount","moneyKind"::text,status::text,"signedAt",revision,"sourceBillingId","amendmentType"::text,"resultingAmount","previousAmount","effectiveAt","endsAt","draftTerms","completedWork","handoverWork","terminationReason" FROM "Billing" WHERE "matterId" IN (${Prisma.join(ids)}) ORDER BY "createdAt"`) : [];
     const corrections = data.ready && ids.length ? await db.$queryRaw<{ id:string;matterId:string;targetId:string;type:string;status:string;amount:Prisma.Decimal;reason:string;relatedDocNo:string;occurredAt:Date;createdById:string;revision:number;resolutionNote:string|null;requestPayload:{input:CorrectionInput;kind?:string};sourceBillingId:string|null;name:string }[]>(Prisma.sql`SELECT c.*,u.name FROM "FinanceCorrection" c JOIN "User" u ON u.id=c."createdById" WHERE c."matterId" IN (${Prisma.join(ids)}) ORDER BY c."createdAt" DESC`) : [];
     const allocations = data.ready && ids.length ? await db.$queryRaw<{id:string;paymentId:string;receivableId:string;amount:Prisma.Decimal}[]>(Prisma.sql`SELECT a.id,a."paymentId",a."receivableId",a.amount-a."reversedAmount" AS amount FROM "Allocation" a JOIN "Payment" p ON p.id=a."paymentId" WHERE p."matterId" IN (${Prisma.join(ids)}) ORDER BY a.id`) : [];
     const invoiceLinks = data.ready && ids.length ? await db.$queryRaw<{id:string;paymentId:string;invoiceId:string;amount:Prisma.Decimal}[]>(Prisma.sql`SELECT id,"paymentId","invoiceId",amount-"reversedAmount" AS amount FROM "InvoicePaymentAllocation" WHERE "matterId" IN (${Prisma.join(ids)}) ORDER BY id`) : [];
+    const linkedByPayment = new Map<string, Prisma.Decimal>();
+    for (const link of invoiceLinks) {
+      const total = linkedByPayment.get(link.paymentId) ?? new Prisma.Decimal(0);
+      linkedByPayment.set(link.paymentId, total.plus(link.amount));
+    }
     const commissions = data.ready ? await commissionPositions(db,ids) : [];
     const settlements = data.ready && ids.length ? await db.$queryRaw<{id:string;commissionEntryId:string;kind:string;amount:Prisma.Decimal;occurredAt:Date;voucherReference:string;name:string}[]>(Prisma.sql`SELECT s.id,s."commissionEntryId",s.kind::text,s.amount,s."occurredAt",s."voucherReference",u.name FROM "CommissionSettlement" s JOIN "FeeEntry" f ON f.id=s."commissionEntryId" JOIN "User" u ON u.id=s."recordedById" WHERE f."matterId" IN (${Prisma.join(ids)}) AND s."voidedAt" IS NULL ORDER BY s."createdAt" DESC`) : [];
     const documents = data.ready && (session.user.role!=="CUSTOM"||scopeFor(session.user,"documents.read")) ? await db.document.findMany({where:{matterId:{in:ids},deletedAt:null,matter: matterAssociationFilter(session.user.id)},select:{id:true,matterId:true,name:true},orderBy:{name:"asc"}}) : [];
@@ -47,7 +52,7 @@ export async function getFinanceLedger(matterId?: string) {
     // status!=='ARCHIVED' 一刀切禁用，收尾流程走不通（2026-09-19 审计）。
     const tailMatterIds=new Set<string>();
     const archivedIds=matters.filter(m=>m.status==="ARCHIVED").map(m=>m.id);
-    if(data.ready&&archivedIds.length&&await closureReady(db)&&scopeFor(session.user,"finance.tail")==="ALL"){
+    if(data.ready&&archivedIds.length&&await closureReady(db)&&(session.user.role==="FINANCE"||scopeFor(session.user,"finance.tail")==="ALL")){
       const plans=await db.$queryRaw<{matterId:string;financeOwnerId:string|null}[]>(Prisma.sql`SELECT "matterId","financeOwnerId" FROM "ArchiveClosurePlan" WHERE "matterId" IN (${Prisma.join(archivedIds)})`);
       for(const p of plans)if(p.financeOwnerId===session.user.id)tailMatterIds.add(p.matterId);
     }
@@ -61,7 +66,8 @@ export async function getFinanceLedger(matterId?: string) {
       settlements:settlements.map(s=>({...s,amount:s.amount.toFixed(2)})),
       ready: data.ready, matters: mattersWithTail, summary: data.summary, pending:pending.map(p=>({...p,amount:p.amount.toFixed(2)})), billings:billings.map(b=>({...b,contractAmount:b.contractAmount.toFixed(2),resultingAmount:b.resultingAmount?.toFixed(2)??null,previousAmount:b.previousAmount?.toFixed(2)??null})),
       receivables: data.receivables.map(r => ({ ...r, amount: r.amount.toFixed(2), settledAmount: r.settledAmount.toFixed(2), adjustmentAmount: r.adjustmentAmount.toFixed(2), outstanding: receivableBalance(r).toFixed(2), dueBucket: dueBucket(r) })),
-      payments: data.payments.map(p => ({ ...p, amount: p.amount.toFixed(2), allocatedAmount: p.allocatedAmount.toFixed(2), refundedAmount: p.refundedAmount.toFixed(2), unallocated: paymentBalance(p).toFixed(2) })),
+      payments: data.payments.map(p => ({ ...p, amount: p.amount.toFixed(2), allocatedAmount: p.allocatedAmount.toFixed(2), refundedAmount: p.refundedAmount.toFixed(2), unallocated: paymentBalance(p).toFixed(2),
+        invoiceAvailable: p.moneyKind === "LAWYER_FEE" ? paymentInvoiceBalance(p, linkedByPayment.get(p.id) ?? new Prisma.Decimal(0)).toFixed(2) : "0.00" })),
       invoices: data.invoices.map(i => ({ ...i, amount: i.amount.toFixed(2), linked: i.linked.toFixed(2), outstanding: i.amount.minus(i.linked).toFixed(2) })),
     };
   }, { isolationLevel: "RepeatableRead" });
@@ -72,6 +78,10 @@ async function mutate(work: (db: Prisma.TransactionClient, userId: string) => Pr
     const result = await prisma.$transaction(db => work(db, session.user.id), { isolationLevel: "Serializable", timeout: 20000 });
     revalidatePath("/finance");
     revalidatePath("/finance/reconciliation");
+    if (permission === "finance.correct") {
+      revalidatePath("/finance/reimbursements");
+      revalidatePath("/approvals","layout");
+    }
     revalidatePath(`/matters/${result.matterId}`);
     return { ok: true as const };
   } catch (error) {
@@ -90,7 +100,16 @@ export async function confirmReceipt(id:string) { return mutate((db,userId)=>con
 export async function rejectReceipt(id:string,reason:string) { return mutate((db,userId)=>rejectReceiptTx(db,userId,id,reason),"finance.confirm"); }
 export async function confirmDueCondition(input:z.input<typeof conditionInput>) { return mutate((db,id)=>confirmDueConditionTx(db,id,input),"finance.write"); }
 
-export async function registerExpense(input:ReceiptRegistration) { return mutate((db,id)=>registerExpenseTx(db,id,input),"finance.write"); }
+export async function registerExpense(input:ReceiptRegistration,taskId?:string) {
+  return mutate(async(db,id)=>{
+    const result=await registerExpenseTx(db,id,input);
+    if(taskId){
+      const actor=await (await import("@/server/reimbursements/access")).currentUser(db,id);
+      await (await import("@/server/tasks/companion-core")).closeCompanionTaskTx(db,actor,{taskId:z.string().cuid().parse(taskId),expectedMatterId:result.matterId,feeEntryId:result.id});
+    }
+    return result;
+  },"finance.write");
+}
 
 export async function submitCorrection(input:CorrectionInput) { return mutate((db,id)=>submitCorrectionTx(db,id,input),"finance.write"); }
 export async function decideCorrection(input:z.input<typeof correctionDecision>) { return mutate((db,id)=>decideCorrectionTx(db,id,input),input.decision==="CANCELLED"?"finance.write":"finance.correct"); }

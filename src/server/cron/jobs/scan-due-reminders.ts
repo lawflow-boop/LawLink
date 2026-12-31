@@ -32,7 +32,7 @@ import { shDayKey } from "@/lib/ui/sh-time";
 import {
   registerReminderDelivery,
   voidPendingPreservation,
-  pickPreservationRecipient,
+  currentPreservationRecipient,
   preservationDeliverySelect
 } from "@/server/reminders/delivery";
 
@@ -68,14 +68,7 @@ export async function scanDueReminders(): Promise<DueReminderScanResult> {
   // 未投递内容），实际外发与结果落库由 worker 执行：宕机可接续、失败按
   // 指数退避重试、超上限进死信可见。无新提醒时直接记"跳过"不入队。
   if (digestLines.length > 0) {
-    const MAX_LINES = 20;
-    const shown = digestLines.slice(0, MAX_LINES);
-    const more = digestLines.length - shown.length;
-    const text = [
-      `LawLink 今日提醒（${digestLines.length} 条）`,
-      ...shown,
-      ...(more > 0 ? [`… 另有 ${more} 条，详见系统通知`] : [])
-    ].join("\n");
+    const text = "LawLink 有待处理提醒，请登录系统查看。";
     const localDate = shDayKey(now);
     await enqueueJob({
       type: "webhook-digest",
@@ -243,7 +236,7 @@ export async function scanPreservationReminders(
 
     preservationScanned++;
     const propertyLabel = prop.propertyDetail?.trim() || PROPERTY_TYPE_CN[prop.propertyType];
-    const recipient = pickPreservationRecipient(cs);
+    const recipient = await currentPreservationRecipient(cs);
 
     if (!recipient) {
       // 无合格接收人：登记升级行（受众投递时解析），不再直接发通知

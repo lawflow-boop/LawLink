@@ -68,6 +68,7 @@ function setProperties(active: unknown[], lapsed: unknown[] = []) {
 const registeredRows: any[] = [];
 
 beforeEach(() => {
+  db.matter.count.mockResolvedValue(1);
   vi.clearAllMocks();
   registeredRows.length = 0;
   db.reminderDelivery.createMany.mockImplementation(async (args: any) => {

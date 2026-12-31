@@ -69,20 +69,22 @@ describe("自确认资格判定", () => {
   });
 
   it("硬排除动作直接 false（不看清单）", async () => {
-    configWith([{ action: "ARCHIVE_APPROVE" }]); // 清洗不会存入，但防御性验证判定层
+    configWith([{ action: "ARCHIVE_APPROVE" }, { action: "REIMBURSE_APPROVE" }]); // 清洗不会存入，但防御性验证判定层
     expect(await selfConfirmEligible({ action: "ARCHIVE_APPROVE", category: null, requesterId: "u1" }, db as never)).toBe(false);
     expect(await selfConfirmEligible({ action: "INVOICE_APPROVE", category: null, requesterId: "u1" }, db as never)).toBe(false);
+    expect(await selfConfirmEligible({ action: "REIMBURSE_APPROVE", category: null, requesterId: "u1" }, db as never)).toBe(false);
   });
 
-  it("法定代表人章（显式或 requiresLegalRep）恒 false；停用章种 false", async () => {
+  it("律所主任章不再硬排除，与其他章种统一受清单配置控制；停用章种仍恒 false", async () => {
     configWith([{ action: "SEAL_APPROVE", sealTypes: [] }]);
     db.sealTypeConfig.findUnique.mockResolvedValue({ enabled: true, requiresLegalRep: false });
     expect(await selfConfirmEligible({ action: "SEAL_APPROVE", category: null, requesterId: "u1", sealType: "OFFICIAL_SEAL" }, db as never)).toBe(true);
 
+    // 历史遗留 requiresLegalRep=true 不再阻断
     db.sealTypeConfig.findUnique.mockResolvedValue({ enabled: true, requiresLegalRep: true });
-    expect(await selfConfirmEligible({ action: "SEAL_APPROVE", category: null, requesterId: "u1", sealType: "CONTRACT_SEAL" }, db as never)).toBe(false);
+    expect(await selfConfirmEligible({ action: "SEAL_APPROVE", category: null, requesterId: "u1", sealType: "LEGAL_REP_SEAL" }, db as never)).toBe(true);
 
-    db.sealTypeConfig.findUnique.mockResolvedValue({ enabled: true, requiresLegalRep: false });
+    db.sealTypeConfig.findUnique.mockResolvedValue({ enabled: false, requiresLegalRep: false });
     expect(await selfConfirmEligible({ action: "SEAL_APPROVE", category: null, requesterId: "u1", sealType: "LEGAL_REP_SEAL" }, db as never)).toBe(false);
 
     db.sealTypeConfig.findUnique.mockResolvedValue(null);

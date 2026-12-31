@@ -86,3 +86,85 @@ export async function adjustDeadlineForHolidays(dueKey: string): Promise<Adjuste
     reason: hit ? `${hit.name}（法定休假日）顺延` : "届满日为周末/休假日顺延"
   };
 }
+
+// ============ 第4步：顺延策略（DeadlineRule.roll）============
+
+export type RollPolicy = "YES" | "NO" | "CUSTODY";
+export type CustodyStatus = "YES" | "NO" | "UNKNOWN";
+
+export type RollOutcome = {
+  /** 建议届满日（落 dueAt 的日期） */
+  key: string;
+  /** 原算日 */
+  fromKey: string;
+  rolled: boolean;
+  reason?: string;
+  policy: RollPolicy;
+  /** 在押未知而按顺延默认处理：原日仍预警 */
+  warnOriginalDate: boolean;
+  /** 所查窗口内是否有放假安排（缺年度日历时警示） */
+  calendarConfigured: boolean;
+  warnings: string[];
+};
+
+/**
+ * 届满日顺延策略：
+ * - YES：届满日落在休假日（周末 / 放假安排 HOLIDAY）时顺延到其后第一日；
+ * - NO：不顺延；
+ * - CUSTODY：在押期间不顺延（刑诉法(2018修正) 105 但书：期间最后一日为节假日的
+ *   应当至期满之日为止，不得因节假日而延长）；在押状态未知时默认按顺延计算并提示
+ *   核对，原日仍预警。
+ * 缺 roll 值（v49 既有规则）按 YES。调休上班日 WORKDAY 不视为休假日。
+ */
+export function applyRollPolicy(
+  rawKey: string,
+  policy: RollPolicy | string | null | undefined,
+  custody: CustodyStatus,
+  map: HolidayMap
+): RollOutcome {
+  const resolved: RollPolicy = policy === "NO" || policy === "CUSTODY" ? policy : "YES";
+  const calendarConfigured = [...map.keys()].some(day => day.slice(0,4) === rawKey.slice(0,4));
+  const warnings: string[] = [];
+  if (!calendarConfigured) {
+    warnings.push(`未配置 ${rawKey.slice(0, 4)} 年放假安排：顺延仅按周末推算，法定节假日与调休请人工核对`);
+  }
+  const base: RollOutcome = {
+    key: rawKey,
+    fromKey: rawKey,
+    rolled: false,
+    policy: resolved,
+    warnOriginalDate: false,
+    calendarConfigured,
+    warnings
+  };
+  if (resolved === "NO") return base;
+  if (resolved === "CUSTODY") {
+    if (custody === "YES") {
+      warnings.push("主体在押：期间最后一日为节假日的至期满之日为止，不因节假日延长（刑诉法(2018修正) 105 但书）");
+      return base;
+    }
+    if (custody === "UNKNOWN") {
+      warnings.push("在押状态未知：默认按顺延计算，请核对羁押、释放凭证；原届满日仍预警");
+    }
+  }
+  const adjustedKey = nextWorkdayKey(rawKey, map);
+  if (adjustedKey === rawKey) return base;
+  if (adjustedKey.slice(0,4)!==rawKey.slice(0,4) && ![...map.keys()].some(day=>day.slice(0,4)===adjustedKey.slice(0,4))) {
+    base.calendarConfigured=false;
+    warnings.push("顺延跨年，下一年放假安排未录入，请人工核对");
+  }
+  const hit = map.get(rawKey);
+  return {
+    ...base,
+    key: adjustedKey,
+    rolled: true,
+    reason: hit ? `${hit.name}（法定休假日）顺延` : "届满日为周末/休假日顺延",
+    warnOriginalDate: resolved === "CUSTODY" && custody === "UNKNOWN"
+  };
+}
+
+/** 按年度读取，避免把无假期的普通月份判成全年未配置。 */
+export async function loadHolidayMapForDueKey(rawKey: string): Promise<HolidayMap> {
+  const end = civilKey(new Date(civilFromKey(rawKey).getTime() + 15 * 86_400_000));
+  return loadHolidayMap(rawKey.slice(0,4)+"-01-01", end.slice(0,4)+"-12-31");
+}

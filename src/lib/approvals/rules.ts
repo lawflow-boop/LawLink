@@ -1,7 +1,7 @@
 import type { ApprovalAction, ApprovalCaseScope, MatterCategory, SealType } from "@prisma/client";
 
 export const ACTION_LABELS: Record<ApprovalAction, string> = {
-  INTAKE_APPROVE: "收案审批", DOCUMENT_APPROVE: "文书审批", ARCHIVE_APPROVE: "归档审批",
+  REIMBURSE_APPROVE: "报销审批", INTAKE_APPROVE: "收案审批", DOCUMENT_APPROVE: "文书审批", ARCHIVE_APPROVE: "归档审批",
   INVOICE_APPROVE: "开票审批", SEAL_APPROVE: "用章审批", SEAL_STAMP: "盖章回填"
 };
 export type ApprovalContext = {
@@ -31,14 +31,10 @@ export function matchesApprovalRule(rule: ApprovalRule, context: ApprovalContext
   return true;
 }
 export function mayApproveSelf(userId: string, context: ApprovalContext, allowSelfApproval: boolean) {
+  if (context.action === "REIMBURSE_APPROVE") return !!context.requesterId && context.requesterId !== userId;
   if (context.action === "SEAL_STAMP") {
-    // 回填为执行动作，不是再次审批；不能由此绕过独立的回填授权。
-    // 法定代表人章的物理保管人即法定代表人，申请人默认不得自回填（与自确认清单硬排除同口径）；
-    // allowSelfApproval 单人例外开启时解除「本人」操作限制（2026-09-20 A 批 P2-14）——
-    // 否则 1 人所/主任即法定代表代的常态下，本人申请的法人章批准后无人能回填、无法撤销，死锁。
-    // 例外只解除本人限制：canApproveContext 仍核对当前法定代表人身份、事项与印章启用状态。
-    if (context.sealType !== "LEGAL_REP_SEAL") return true;
-    return allowSelfApproval;
+    // 盖章回填是批准后的执行动作，不是再次审批；是否具备回填资格由独立的 SEAL_STAMP 路由/规则控制。
+    return true;
   }
   return context.requesterId !== null &&
     (context.requesterId !== userId || allowSelfApproval);

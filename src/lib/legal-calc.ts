@@ -1,162 +1,110 @@
-/**
- * v0.9.2 律师常用速算
- *
- * 三大场景：
- *  - 诉讼费：依据《诉讼费用交纳办法》全国统一分段累进 + 简易程序减半
- *  - 迟延履行金：判决金额 × (LPR + 5%) × 实际履行 - 应履行 天数 / 365
- *  - 天数：两日期间 / 加减 N 日
- *
- * 大写金额：numberToChinese（万 / 亿 / 万亿 完整支持）
- *
- * 不依赖网络、不依赖 server。
- */
+import { LATE_INTEREST_RULE, calculateLateInterest, calculationDayNumber, calculationDayKey } from "@/lib/calculations/late-interest";
+import { shDayKey } from "@/lib/ui/sh-time";
 
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// 1. 诉讼费
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+/** 民事一审案件受理费估算。《诉讼费用交纳办法》第十三、十六条。 */
+export type CourtFeeCaseType = "PROPERTY" | "DIVORCE" | "PERSONALITY" | "LABOR" | "IP" | "OTHER";
 
-export type CourtFeeCaseType =
-  | "PROPERTY"       // 财产案件
-  | "DIVORCE"        // 离婚案件
-  | "LABOR"          // 劳动争议
-  | "IP"             // 知识产权（无争议金额）
-  | "OTHER";         // 其他非财产案件
-
-/**
- * 财产案件分段累进（《诉讼费用交纳办法》第十三条）：
- *   ≤ 1 万                              50 元
- *   1 万 – 10 万         × 2.5%  - 200
- *   10 万 – 20 万        × 2%    + 300
- *   20 万 – 50 万        × 1.5%  + 1300
- *   50 万 – 100 万       × 1%    + 3800
- *   100 万 – 200 万      × 0.9%  + 4800
- *   200 万 – 500 万      × 0.8%  + 6800
- *   500 万 – 1000 万     × 0.7%  + 11800
- *   1000 万 – 2000 万    × 0.6%  + 21800
- *   > 2000 万            × 0.5%  + 41800
- */
-function feePropertyTiers(amount: number): number {
-  if (amount <= 10_000) return 50;
-  if (amount <= 100_000) return amount * 0.025 - 200;
-  if (amount <= 200_000) return amount * 0.02 + 300;
-  if (amount <= 500_000) return amount * 0.015 + 1_300;
-  if (amount <= 1_000_000) return amount * 0.01 + 3_800;
-  if (amount <= 2_000_000) return amount * 0.009 + 4_800;
-  if (amount <= 5_000_000) return amount * 0.008 + 6_800;
-  if (amount <= 10_000_000) return amount * 0.007 + 11_800;
-  if (amount <= 20_000_000) return amount * 0.006 + 21_800;
-  return amount * 0.005 + 41_800;
-}
+// 上限（元）、本档千分率、速算调整额（元）。第一万元固定收 50 元。
+const propertyTiers = [
+  [100_000, 25, -200],
+  [200_000, 20, 300],
+  [500_000, 15, 1_300],
+  [1_000_000, 10, 3_800],
+  [2_000_000, 9, 4_800],
+  [5_000_000, 8, 6_800],
+  [10_000_000, 7, 11_800],
+  [20_000_000, 6, 21_800],
+  [Infinity, 5, 41_800]
+] as const;
 
 export interface CourtFeeResult {
   caseType: CourtFeeCaseType;
-  amount: number; // 输入标的额
-  fee: number; // 普通程序
-  feeSimplified: number; // 简易程序（减半）
+  amount: number;
+  /** 幅度收费时，fee 和 feeMax 分别为下限和上限。 */
+  fee: number;
+  feeMax: number;
+  feeSimplified: number;
+  feeSimplifiedMax: number;
   note: string;
 }
 
 export function calcCourtFee(input: { caseType: CourtFeeCaseType; amount?: number }): CourtFeeResult {
-  const amount = input.amount ?? 0;
-
-  switch (input.caseType) {
-    case "PROPERTY": {
-      const fee = Math.round(feePropertyTiers(amount));
-      return {
-        caseType: "PROPERTY",
-        amount,
-        fee,
-        feeSimplified: Math.round(fee / 2),
-        note: "财产案件按分段累进，简易程序减半收取"
-      };
-    }
-    case "DIVORCE": {
-      // 离婚：每件 50-300 元；涉及财产分割 > 20 万 部分 × 0.5%
-      const base = 300;
-      const extra = amount > 200_000 ? (amount - 200_000) * 0.005 : 0;
-      const fee = Math.round(base + extra);
-      return {
-        caseType: "DIVORCE",
-        amount,
-        fee,
-        feeSimplified: Math.round(fee / 2),
-        note:
-          amount > 200_000
-            ? "离婚 300 元 + 财产分割超 20 万部分 × 0.5%（简易程序减半）"
-            : "离婚每件 300 元（简易程序减半）"
-      };
-    }
-    case "LABOR":
-      return {
-        caseType: "LABOR",
-        amount,
-        fee: 10,
-        feeSimplified: 5,
-        note: "劳动争议案件每件 10 元（简易程序 5 元）"
-      };
+  const { caseType, amount = 0 } = input;
+  const cents = Math.round(amount * 100);
+  if (!Number.isFinite(amount) || amount < 0 || amount >= 1e12 || cents / 100 !== amount) {
+    throw new Error("金额须为非负数，最多十二位整数、两位小数");
+  }
+  // 千分之一分为单位。十二位整数的输入在各档内均不超过安全整数范围。
+  const unit = 100_000;
+  function result(min: number, max: number, note: string, extra = 0): CourtFeeResult {
+    const round = (base: number, divisor: number) =>
+      Math.round((base * unit + extra) / divisor) / 100;
+    return { caseType, amount, note, fee: round(min, 1000), feeMax: round(max, 1000),
+      feeSimplified: round(min, 2000), feeSimplifiedMax: round(max, 2000) };
+  }
+  switch (caseType) {
     case "IP":
-      // 50 元 ≤ X ≤ 100 元；案件复杂 100-500 元；区间给中位
-      return {
-        caseType: "IP",
-        amount: 0,
-        fee: 1000,
-        feeSimplified: 500,
-        note: "知识产权（无争议金额）500–1000 元，本结果取上限"
-      };
+    case "PROPERTY": {
+      if (caseType === "IP" && !amount) return result(500, 1000, "知识产权民事案件无争议金额或价额，每件 500 至 1,000 元。");
+      if (!amount) throw new Error("财产案件的诉讼请求金额须大于零");
+      const note = caseType === "IP" ? "知识产权民事案件有争议金额或价额，按财产案件标准分段累计。" : "按诉讼请求金额或价额分段累计。";
+      if (amount <= 10_000) return result(50, 50, note);
+      const [, rate, adjustment] = propertyTiers.find(([limit]) => amount <= limit)!;
+      return result(adjustment, adjustment, note, cents * rate);
+    }
+    case "DIVORCE":
+      return result(50, 300, "每件 50 至 300 元，分割财产总额超过 20 万元的部分加收 0.5%。",
+        Math.max(0, cents - 20_000_000) * 5);
+    case "PERSONALITY":
+      return result(100, 500, "每件 100 至 500 元，赔偿金额超过 5 万至 10 万元的部分加收 1%，超过 10 万元的部分加收 0.5%。",
+        Math.max(0, Math.min(cents, 10_000_000) - 5_000_000) * 10 + Math.max(0, cents - 10_000_000) * 5);
+    case "LABOR":
+      return result(10, 10, "劳动争议案件每件 10 元。");
     case "OTHER":
-      return {
-        caseType: "OTHER",
-        amount: 0,
-        fee: 100,
-        feeSimplified: 50,
-        note: "其他非财产案件每件 50–100 元，本结果取上限"
-      };
+      return result(50, 100, "其他非财产案件每件 50 至 100 元，不包括离婚和人格权案件。");
+    default:
+      throw new Error("请选择支持的案件类型");
   }
 }
 
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// 2. 迟延履行金
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-/**
- * 民诉法解释第 463 条 + 民诉法第 260 条：
- *   迟延履行期间债务利息 = 判决金额 × (LPR 1Y + 5%) × 迟延天数 / 365
- *
- * 法律依据：被执行人未按判决履行金钱给付义务，应当加倍支付迟延履行期间债务利息。
- * 此为"加倍部分"。
- *
- * LPR 当前默认 3.45%（2024-2025 区间），用户可手动覆盖。
- */
 export interface LateInterestResult {
   principal: number;
   daysLate: number;
-  yearlyRate: number;       // LPR + 5%
-  interest: number;         // 加倍部分（推荐采用值）
-  totalToPay: number;       // 本金 + 加倍利息
+  dailyRate: number;
+  interest: number;
+  /** 此兼容入口只合计所填基数和加倍部分，不含另行核定的一般债务利息。 */
+  totalToPay: number;
 }
 
+/**
+ * 简单日期差入口：dueDate 为不计息的边界日，paidDate 计入。
+ * 日期按真实时刻的上海日历日解释。须人工确认首个计息日时，请使用
+ * calculateLateInterest({ startDate, endDate, ... })，两端均明确计入。
+ * 旧的 LPR + 5% 算法已删除，不再接受利率覆盖。
+ */
 export function calcLateInterest(input: {
   principal: number;
   dueDate: Date;
   paidDate: Date;
-  lprPercent?: number; // LPR 1 年期，默认 3.45
-  extraPercent?: number; // 加成，默认 5
 }): LateInterestResult {
-  const lpr = input.lprPercent ?? 3.45;
-  const extra = input.extraPercent ?? 5;
-  const yearlyRate = (lpr + extra) / 100;
-  const daysLate = Math.max(
-    0,
-    Math.floor((input.paidDate.getTime() - input.dueDate.getTime()) / (1000 * 60 * 60 * 24))
-  );
-  const interest = +(input.principal * yearlyRate * daysLate / 365).toFixed(2);
-  return {
-    principal: input.principal,
-    daysLate,
-    yearlyRate,
-    interest,
-    totalToPay: +(input.principal + interest).toFixed(2)
-  };
+  if ("lprPercent" in input || "extraPercent" in input) throw new Error("加倍部分不接受利率覆盖");
+  if (!Number.isFinite(input.principal) || input.principal < 0 || input.principal > 999_999_999_999.99 || Math.round(input.principal * 100) / 100 !== input.principal) {
+    throw new Error("计息基数须为非负金额，最多两位小数");
+  }
+  if (!Number.isFinite(input.dueDate.getTime()) || !Number.isFinite(input.paidDate.getTime())) throw new Error("请输入有效日期");
+  const due = calculationDayNumber(shDayKey(input.dueDate));
+  const paid = calculationDayNumber(shDayKey(input.paidDate));
+  const daysLate = Math.max(0, paid - due);
+  const dailyRate = Number(LATE_INTEREST_RULE.dailyRate);
+  if (!daysLate) return { principal: input.principal, daysLate: 0, dailyRate, interest: 0, totalToPay: input.principal };
+  const result = calculateLateInterest({
+    principal: input.principal.toFixed(2),
+    startDate: calculationDayKey(due + 1),
+    endDate: calculationDayKey(paid)
+  });
+  const interest = Number(result.doubledInterest);
+  return { principal: input.principal, daysLate, dailyRate, interest,
+    totalToPay: (Math.round(input.principal * 100) + Math.round(interest * 100)) / 100 };
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -164,29 +112,28 @@ export function calcLateInterest(input: {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 export function daysBetween(a: Date, b: Date, excludeWeekend = false): number {
-  const start = new Date(a);
-  const end = new Date(b);
-  start.setHours(0, 0, 0, 0);
-  end.setHours(0, 0, 0, 0);
-  if (!excludeWeekend) {
-    return Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
+  if (![a, b].every(d => Number.isFinite(d.getTime()))) throw new Error("日期无效");
+  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000;
+  const delta = day(b) - day(a);
+  if (!excludeWeekend || !delta) return delta;
+  // 以较早日为界，算后不算前。反向仅改符号，避免跨周末时不对称。
+  const first = delta > 0 ? a : b;
+  const span = Math.abs(delta);
+  let count = Math.floor(span / 7) * 5;
+  for (let i = 1; i <= span % 7; i++) {
+    const weekday = (first.getDay() + i) % 7;
+    if (weekday !== 0 && weekday !== 6) count++;
   }
-  // 排除周末（工作日数）
-  const sign = end >= start ? 1 : -1;
-  let count = 0;
-  const cur = new Date(start);
-  const target = new Date(end);
-  while (cur.getTime() !== target.getTime()) {
-    cur.setDate(cur.getDate() + sign);
-    const dow = cur.getDay();
-    if (dow !== 0 && dow !== 6) count += sign;
-  }
-  return count;
+  return count ? Math.sign(delta) * count : 0;
 }
 
 export function addDays(base: Date, days: number): Date {
+  if (!Number.isSafeInteger(days)) throw new Error("加减天数须为整数");
   const d = new Date(base);
   d.setDate(d.getDate() + days);
+  if (!Number.isFinite(d.getTime()) || d.getFullYear() < 1000 || d.getFullYear() > 9999) {
+    throw new Error("目标日期超出支持范围");
+  }
   return d;
 }
 
@@ -217,12 +164,18 @@ function chineseGroup4(s: string): string {
   return r;
 }
 
-export function numberToChinese(n: number): string {
-  if (n === 0 || !isFinite(n)) return "零元整";
-  const neg = n < 0;
-  const abs = Math.round(Math.abs(n) * 100) / 100;
-  const [intStr, decStrRaw = ""] = String(abs).split(".");
-  const decStr = decStrRaw.padEnd(2, "0").slice(0, 2);
+export function numberToChinese(n: number | string): string {
+  if (typeof n === "number" && Math.abs(n) < 0.005) return "零元整";
+  const value = String(n);
+  if (!/^-?\d{1,16}(?:\.\d+)?$/.test(value)) throw new Error("金额超出大写转换范围");
+  const neg = value.startsWith("-");
+  const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+  const rounded = BigInt(whole) * BigInt(100) + BigInt(fraction.padEnd(2, "0").slice(0, 2))
+    + BigInt(Number(fraction[2] ?? 0) >= 5 ? 1 : 0);
+  if (rounded === BigInt(0)) return "零元整";
+  const intStr = String(rounded / BigInt(100));
+  if (intStr.length > 16) throw new Error("金额超出大写转换范围");
+  const decStr = String(rounded % BigInt(100)).padStart(2, "0");
 
   // 整数部分：按 4 位分段
   const segs: string[] = [];
@@ -238,7 +191,7 @@ export function numberToChinese(n: number): string {
     const s = chineseGroup4(segs[i]);
     const ui = segs.length - 1 - i;
     if (s) {
-      if (r && !lastHadValue) r += "零";
+      if (r && (!lastHadValue || Number(segs[i]) < 1000)) r += "零";
       r += s + CN_UNIT_HI[ui];
       lastHadValue = true;
     } else {

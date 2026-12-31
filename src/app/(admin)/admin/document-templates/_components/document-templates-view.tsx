@@ -33,13 +33,14 @@ import { AdminPageHeader } from "@/components/layout/admin-page-header";
 import { formatDate } from "@/lib/utils";
 import { actionErrorMessage } from "@/lib/action-error";
 
-type Category = "INTAKE" | "RETAINER" | "LITIGATION" | "HEARING" | "WORK_PRODUCT" | "ARCHIVE" | "CLOSING" | "BLANK";
+import {
+  type ActiveTemplateCategory as Category,
+  templateCategories,
+  templateCategoryLabel as CATEGORY_CN
+} from "@/lib/template-categories";
+
 type MatterCat = "CIVIL_COMMERCIAL" | "LABOR_ARBITRATION" | "COMMERCIAL_ARBITRATION" | "CRIMINAL" | "ADMINISTRATIVE" | "NON_LITIGATION" | "LEGAL_COUNSEL" | "SPECIAL_PROJECT";
 
-const CATEGORY_CN: Record<Category, string> = {
-  INTAKE: "收案文书", RETAINER: "委托文书", LITIGATION: "诉讼文书", HEARING: "庭审文书",
-  WORK_PRODUCT: "工作成果", ARCHIVE: "卷宗文书", CLOSING: "结案文书", BLANK: "空白文档"
-};
 const MATTER_CAT_CN: Record<MatterCat, string> = {
   CIVIL_COMMERCIAL: "民商事", LABOR_ARBITRATION: "劳动仲裁", COMMERCIAL_ARBITRATION: "商事仲裁", CRIMINAL: "刑事", ADMINISTRATIVE: "行政",
   NON_LITIGATION: "非诉专项", LEGAL_COUNSEL: "法律顾问", SPECIAL_PROJECT: "专项"
@@ -159,14 +160,14 @@ const SAMPLE_VARS = Object.keys(VARIABLE_LABEL_CN).slice(0, 12);
 function UploadSheet({ open, onOpenChange, onDone }: { open: boolean; onOpenChange: (v: boolean) => void; onDone: () => void }) {
   const [pending, startTransition] = useTransition();
   const [name, setName] = useState("");
-  const [category, setCategory] = useState<Category>("LITIGATION");
+  const [category, setCategory] = useState<Category>("INTAKE");
   const [description, setDescription] = useState("");
   const [applicable, setApplicable] = useState<MatterCat[]>([]);
   const [extraVariables, setExtraVariables] = useState("");
   const [file, setFile] = useState<File | null>(null);
 
   function reset() {
-    setName(""); setCategory("LITIGATION"); setDescription(""); setApplicable([]); setExtraVariables(""); setFile(null);
+    setName(""); setCategory("INTAKE"); setDescription(""); setApplicable([]); setExtraVariables(""); setFile(null);
   }
 
   function submit(e: React.FormEvent) {
@@ -213,7 +214,7 @@ function UploadSheet({ open, onOpenChange, onDone }: { open: boolean; onOpenChan
               <Select value={category} onValueChange={v => setCategory(v as Category)}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {(Object.keys(CATEGORY_CN) as Category[]).map(c => (
+                  {templateCategories.map(c => (
                     <SelectItem key={c} value={c}>{CATEGORY_CN[c]}</SelectItem>
                   ))}
                 </SelectContent>

@@ -1,0 +1,3 @@
+CREATE TABLE "CompanionEvidenceLink" ("id" TEXT PRIMARY KEY, "taskId" TEXT NOT NULL REFERENCES "Task"("id") ON DELETE RESTRICT ON UPDATE CASCADE, "sourceKey" TEXT NOT NULL, "evidenceKey" TEXT NOT NULL, "snapshot" JSONB NOT NULL, "state" TEXT NOT NULL, "actorId" TEXT NOT NULL REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX "CompanionEvidenceLink_taskId_state_idx" ON "CompanionEvidenceLink"("taskId","state");
+CREATE INDEX "CompanionEvidenceLink_evidenceKey_state_idx" ON "CompanionEvidenceLink"("evidenceKey","state");

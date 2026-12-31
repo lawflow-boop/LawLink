@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Inbox, Shield, Stamp, AlertTriangle, ArrowRight } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth/session";
-import { matterVisibilityFilter } from "@/lib/permissions";
+import { matterReadVisibilityFilter } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { matterHref } from "@/lib/matters/route";
 
@@ -24,11 +24,11 @@ function classifyByDays(days: number): AlertItem["tone"] {
   return "ok";
 }
 
-export async function loadAlerts(userId: string | null, role: string | null, managerAuthorized = false): Promise<AlertItem[]> {
+export async function loadAlerts(userId: string | null, role: string | null, managerAuthorized = false, grants?: import("@/lib/roles/catalog").RoleGrant[]): Promise<AlertItem[]> {
   const now = new Date();
   const in30 = new Date();
   in30.setDate(in30.getDate() + 30);
-  const isManager = role === "PRINCIPAL_LAWYER" || managerAuthorized;
+  const isManager = managerAuthorized === true;
 
   const [preservationProperties, unprocessedSms, pendingSeals] = await Promise.all([
     userId && role
@@ -39,7 +39,7 @@ export async function loadAlerts(userId: string | null, role: string | null, man
             target: {
               case: {
                 OR: [
-                  { matter: { deletedAt: null, ...matterVisibilityFilter(userId, role) } },
+                  { matter: { deletedAt: null, ...matterReadVisibilityFilter(userId, role, grants) } },
                   { matterId: null, ownerId: userId }
                 ]
               }
@@ -66,7 +66,7 @@ export async function loadAlerts(userId: string | null, role: string | null, man
       : Promise.resolve([]),
     userId
       ? prisma.smsMessage.findMany({
-          where: { receivedById: userId, processed: false },
+          where: { receivedById: userId, processed: false, OR: [{ matchedMatterId: null }, { matchedMatter: matterReadVisibilityFilter(userId, role!, grants) }] },
           orderBy: { receivedAt: "desc" },
           take: 5,
           select: {
@@ -78,9 +78,9 @@ export async function loadAlerts(userId: string | null, role: string | null, man
         })
       : Promise.resolve([]),
     // 待审批用章申请（仅管理员 / 主任律师可见，作为审批人提醒）
-    isManager
+    isManager && userId && role
       ? prisma.sealRequest.findMany({
-          where: { status: "PENDING" },
+          where: { status: "PENDING", OR: [{ matterId: null }, { matter: matterReadVisibilityFilter(userId, role, grants) }] },
           orderBy: { requestedAt: "asc" },
           take: 6,
           select: {
@@ -157,7 +157,7 @@ const SOURCE_META: Record<AlertItem["source"], { icon: typeof Shield; label: str
 
 export async function AlertsList() {
   const session = await getSession();
-  const alerts = await loadAlerts(session?.user.id ?? null, session?.user.role ?? null);
+  const alerts = await loadAlerts(session?.user.id ?? null, session?.user.role ?? null, session?.user.managerAuthorized, session?.user.rolePermissions);
 
   return (
     <section className="ll-surface flex h-full flex-col">

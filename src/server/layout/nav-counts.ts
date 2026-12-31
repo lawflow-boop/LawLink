@@ -27,16 +27,14 @@ export async function getNavCounts(): Promise<NavCounts> {
   const session = await getSession();
   if (!session?.user) return { matters: null, intakes: null, approvals: null, clients: null };
   const user = session.user;
-  const canMatters = hasCustomPermission(user, "matters.read");
+  const canIntakes = hasCustomPermission(user, "matters.read");
   const canClients = hasCustomPermission(user, "clients.read");
 
   const [tabCounts, approvals, clients] = await Promise.all([
-    canMatters
-      ? safe(async () => {
+    safe(async () => {
           const { getMatterTabCounts } = await import("@/server/matters/actions");
           return getMatterTabCounts();
-        })
-      : null,
+        }),
     safe(async () => {
       const { listApprovalWorkspace } = await import("@/server/approval-permissions/inbox");
       const res = await listApprovalWorkspace({ tab: "pending" });
@@ -53,7 +51,7 @@ export async function getNavCounts(): Promise<NavCounts> {
 
   return {
     matters: tabCounts ? tabCounts.active : null,
-    intakes: tabCounts ? tabCounts.intake : null,
+    intakes: canIntakes && tabCounts ? tabCounts.intake : null,
     approvals,
     clients
   };

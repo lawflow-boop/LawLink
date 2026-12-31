@@ -17,29 +17,8 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-const typeIcons: Record<string, string> = {
-  PRESERVATION_EXPIRY: "🛡️",
-  HEARING_REMINDER: "⚖️",
-  DEADLINE_REMINDER: "⏰",
-  SEAL_STATUS_CHANGE: "🔖",
-  SMS_ARRIVAL: "📩",
-  TASK_ASSIGNED: "🔔",
-  SYSTEM: "🔔",
-  ARCHIVE_APPROVED: "📦",
-  ARCHIVE_REJECTED: "📦",
-};
-
-const typeLabels: Record<string, string> = {
-  PRESERVATION_EXPIRY: "保全到期",
-  HEARING_REMINDER: "庭审",
-  DEADLINE_REMINDER: "期限",
-  SEAL_STATUS_CHANGE: "用章",
-  SMS_ARRIVAL: "短信",
-  TASK_ASSIGNED: "系统",
-  SYSTEM: "系统",
-  ARCHIVE_APPROVED: "归档",
-  ARCHIVE_REJECTED: "归档",
-};
+import { notificationLabel, notificationsChanged } from "@/lib/notifications/display";
+import { toast } from "sonner";
 
 const priorityColors: Record<string, string> = {
   URGENT: "text-[var(--red)]",
@@ -55,85 +34,85 @@ export function NotificationPopover() {
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
   const router = useRouter();
 
-  // 已弹过桌面通知的 id（含挂载时已存在的，避免刷新页面就刷屏）
-  const seenIds = useRef<Set<string>>(new Set());
-  const seededRef = useRef(false);
+  const [busy,setBusy] = useState(false);
+  const [failed,setFailed] = useState(false);
+  const [canEnable,setCanEnable] = useState(false);
+  const sequence = useRef({version:0});
+  const latest = useRef<Date | null>(null);
 
-  // 轮询：刷新未读数 + 对新到的未读通知弹浏览器桌面通知
   const poll = useCallback(async () => {
+    const version = ++sequence.current.version;
     try {
-      const [count, list] = await Promise.all([
-        getUnreadCount(),
-        getNotifications({ limit: 20 })
-      ]);
+      const [count,list] = await Promise.all([getUnreadCount(),getNotifications({limit:20,unreadFirst:true})]);
+      if (version!==sequence.current.version) return;
+      setFailed(false);
       setUnread(count);
       setNotifications(list);
-
-      const unreadList = list.filter((n) => !n.read);
-      if (!seededRef.current) {
-        // 首次轮询：只记录现有 id，不弹（否则每次进站都炸一堆系统通知）
-        unreadList.forEach((n) => seenIds.current.add(n.id));
-        seededRef.current = true;
-        return;
-      }
-      const canNotify =
-        typeof window !== "undefined" &&
-        "Notification" in window &&
-        Notification.permission === "granted";
-      for (const n of unreadList) {
-        if (seenIds.current.has(n.id)) continue;
-        seenIds.current.add(n.id);
-        if (canNotify) {
-          const notif = new Notification(n.title, {
-            body: n.content ?? undefined,
-            tag: n.id,
-            icon: "/favicon.ico"
+      setTypeFilter(old=>list.some(n=>notificationLabel(n)===old) ? old : null);
+      // 只提示首次同步后新收到的消息，旧未读翻入前 20 条不会重新弹出。
+      const previous = latest.current;
+      const newest = list.reduce((d,n)=>n.createdAt>d?n.createdAt:d, previous ?? new Date(0));
+      latest.current = newest;
+      if (previous && list.some(n=>!n.read && n.createdAt>previous) &&
+          "Notification" in window && Notification.permission==="granted") {
+        try {
+          const popup = new Notification("LawLink 有新通知", {
+            body:"请登录工作台查看。", tag:"lawlink-inbox", icon:"/favicon.ico"
           });
-          if (n.href) {
-            notif.onclick = () => {
-              window.focus();
-              router.push(n.href as string);
-              notif.close();
-            };
-          }
+          popup.onclick = ()=>{window.focus();router.push("/notifications?view=unread");popup.close();};
+        } catch {
+          // 部分移动浏览器只支持服务工作线程通知，站内消息已经同步成功。
+          toast.info("有新通知，请在站内查看");
         }
       }
-    } catch {}
+    } catch {
+      if (version===sequence.current.version) setFailed(true);
+    }
   }, [router]);
 
-  useEffect(() => {
-    // 请求桌面通知授权（用户可拒绝；拒绝后仅站内铃铛生效）
-    if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
-      Notification.requestPermission().catch(() => {});
-    }
-    poll();
-    const timer = setInterval(poll, 60_000);
-    return () => clearInterval(timer);
-  }, [poll]);
+  useEffect(()=>{
+    const current = sequence.current;
+    setCanEnable("Notification" in window && Notification.permission==="default");
+    void poll();
+    window.addEventListener(notificationsChanged,poll);
+    const timer = setInterval(poll,60_000);
+    return ()=>{
+      current.version++;
+      clearInterval(timer);
+      window.removeEventListener(notificationsChanged,poll);
+    };
+  },[poll]);
 
-  const handleOpen = async (isOpen: boolean) => {
-    setOpen(isOpen);
-    if (isOpen) {
-      const list = await getNotifications({ limit: 20 });
-      setNotifications(list);
-    }
-  };
+  function handleOpen(value:boolean) {
+    setOpen(value);
+    if (value) { setTypeFilter(null); void poll(); }
+  }
 
-  const handleMarkRead = async (id: string, href?: string | null) => {
-    await markNotificationRead(id);
-    setUnread((prev) => Math.max(0, prev - 1));
-    setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, read: true, readAt: new Date() } : n));
-    if (href) {
-      setOpen(false);
-      router.push(href);
-    }
-  };
-
-  const handleMarkAllRead = async () => {
-    await markAllNotificationsRead();
-    setUnread(0);
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true, readAt: new Date() })));
-  };
+  async function read(row?:typeof notifications[number]) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (!row) await markAllNotificationsRead();
+      else if (!row.read) await markNotificationRead(row.id);
+      if (!row?.read) {
+        void poll();
+        if (!row?.href) router.refresh();
+      }
+      if (row?.href) {
+        setOpen(false);
+        router.push(row.href);
+      }
+    } catch { toast.error("通知更新失败，请重试"); }
+    finally { setBusy(false); }
+  }
+  async function enableDesktop() {
+    try {
+      const result = await Notification.requestPermission();
+      setCanEnable(result==="default");
+      if (result==="granted") toast.success("已开启桌面提醒");
+      else toast.info("仍可在站内查看通知");
+    } catch { toast.error("请检查浏览器的通知权限"); }
+  }
 
   return (
     <Popover open={open} onOpenChange={handleOpen}>
@@ -148,27 +127,28 @@ export function NotificationPopover() {
           )}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 p-0">
+      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-24px)] p-0">
         <div className="flex items-center justify-between border-b px-3 py-2">
-          <span className="text-sm font-medium">通知</span>
+          <span className="text-sm font-medium">通知 · 未读 {unread}</span>
           {unread > 0 && (
             <button
-              onClick={handleMarkAllRead}
+              disabled={busy} onClick={()=>void read()}
               className="text-xs text-muted-foreground hover:text-foreground"
             >
               全部已读
             </button>
           )}
         </div>
+        {failed && <button className="px-3 py-2 text-xs text-destructive" onClick={()=>void poll()}>同步失败，点击重试</button>}
         {(() => {
-          const presentTypes = Array.from(new Set(notifications.map((n) => n.type)));
+          const presentTypes = Array.from(new Set(notifications.map(notificationLabel)));
           if (presentTypes.length <= 1) return null;
           return (
             <div className="flex flex-wrap gap-1 border-b px-3 py-1.5">
               <button
                 onClick={() => setTypeFilter(null)}
                 className={cn(
-                  "rounded-full border px-2 py-0.5 text-[10px] transition-colors",
+                  "rounded-full border px-2 py-0.5 text-xs transition-colors",
                   typeFilter === null
                     ? "border-primary bg-primary/15 text-primary"
                     : "border-border text-muted-foreground hover:border-input hover:bg-muted hover:text-foreground"
@@ -181,13 +161,13 @@ export function NotificationPopover() {
                   key={t}
                   onClick={() => setTypeFilter(t === typeFilter ? null : t)}
                   className={cn(
-                    "rounded-full border px-2 py-0.5 text-[10px] transition-colors",
+                    "rounded-full border px-2 py-0.5 text-xs transition-colors",
                     typeFilter === t
                       ? "border-primary bg-primary/15 text-primary"
                       : "border-border text-muted-foreground hover:border-input hover:bg-muted hover:text-foreground"
                   )}
                 >
-                  {typeIcons[t] ?? "🔔"} {typeLabels[t] ?? t}
+                  {t}
                 </button>
               ))}
             </div>
@@ -196,28 +176,28 @@ export function NotificationPopover() {
         <div className="max-h-80 overflow-y-auto">
           {(() => {
             const list = typeFilter
-              ? notifications.filter((n) => n.type === typeFilter)
+              ? notifications.filter((n) => notificationLabel(n) === typeFilter)
               : notifications;
             if (list.length === 0) {
               return (
                 <div className="px-3 py-8 text-center text-sm text-muted-foreground">
-                  {typeFilter ? `没有「${typeLabels[typeFilter] ?? typeFilter}」类通知` : "暂无通知"}
+                  {typeFilter ? `没有「${typeFilter}」类通知` : "暂无通知"}
                 </div>
               );
             }
             return list.map((n) => (
               <button
                 key={n.id}
-                onClick={() => handleMarkRead(n.id, n.href)}
+                disabled={busy} onClick={() => void read(n)}
                 className={cn(
                   "flex w-full gap-2.5 border-b px-3 py-2.5 text-left transition-colors hover:bg-muted",
                   !n.read && "bg-primary/5"
                 )}
               >
-                <span className="mt-0.5 text-sm">{typeIcons[n.type] ?? "🔔"}</span>
+                <span className="badge b-slate shrink-0 self-start">{notificationLabel(n)}</span>
                 <div className="min-w-0 flex-1">
                   <div className={cn("text-[13px] leading-snug", !n.read && "font-medium", priorityColors[n.priority])}>
-                    {n.title}
+                    {n.priority==="URGENT" ? "紧急 · " : n.priority==="HIGH" ? "重要 · " : ""}{n.title}
                   </div>
                   {n.content && (
                     <div className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -233,13 +213,13 @@ export function NotificationPopover() {
             ));
           })()}
         </div>
-        {notifications.length > 0 && (
-          <div className="border-t px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2">
+            {unread>0 && <Link href="/notifications?view=unread" className="text-xs text-primary" onClick={()=>setOpen(false)}>查看未读</Link>}
+            {canEnable && <button className="text-xs t-mute" onClick={enableDesktop}>开启桌面提醒</button>}
             <Link href="/notifications" className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setOpen(false)}>
               查看全部通知
             </Link>
-          </div>
-        )}
+        </div>
       </PopoverContent>
     </Popover>
   );

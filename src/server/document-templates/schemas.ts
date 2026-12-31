@@ -1,18 +1,10 @@
 import { z } from "zod";
+import { templateCategories } from "@/lib/template-categories";
+
+export const templateCategorySchema = z.enum(templateCategories);
 
 export const templateListFilterSchema = z.object({
-  category: z
-    .enum([
-      "INTAKE",
-      "RETAINER",
-      "LITIGATION",
-      "HEARING",
-      "WORK_PRODUCT",
-      "ARCHIVE",
-      "CLOSING",
-      "BLANK"
-    ])
-    .optional(),
+  category: templateCategorySchema.optional(),
   matterCategory: z
     .enum([
       "CIVIL_COMMERCIAL",
@@ -42,5 +34,5 @@ export const templateRenderSchema = z.object({
   matterId: z.string().cuid(),
   templateId: z.string().cuid(),
   folderId: z.string().cuid().nullable(),
-  overrides: z.record(z.string()).default({})
+  overrides: z.record(z.string(), z.string()).default({})
 });

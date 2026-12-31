@@ -80,3 +80,10 @@ export function civilKey(d: Date): string {
 export function shDaysFromToday(value: Date | string | number): number {
   return Math.round((civilFromKey(shDayKey(value)).getTime() - shTodayCivil().getTime()) / 86_400_000);
 }
+
+/** 仅填日期的任务以上海零点存储，当日仍可办理。 */
+export function isPastTaskDue(due: Date, now: number) {
+  return due.getTime() % 86400000 === 16 * 3600000
+    ? shDayKey(due) < shDayKey(now)
+    : due.getTime() < now;
+}

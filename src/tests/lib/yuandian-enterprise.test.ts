@@ -6,7 +6,6 @@ import type { ResolvedYuandianSettings } from "@/lib/yuandian/settings";
 const configured: ResolvedYuandianSettings = {
   apiKey: "k",
   baseUrl: "https://open.example.com/open",
-  caseDetailHost: "https://www.example.com",
   configured: true
 };
 

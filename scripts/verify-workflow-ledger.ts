@@ -52,7 +52,7 @@ async function main() {
   }
   const allocation = (paymentId:string,revision:number,targetId:string,amount:string):AllocateLedgerInput => ({paymentId,revision,kind:"RECEIVABLE",items:[{targetId,amount}]});
   stage="permissions";
-  await rejects("归档门禁保留",()=>allocate(allocation(archived.id,0,first.id,"1")),/归档.*收尾权限/);
+  await rejects("归档门禁保留",()=>allocate(allocation(archived.id,0,first.id,"1")),/只有本案指定的财务收尾负责人可以追加财务业务/);
   await rejects("纯系统管理员不能操作他案财务",()=>allocate(allocation(p1.id,0,first.id,"1"),admin),/无权处理/);
   await rejects("OWN 岗位不能操作他案财务",()=>allocate(allocation(p1.id,0,first.id,"1"),custom),/无权处理/);
   await rejects("跨案核销拒绝",()=>allocate(allocation(p1.id,0,cross.id,"1")),/不属于同一案件/);

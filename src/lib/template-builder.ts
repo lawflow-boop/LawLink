@@ -1,18 +1,20 @@
 /**
- * v0.8 内置 8 个开源模板的 docx 文件动态生成（首批 ★ 模板）
+ * v0.8 内置行政类模板的 docx 文件动态生成（首批 ★ 模板）
  *
  * 用 docx 库构造 docx Buffer，docxtemplater 占位符使用 {{var}} 语法。
- * 律所部署后可在 /admin/templates 上传自定义模板替换。
+ * 律所部署后可在 /admin/document-templates 上传自定义模板替换。
  *
- * 8 个：
+ * 首批行政类 6 个：
  *   1. 民事案件收案登记表
  *   2. 刑事案件收案登记表
  *   3. 法律服务风险告知书
  *   4. 委托代理合同（个人）
  *   5. 委托代理合同（单位）
  *   6. 授权委托书（个人）
- *   7. 民事起诉状
- *   8. 民事答辩状
+ * 另含卷宗封皮 / 卷宗目录（v0.9.4 归档，模板 9/10）。
+ *
+ * 2026-12-25：民事起诉状 / 民事答辩状（LITIGATION）已下线，
+ * 属 Folion 办案内容生产，见标签 archive/pre-content-removal，勿恢复。
  */
 import {
   Document,
@@ -30,12 +32,14 @@ import {
   PageOrientation,
   type ISectionOptions
 } from "docx";
-import type { MatterCategory, TemplateCategory } from "@prisma/client";
+import type { MatterCategory } from "@prisma/client";
+
+import type { ActiveTemplateCategory } from "./template-categories";
 
 export interface BuiltInTemplateMeta {
   key: string; // 唯一稳定 key（seed 用 upsert）
   name: string;
-  category: TemplateCategory;
+  category: ActiveTemplateCategory;
   description: string;
   applicableCategories: MatterCategory[];
   variables: string[];
@@ -429,121 +433,6 @@ async function buildT6(): Promise<Buffer> {
 }
 
 // ============================================================
-// 模板 7: 民事起诉状
-// ============================================================
-const T7_VARS = [
-  "client.name",
-  "client.idNumber",
-  "client.address",
-  "client.phone",
-  "opposing.name",
-  "opposing.idNumber",
-  "opposing.address",
-  "matter.causeText",
-  "matter.claimAmount",
-  "proceeding.court",
-  "lawyer.name",
-  "todayCN"
-];
-
-async function buildT7(): Promise<Buffer> {
-  return pack([
-    title("民事起诉状"),
-    blank(),
-    body("原告：{{client.name}}"),
-    body("身份证号：{{client.idNumber}}"),
-    body("住址：{{client.address}}"),
-    body("联系电话：{{client.phone}}"),
-    blank(),
-    body("被告：{{opposing.name}}"),
-    body("身份证号 / 统一社会信用代码：{{opposing.idNumber}}"),
-    body("住址：{{opposing.address}}"),
-    blank(),
-    body("案由：{{matter.causeText}}", { bold: true }),
-    body("诉讼标的金额：{{matter.claimAmount}}", { bold: true }),
-    blank(),
-    body("诉讼请求：", { bold: true }),
-    body("1. ________________；", { indent: true }),
-    body("2. ________________；", { indent: true }),
-    body("3. 本案诉讼费、保全费等由被告承担。", { indent: true }),
-    blank(),
-    body("事实与理由：", { bold: true }),
-    body("________________________________________________________________________", { indent: true }),
-    body("________________________________________________________________________", { indent: true }),
-    body("________________________________________________________________________", { indent: true }),
-    blank(),
-    body("综上，根据《中华人民共和国民法典》《中华人民共和国民事诉讼法》之规定，请求贵院依法判决，以维护原告合法权益。", { indent: true }),
-    blank(),
-    blank(),
-    body("此致"),
-    body("{{proceeding.court}}", { bold: true }),
-    blank(),
-    blank(),
-    body("起诉人(签字)：________________"),
-    body("                                                            代理律师：{{lawyer.name}}"),
-    blank(),
-    body("{{todayCN}}", { align: AlignmentType.RIGHT })
-  ]);
-}
-
-// ============================================================
-// 模板 8: 民事答辩状
-// ============================================================
-const T8_VARS = [
-  "client.name",
-  "client.idNumber",
-  "client.address",
-  "client.phone",
-  "opposing.name",
-  "opposing.address",
-  "matter.causeText",
-  "proceeding.court",
-  "proceeding.caseNo",
-  "lawyer.name",
-  "todayCN"
-];
-
-async function buildT8(): Promise<Buffer> {
-  return pack([
-    title("民事答辩状"),
-    blank(),
-    body("答辩人：{{client.name}}"),
-    body("身份证号：{{client.idNumber}}"),
-    body("住址：{{client.address}}"),
-    body("联系电话：{{client.phone}}"),
-    blank(),
-    body("被答辩人：{{opposing.name}}"),
-    body("住址：{{opposing.address}}"),
-    blank(),
-    body("案由：{{matter.causeText}}", { bold: true }),
-    body("案号：{{proceeding.caseNo}}", { bold: true }),
-    blank(),
-    body("针对被答辩人的起诉，答辩人答辩如下：", { indent: true, bold: true }),
-    blank(),
-    body("一、关于诉讼请求", { bold: true }),
-    body("________________________________________________________________________", { indent: true }),
-    blank(),
-    body("二、关于事实部分", { bold: true }),
-    body("________________________________________________________________________", { indent: true }),
-    blank(),
-    body("三、关于法律适用", { bold: true }),
-    body("________________________________________________________________________", { indent: true }),
-    blank(),
-    body("综上，请求贵院依法驳回被答辩人的诉讼请求，以维护答辩人合法权益。", { indent: true }),
-    blank(),
-    blank(),
-    body("此致"),
-    body("{{proceeding.court}}", { bold: true }),
-    blank(),
-    blank(),
-    body("答辩人(签字)：________________"),
-    body("                                                            代理律师：{{lawyer.name}}"),
-    blank(),
-    body("{{todayCN}}", { align: AlignmentType.RIGHT })
-  ]);
-}
-
-// ============================================================
 // 模板 9: 卷宗封皮（v0.9.4 归档）
 // ============================================================
 const T9_VARS = [
@@ -774,24 +663,6 @@ export const BUILTIN_TEMPLATES: BuiltInTemplate[] = [
     applicableCategories: [],
     variables: T6_VARS,
     buildBuffer: buildT6
-  },
-  {
-    key: "civil_complaint",
-    name: "民事起诉状",
-    category: "LITIGATION",
-    description: "民事起诉状标准格式。诉讼请求与事实理由需律师填充。",
-    applicableCategories: ["CIVIL_COMMERCIAL"],
-    variables: T7_VARS,
-    buildBuffer: buildT7
-  },
-  {
-    key: "civil_answer",
-    name: "民事答辩状",
-    category: "LITIGATION",
-    description: "民事答辩状标准格式。答辩内容需律师填充。",
-    applicableCategories: ["CIVIL_COMMERCIAL"],
-    variables: T8_VARS,
-    buildBuffer: buildT8
   },
   {
     key: "archive_cover",

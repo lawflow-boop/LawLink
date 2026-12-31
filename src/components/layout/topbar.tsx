@@ -5,7 +5,7 @@
  */
 import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import { Search, ChevronDown, Plus, LogOut, Settings as SettingsIcon, Menu, ShieldCheck, ScanSearch } from "lucide-react";
 import { roleDisplayName } from "@/lib/roles/catalog";
@@ -22,13 +22,16 @@ import { NotificationPopover } from "@/components/layout/notification-popover";
 import { SmsPopover } from "@/components/layout/sms-popover";
 import { SearchDialog } from "@/components/layout/search-dialog";
 import { useTopbarActionValue } from "./topbar-action";
-import { hasCustomPermission } from "@/lib/roles/catalog";
+import { scopeFor,hasCustomPermission } from "@/lib/roles/catalog";
 
 export function Topbar({ onMobileMenuToggle, userAvatar }: { onMobileMenuToggle?: () => void; userAvatar?: string | null }) {
   const { data: session } = useSession();
   const router = useRouter();
   const [searchOpen, setSearchOpen] = useState(false);
   const pageAction = useTopbarActionValue();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const isPrecheck = pathname === "/conflicts" && !params.get("matterId");
   const user = session?.user;
   const displayName = user?.name ?? "";
   const roleLabel = user?.role ? roleDisplayName(user) : "";
@@ -54,10 +57,10 @@ export function Topbar({ onMobileMenuToggle, userAvatar }: { onMobileMenuToggle?
       <div className="hidden flex-1 sm:block" />
 
       <NotificationPopover />
-      {canReadMatters ? <SmsPopover /> : null}
+      {canReadMatters ? <SmsPopover /> : user && user.role==="CUSTOM" && scopeFor(user,"sms.triage")==="OWN" ? <Link href="/inbox" className="btn btn-secondary btn-sm">代收来件</Link> : null}
 
       {/* 收案动线：先预检再建案——预检为次级按钮，与主操作同高、同圆角，靠拢成一组 */}
-      {canCreateIntake || action ? (
+      {!isPrecheck && (canCreateIntake || action) ? (
         <div className="tb-actions">
           {canCreateIntake ? (
             <Link href="/conflicts" className="btn btn-secondary" title="收案前查一查本所有没有相关记录" aria-label="冲突预检">

@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/auth/session";
 import { audit } from "@/server/audit";
 import { assertMatterWritable } from "@/lib/archive/guard";
-import { assertCanReadMatter, assertCanModifyMatter } from "@/lib/permissions";
+import { scheduleMatterFilter, assertCanReadMatter, assertCanModifyMatter } from "@/lib/permissions";
 import { revalidateMatter } from "@/server/matters/route";
 import { ActionError } from "@/lib/action-error";
 
@@ -122,7 +122,7 @@ export async function listNotes(matterId: string) {
   const session = await requireSession("schedule.read");
   await assertCanReadMatter(session.user.id, session.user.role, matterId, session.user.rolePermissions);
   return prisma.note.findMany({
-    where: { matterId, deletedAt: null },
+    where: { matterId, deletedAt: null, matter: scheduleMatterFilter(session.user) },
     orderBy: { occurredAt: "desc" },
     include: { author: { select: { id: true, name: true } } }
   });

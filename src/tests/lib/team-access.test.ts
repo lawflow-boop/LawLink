@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const { findFirst, borrowFindFirst } = vi.hoisted(() => ({ findFirst: vi.fn(), borrowFindFirst: vi.fn() }));
-// F-6：assertCanReadMatter 兜底走归档借阅资格（实时校验），mock 一并覆盖
+// 借阅不再参与案件详情判定。
 vi.mock("@/lib/prisma", () => ({ prisma: { matter: { findFirst }, archiveBorrowRequest: { findFirst: borrowFindFirst } } }));
 import { assertCanReadMatter, assertCanAccessMatter, assertCanModifyMatter, assertCanLeadMatter } from "@/lib/permissions";
 import { groupColleagues } from "@/lib/teams/colleagues";
@@ -10,16 +10,17 @@ beforeEach(() => { vi.clearAllMocks(); borrowFindFirst.mockResolvedValue(null); 
 describe("团队查看不授予经办或敏感数据权限", () => {
   it("仅团队可读的案件不会通过财务/材料访问或写入断言", async () => {
     findFirst.mockImplementation(({ where }) => Promise.resolve(where.AND ? { id: "matter" } : null));
-    await expect(assertCanReadMatter("leader", "LAWYER", "matter")).resolves.toBeUndefined();
+    await expect(assertCanReadMatter("leader", "PRINCIPAL_LAWYER", "matter")).resolves.toBeUndefined();
     await expect(assertCanAccessMatter("leader", "LAWYER", "matter")).rejects.toThrow("案件不存在");
     await expect(assertCanModifyMatter("leader", "LAWYER", "matter")).rejects.toThrow("案件不存在");
     await expect(assertCanLeadMatter("leader", "matter")).rejects.toThrow();
   });
   it("下一次读取重新判定，撤权后拒绝旧页面访问", async () => {
     findFirst.mockResolvedValueOnce({ id: "matter" }).mockResolvedValueOnce(null);
-    await assertCanReadMatter("leader", "LAWYER", "matter");
-    await expect(assertCanReadMatter("leader", "LAWYER", "matter")).rejects.toThrow("案件不存在");
+    await assertCanReadMatter("leader", "PRINCIPAL_LAWYER", "matter");
+    await expect(assertCanReadMatter("leader", "PRINCIPAL_LAWYER", "matter")).rejects.toThrow("案件不存在");
     expect(findFirst).toHaveBeenCalledTimes(2);
+    expect(borrowFindFirst).not.toHaveBeenCalled();
   });
 });
 describe("律师选择", () => {

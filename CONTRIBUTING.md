@@ -4,13 +4,7 @@
 
 ## 先读规则
 
-开始前请先阅读：
-
-- [AGENTS.md](./AGENTS.md)：工作区规则和工程纪律。
-- [docs/RELEASE-GUIDE-v1.3.md](./docs/RELEASE-GUIDE-v1.3.md)：当前公开功能、权限和升级边界。
-- [docs/PRD.md](./docs/PRD.md)：产品设计与历史演进。
-- [docs/DATA-MODEL.md](./docs/DATA-MODEL.md)：数据模型。
-- [docs/UI-DESIGN.md](./docs/UI-DESIGN.md)：界面规范。
+从[本版使用与升级指南](docs/RELEASE-GUIDE-v3.md)和[更新说明](docs/RELEASE-NOTES-v3.0.0.md)了解功能边界，按[发布清单](docs/PUBLIC_RELEASE_CHECKLIST.md)核对数据范围。仓库内开发还须遵循所在目录的 AGENTS.md。
 
 ## 适合提交的内容
 

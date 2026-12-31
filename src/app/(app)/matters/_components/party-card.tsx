@@ -58,7 +58,7 @@ export function PartyCard({
   defaultExpanded,
   logoTone = "navy"
 }: Props) {
-  const { register, watch, setValue } = useFormContext();
+  const { register, watch, setValue, getValues } = useFormContext();
   const p = `${fieldPrefix}.${index}`;
   const partyType = (watch(`${p}.partyType`) as PartyType) ?? "NATURAL_PERSON";
   const isOrg = partyType !== "NATURAL_PERSON";
@@ -68,6 +68,7 @@ export function PartyCard({
   // 即时校验（与服务端 zod 同一规则）：身份证只允许数字与末位 X、必须 18 位
   const liveIdError = !isOrg && idValue ? personIdError(idType, idValue) : null;
   const legalRep = (watch(`${p}.legalRep`) as string) ?? "";
+  const formerNames = ((watch(`${p}.formerNames`) as string[] | undefined) ?? []).filter(Boolean);
 
   const fieldErr = (errors as Record<string, Record<number, Record<string, { message?: string }>>> | undefined)?.[fieldPrefix]?.[index] ?? {};
   const nameErr = fieldErr.name;
@@ -87,6 +88,7 @@ export function PartyCard({
     if (next === "NATURAL_PERSON") {
       setValue(`${p}.enterpriseSocialCode`, "");
       setValue(`${p}.enterpriseName`, "");
+      setValue(`${p}.formerNames`, []);
       setValue(`${p}.legalRep`, "");
       if (!watch(`${p}.idType`)) setValue(`${p}.idType`, "ID_CARD");
     } else {
@@ -117,6 +119,10 @@ export function PartyCard({
 
   function handlePickCandidate(item: EnterpriseSearchItem) {
     startFill(async () => {
+      const prevName = ((getValues(`${p}.name`) as string | undefined) ?? "").trim();
+      const prevFormer = (getValues(`${p}.formerNames`) as string[] | undefined) ?? [];
+      const initialFormer = [...new Set([...prevFormer, ...(prevName && prevName !== item.name ? [prevName] : [])])].filter((n) => n.trim() && n !== item.name);
+      if (initialFormer.length) setValue(`${p}.formerNames`, initialFormer, { shouldDirty: true });
       setValue(`${p}.enterpriseSocialCode`, item.creditCode, { shouldDirty: true, shouldValidate: true });
       setValue(`${p}.enterpriseName`, item.name, { shouldDirty: true });
       setValue(`${p}.name`, item.name, { shouldDirty: true });
@@ -126,6 +132,10 @@ export function PartyCard({
         if (r.configured && r.info) {
           if (r.info.legalRep) setValue(`${p}.legalRep`, r.info.legalRep, { shouldDirty: true });
           if (r.info.address) setValue(`${p}.address`, r.info.address, { shouldDirty: true });
+          if (r.info.formerNames?.length) {
+            const merged = [...new Set([...((getValues(`${p}.formerNames`) as string[] | undefined) ?? []), ...r.info.formerNames])].filter((n) => n.trim() && n !== item.name);
+            if (merged.length) setValue(`${p}.formerNames`, merged, { shouldDirty: true });
+          }
           toast.success(`已回填：${item.name}`);
         }
       } catch (err) {
@@ -135,7 +145,13 @@ export function PartyCard({
   }
 
   const nameReg = register(`${p}.name`);
-  const meta = [idValue ? `${isOrg ? "" : `${clientIdTypeLabel[idType]} `}${idValue}` : `${isOrg ? "统一社会信用代码" : "证件号码"} 待补充`, isOrg && legalRep ? `法定代表人 ${legalRep}` : null].filter(Boolean).join(" · ");
+  const meta = [
+    idValue ? `${isOrg ? "" : `${clientIdTypeLabel[idType]} `}${idValue}` : `${isOrg ? "统一社会信用代码" : "证件号码"} 待补充`,
+    isOrg && legalRep ? `法定代表人 ${legalRep}` : null,
+    isOrg && formerNames.length > 0 ? `曾用名 ${formerNames.join("、")}` : null
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className={cn("entity-card flex-col !items-stretch", hasErr && "!border-[var(--red-line)]")} style={{ marginBottom: 10 }}>
@@ -277,6 +293,29 @@ export function PartyCard({
               <input className="finput font-mono" {...register(`${p}.phone`)} />
             </div>
           </div>
+          {isOrg ? (
+            <div className="frow">
+              <div className="fitem">
+                <label className="flabel">企业 / 机构曾用名（选填，多个用顿号「、」或逗号分隔）</label>
+                <input
+                  className="finput"
+                  placeholder="如：北京某某互联科技有限公司"
+                  defaultValue={formerNames.join("、")}
+                  key={`fn-${formerNames.join("|")}`}
+                  onBlur={(e) => {
+                    const list = [...new Set(e.target.value.split(/[、，,;；/\n]+/).map((s) => s.trim()).filter((s) => s.length > 0 && s !== name.trim()))];
+                    setValue(`${p}.formerNames`, list, { shouldDirty: true });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
           <div className="frow" style={{ marginBottom: 0 }}>
             <div className="fitem">
               <label className="flabel">{isOrg ? "注册地址" : "住址"}</label>

@@ -14,6 +14,7 @@ import {
   ReviewSummaryItem
 } from "@/components/patterns/review-dialog";
 import { IntakeApprovalContent } from "./intake-approval-content";
+import { ApprovalTimeline } from "@/components/approvals/approval-timeline";
 import { formatDateTime } from "@/lib/utils";
 
 type Detail = Awaited<ReturnType<typeof getApprovalDetail>>;
@@ -67,7 +68,9 @@ export function IntakeApprovalDialog({ detail, intakeDetail, note, onNoteChange,
         { id: "history", label: "处理记录", count: detail.history.length, content: <ReviewHistory items={detail.history} emptyText={detail.status === "PENDING" ? "尚无处理记录" : "此记录未保存逐次处理历史"} emptyDesc={detail.status === "PENDING" ? "处理后将在这里显示审批意见与结果。" : "当前结果见申请状态。"} /> }
       ]}
       sidebarTitle={detail.task ? "审批" : "申请进度"}
-      sidebar={detail.task ? <>
+      sidebar={<>
+        {detail.timeline && <div className="mb-3"><ApprovalTimeline timeline={detail.timeline} /></div>}
+        {detail.task ? <>
         <ReviewStatusLine tone="amber" title="等待你的审批" desc={`你有本事项的收案审批授权 · 已等待 ${waited} 天`} />
         <label htmlFor="intake-approval-note" className="op-label">审批意见</label>
         <textarea id="intake-approval-note" className="op-area" aria-label="审批意见或驳回原因" placeholder="请记录核查意见；驳回或退回补正时必填" value={note} onChange={event => onNoteChange(event.target.value)} maxLength={500} disabled={pending} />
@@ -85,7 +88,7 @@ export function IntakeApprovalDialog({ detail, intakeDetail, note, onNoteChange,
         <div className="side-note" style={{ marginTop: 16 }}><span>系统检索供核查参考，最终判断及理由由审批人确认。审批结果与意见同事务写入审计日志，处理后不可重复审批。</span></div>
       </> : <>
         <ReviewStatusLine tone={detail.status === "REJECTED" ? "red" : "slate"} title={APPROVAL_STATUS_LABELS[detail.status] ?? "状态待核实"} desc={detail.canResubmit ? "补充完善申请资料后，可重新提交审批。" : "当前为只读查阅；后续进度会继续记录在此申请中。"} />
-      </>}
+      </>}</>}
       footer={detail.task ? <>
         <button type="button" className="btn btn-danger" disabled={pending} onClick={() => onDecision("reject")}>驳回</button>
         <button type="button" className="btn btn-secondary" disabled={pending} onClick={() => onDecision("revision")}>退回补正</button>

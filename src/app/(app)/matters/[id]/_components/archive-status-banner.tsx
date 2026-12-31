@@ -1,5 +1,6 @@
 "use client";
 
+import {archiveItemLabel} from "@/lib/archive/checklists";
 import { Hourglass, XCircle, Archive } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
@@ -64,7 +65,7 @@ export function ArchiveStatusBanner({ record, onReArchive }: Props) {
         </div>
         {isRejected && record.missingItems.length > 0 && (
           <div className="text-[11px] text-muted-foreground">
-            上次缺项：{record.missingItems.join("、")}
+            上次缺项或不适用：{record.missingItems.map(archiveItemLabel).join("、")}
           </div>
         )}
       </div>

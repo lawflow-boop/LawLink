@@ -37,11 +37,16 @@ export function FinancePanel({
   const { stats } = finance;
   const outstanding = stats.outstanding;
 
-  const cards: { label: string; value: number; tone: StatTone; className?: string }[] = [
+  // 回款进度：设计稿把它与三张金额卡并列，因为「收了多少」比「还差多少」更能一眼判断案件健康度
+  const collectRate = stats.contractAmount > 0 ? Math.round((stats.received / stats.contractAmount) * 100) : null;
+  const confirmedCount = received.length;
+
+  const cards: { label: string; value: number; tone: StatTone; className?: string; hint?: string; percent?: number }[] = [
     // 非紧凑 6 列：有分成卡时合同额占 2 列、无分成时占 3 列，保证整行填满不留空格
-    { label: "合同约定律师费", value: stats.contractAmount, tone: "neutral", className: compact || stats.commission <= 0 ? "col-span-3" : "col-span-3 sm:col-span-2" },
-    { label: "已收", value: stats.received, tone: "emerald" },
-    { label: "待收", value: outstanding, tone: "amber" },
+    // 回款进度挂在合同额卡下，不另起一张：KPI 行是固定 6 列栅格，加第七张会换行破版
+    { label: "合同约定律师费", value: stats.contractAmount, tone: "neutral", className: compact || stats.commission <= 0 ? "col-span-3" : "col-span-3 sm:col-span-2", hint: collectRate !== null ? `已回款 ${collectRate}%` : undefined },
+    { label: "已收", value: stats.received, tone: "emerald", hint: confirmedCount > 0 ? `${confirmedCount} 笔已确认到账` : undefined },
+    { label: "待收", value: outstanding, tone: "amber", hint: outstanding > 0 ? "等客户付款" : "无未收款" },
     { label: "支出", value: stats.cost, tone: "red" },
     // v1.0: 分成降级——没配分成方案的案件不展示该卡（独立律师无此概念）
     ...(stats.commission > 0
@@ -87,6 +92,7 @@ export function FinancePanel({
             tone={c.tone}
             className={c.className}
             compact={compact}
+            hint={c.hint}
           />
         ))}
       </div>
@@ -151,13 +157,16 @@ function StatCard({
   value,
   tone,
   className,
-  compact
+  compact,
+  hint
 }: {
   label: string;
   value: number;
   tone: StatTone;
   className?: string;
   compact?: boolean;
+  /** 副说明：一个数字单独摆着常读不出含义，「2 笔已确认到账」才说明问题 */
+  hint?: string;
 }) {
   const cls =
     tone === "emerald"
@@ -168,13 +177,14 @@ function StatCard({
           ? "text-[var(--red)]"
           : "text-foreground";
   return (
-    <div className={`bg-card px-3 text-center ${compact ? "py-2" : "py-2.5"} ${className ?? ""}`}>
-      <div className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+    <div className={`fin-stat bg-card px-3 text-center ${compact ? "py-2" : "py-2.5"} ${className ?? ""}`}>
+      <div className="fin-stat-k text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
         {label}
       </div>
-      <div className={`mt-1 font-mono leading-none tabular ${compact ? "text-[13px]" : "text-[15px]"} ${cls}`}>
+      <div className={`fin-stat-v mt-1 font-mono leading-none tabular ${compact ? "text-[13px]" : "text-[15px]"} ${cls}`}>
         {formatCurrency(value, { compact: true })}
       </div>
+      {hint && !compact ? <div className="fin-stat-h">{hint}</div> : null}
     </div>
   );
 }

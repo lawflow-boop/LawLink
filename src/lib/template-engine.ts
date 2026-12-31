@@ -36,6 +36,7 @@ export interface RenderContext {
     title: string;
     category: string;
     causeText: string;
+    closedAtCN?: string;
     intakeDate: string;
     claimAmount: string; // 中文金额 / "—"
     ourStanding: string;
@@ -208,6 +209,7 @@ export async function buildContext(opts: {
         title: "",
         category: "",
         causeText: "",
+        closedAtCN: "",
         intakeDate: "",
         claimAmount: "—",
         ourStanding: ""
@@ -270,6 +272,7 @@ export async function buildContext(opts: {
       title: matter.title,
       category: CATEGORY_CN[matter.category] ?? matter.category,
       causeText,
+      closedAtCN: matter.closedAt ? toCNDate(matter.closedAt) : "",
       intakeDate: matter.intakeDate ? shDayKey(matter.intakeDate) : "",
       claimAmount: matter.claimAmount ? `${matter.claimAmount} 元` : "—",
       ourStanding: matter.ourStanding ? STANDING_CN[matter.ourStanding] ?? matter.ourStanding : ""

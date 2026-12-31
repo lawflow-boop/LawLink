@@ -64,6 +64,8 @@ import { InvoiceCreateDialog } from "./invoice-create-dialog";
 import { matterHref } from "@/lib/matters/route";
 
 export type InvoiceRequestRow = {
+  approvalStatus?: string;
+  approvalLink?: string | null;
   id: string;
   amount: number;
   title: string | null;
@@ -175,7 +177,6 @@ export function FinanceView({
         <div className="space-y-3">
           <InvoiceManagementSection
             requests={invoiceRequests}
-            canApprove={canApproveInvoice}
           />
         </div>
       ) : (

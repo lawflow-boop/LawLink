@@ -59,8 +59,11 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<GlobalSearchResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [scope, setScope] = useState<Scope>("all");
   const [sel, setSel] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
 
@@ -79,8 +82,10 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   // 防抖搜索
   useEffect(() => {
     const q = query.trim();
-    if (!q) {
-      setResults(null);
+    setResults(null);
+    setFailed(false);
+    setSel(0);
+    if (!open || !q) {
       setLoading(false);
       return;
     }
@@ -94,7 +99,7 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           setSel(0);
         }
       } catch {
-        if (!cancelled) setResults(null);
+        if (!cancelled) setFailed(true);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -103,7 +108,7 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [open, query, retry]);
 
   const q = query.trim();
   const counts = useMemo(() => {
@@ -143,19 +148,21 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   }, [sel]);
 
   function onKeyDown(e: React.KeyboardEvent) {
+    if (e.nativeEvent.isComposing || e.defaultPrevented || !(e.target instanceof HTMLInputElement)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSel((s) => Math.min(flat.length - 1, s + 1));
+      if (flat.length) setSel((s) => Math.min(flat.length - 1, s + 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSel((s) => Math.max(0, s - 1));
     } else if (e.key === "Enter") {
+      if (loading || failed) return;
       const item = flat[sel];
       if (item) {
         e.preventDefault();
         go(item.href);
       }
-    } else if (e.key === "Tab") {
+    } else if (e.key === "Tab" && !failed) {
       e.preventDefault();
       const i = SCOPE_ORDER.indexOf(scope);
       setScope(SCOPE_ORDER[(i + (e.shiftKey ? SCOPE_ORDER.length - 1 : 1)) % SCOPE_ORDER.length]);
@@ -185,6 +192,7 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             <div className="gs-input">
               {loading ? <Loader2 className="animate-spin" aria-hidden /> : <Search aria-hidden />}
               <input
+                ref={inputRef}
                 className="q mo-gs-q"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -224,7 +232,17 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                   <div className="mo-empty-title">输入关键词开始检索</div>
                   <div className="mo-empty-desc">可搜案件名称 / 所内编号、客户名称 / 证件号 / 电话、材料名称与正文、期限事项、在途收案。</div>
                 </div>
-              ) : results && flat.length === 0 && !loading ? (
+              ) : loading ? (
+                <div className="mo-gs-empty" role="status">正在搜索…</div>
+              ) : failed ? (
+                <div className="mo-gs-empty">
+                  <div className="mo-empty-title" role="alert">搜索未完成，请检查连接后重试。</div>
+                  <button type="button" className="btn btn-secondary mt-3" onClick={() => {
+                    inputRef.current?.focus();
+                    setRetry(n => n + 1);
+                  }}>重新搜索</button>
+                </div>
+              ) : results && flat.length === 0 ? (
                 <div className="mo-gs-empty">
                   <div className="mo-empty-title">{total === 0 ? "未找到相关结果" : "该范围下没有结果"}</div>
                   <div className="mo-empty-desc">{total === 0 ? "换个关键词试试；证件号需完整输入才会精确匹配。" : "按 Tab 切换到其他范围查看。"}</div>
@@ -270,6 +288,9 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                                 </span>
                               ) : null}
                             </div>
+                            {item.type === "matter" && item.subtitle && (
+                              <div className="gs-snippet break-words"><Highlight text={item.subtitle} q={q} /></div>
+                            )}
                             {item.type === "document" && item.snippet ? (
                               <div className="gs-snippet">…<Highlight text={item.snippet} q={q} />…</div>
                             ) : null}

@@ -5,6 +5,8 @@
  * 扫描」也会在扫描后顺带处理一批（开发环境可验证全链路）。
  * 任务失败走队列自身的退避/死信，不在此处吞错。
  */
+import { visibleNotifications } from "@/server/notifications/visibility";
+import { resolveRoleUser } from "@/lib/roles/service";
 import { sendWebhookText } from "@/server/settings/webhook";
 import { prisma } from "@/lib/prisma";
 import { isEmailConfigured, sendReminderEmail } from "@/lib/notifications/email";
@@ -19,7 +21,7 @@ type JobHandler = (payload: Record<string, unknown>) => Promise<void>;
 
 /** webhook 摘要投递：扫描侧只入队，实际外发与结果落库都在这里（F-1 阶段三起同时落台账行） */
 const webhookDigestHandler: JobHandler = async (payload) => {
-  const text = String(payload.text ?? "");
+  const text = "LawLink 有待处理提醒，请登录系统查看。";
   const stats = (payload.stats ?? {}) as Partial<ReminderWebhookLastResult>;
   const result = await sendWebhookText(text);
   await saveWebhookLastResult({
@@ -98,7 +100,7 @@ const emailDigestHandler: JobHandler = async () => {
   }
   const users = await prisma.user.findMany({
     where: { id: { in: notifiedUsers.map((n) => n.userId) }, active: true },
-    select: { id: true, name: true, email: true }
+    select: { id: true, role: true, name: true, email: true }
   });
   const PER_USER_CAP = 50;
   let sentCount = 0;
@@ -111,12 +113,14 @@ const emailDigestHandler: JobHandler = async () => {
         select: { id: true }
       });
       if (alreadySent) continue;
-      const notes = await prisma.notification.findMany({
+      const access = await resolveRoleUser(u.id, u.role);
+      if (!access.enabled) continue;
+      const notes = await visibleNotifications({ ...access, id: u.id }, await prisma.notification.findMany({
         where: { userId: u.id, createdAt: { gte: startOfToday } },
         orderBy: { createdAt: "asc" },
         take: PER_USER_CAP,
-        select: { title: true, content: true }
-      });
+        select: { title: true, content: true, refId: true, refType: true, href: true }
+      }));
       if (notes.length === 0) continue;
       if (!u.email) {
         await recordDeliveryOutcome(
@@ -192,10 +196,11 @@ const smsFileAnalysisHandler: JobHandler = async (payload) => {
   if (!smsId) throw new ActionError("sms.file_analysis 缺少 smsId");
   const { prisma } = await import("@/lib/prisma");
   const { analyzeInboundFile } = await import("@/server/sms/analysis");
-  // 2026-09-20 P2-3：排除已入卷文件（documentId 非空）——其 storageKey 指向卷宗存储，
-  // 密文部署下读出密文；建议在转正前的暂存文件上产生。
+  // 2026-12-23 P1-04：入卷与阅读分别跟踪——已入卷文件不再排除，分析经案件卷宗
+  // 存储按当前权限与加密元数据读取（analysis.ts）；重复送达合并行（storageKey 空串）
+  // 有 documentId 的同样经文档读取。
   const files = await prisma.smsInboundFile.findMany({
-    where: { smsId, state: { in: ["PENDING_REVIEW", "FILED"] }, analysisState: "PENDING", documentId: null, storageKey: { not: "" } },
+    where: { smsId, state: { in: ["PENDING_REVIEW", "FILED"] }, analysisState: "PENDING" },
     select: { id: true }
   });
   for (const f of files) await analyzeInboundFile(f.id);

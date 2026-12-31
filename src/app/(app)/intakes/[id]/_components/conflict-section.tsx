@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
@@ -26,11 +27,13 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { runCheckAndSave, setConflictConclusion } from "@/server/conflicts/actions";
+import { ConflictWaiverPanel, type ConflictPendingHit, type ConflictWaiverView } from "@/components/conflict-waiver-panel";
 import { conflictConclusionLabel, litigationStandingLabel, matterCategoryLabel, matterStatusLabel } from "@/lib/enums";
 import type { buildIntakeConflictQueries } from "@/lib/approvals/intake-detail";
 import { cn, formatDate as fmtDate, formatDateTime } from "@/lib/utils";
 import { matterHref } from "@/lib/matters/route";
 import { actionErrorMessage } from "@/lib/action-error";
+import { CONFLICT_SELF_CHECK_NOTICE } from "@/lib/conflicts/self-check";
 
 type Hit = {
   id: string;
@@ -60,17 +63,22 @@ type Hit = {
 
 type SameNameClient = { clientId: string; name: string };
 type IdMatchedClient = { clientId: string; name: string; idNumber: string };
+type ClientOwnershipNote = { pending?:boolean; clientName: string; matchedField: "name" | "idNumber"; ownerNames: string[]; note: string };
+type FirmMemberNote = { memberName: string; matchedField: "name" | "idNumber"; queryRole: string; note: string };
 
 type LatestCheck = {
   id: string;
   conclusion: ConflictConclusion;
   hits: Hit[];
+  withdrawnHitCount?: number;
   decidedBy: { id: string; name: string } | null;
   decidedAt: Date | null;
   note: string | null;
   checkedAt: Date;
   sameNameClients: SameNameClient[];
   idMatchedClients: IdMatchedClient[];
+  clientOwnershipNotes: ClientOwnershipNote[];
+  firmMemberNotes: FirmMemberNote[];
 };
 
 type Props = {
@@ -79,6 +87,16 @@ type Props = {
   latestCheck: LatestCheck | null;
   canEditConclusion: boolean;
   canRunCheck?: boolean;
+  canUploadWaiver?: boolean;
+  canWaive?: boolean;
+  /** 具备复核资格但不能签核的原因（如本人是本案承办人） */
+  cannotSignReason?: string | null;
+  /** 当前用户是本案承办人且为超级管理员：可自签，签核时留痕 */
+  selfSign?: boolean;
+  waivers?: ConflictWaiverView[];
+  waiverDocuments?: { id: string; name: string }[];
+  /** 放行门禁状态（与门禁同口径）：须复核的命中、未处理的命中、是否已满足 */
+  waiverGate?: { hits: ConflictPendingHit[]; pending: ConflictPendingHit[]; satisfied: boolean } | null;
 };
 
 const severityStyle: Record<ConflictSeverity, { color: string; bg: string; label: string }> = {
@@ -103,8 +121,17 @@ export function ConflictSection({
   queries,
   latestCheck,
   canEditConclusion,
-  canRunCheck=true
+  canRunCheck=true,
+  canUploadWaiver=false,
+  canWaive=false,
+  cannotSignReason=null,
+  selfSign=false,
+  waivers=[],
+  waiverDocuments=[],
+  waiverGate=null
 }: Props) {
+  const router = useRouter();
+  const awaiting = latestCheck?.clientOwnershipNotes.some(n=>n.pending);
   const [isPending, startTransition] = useTransition();
   const [conclusionNote, setConclusionNote] = useState(latestCheck?.note ?? "");
   const needsHighRiskNote =
@@ -163,19 +190,21 @@ export function ConflictSection({
             利益冲突检索
           </div>
           <p className="t-xs t-mute" style={{ marginTop: 2 }}>
-            匹配历史案件当事人；客户库同名仅作提示，不计为冲突
+            核对正式案件与已送审的待审批收案。草稿、退回补正和拒绝收案不计入当前命中。
           </p>
         </div>
 
-        <Button
-          onClick={handleRunCheck} hidden={!canRunCheck}
-          disabled={isPending}
-          size="sm"
-          variant={latestCheck ? "secondary" : "default"}
-        >
-          {isPending ? <Loader2 className="animate-spin" /> : <Search />}
-          {latestCheck ? "重新检索" : "运行冲突检索"}
-        </Button>
+        {canRunCheck && (
+          <Button
+            onClick={handleRunCheck}
+            disabled={isPending}
+            size="sm"
+            variant={latestCheck ? "secondary" : "default"}
+          >
+            {isPending ? <Loader2 className="animate-spin" /> : <Search />}
+            {latestCheck ? "重新检索" : "运行冲突检索"}
+          </Button>
+        )}
       </div>
       <div className="panel-body">
       {!latestCheck ? (
@@ -259,12 +288,55 @@ export function ConflictSection({
             </InfoBar>
           )}
 
+          {/* 本所成员同名提示（非阻断，须核对是否同一人；证件级命中已列为上方冲突） */}
+          {latestCheck.firmMemberNotes.length > 0 && (
+            <InfoBar
+              icon={<AlertTriangle className="h-3.5 w-3.5" />}
+              tone="warn"
+              text={`检索主体与本所成员同名（${latestCheck.firmMemberNotes.length} 项），须核对是否同一人，非自动阻断`}
+            >
+              <div className="mt-1.5 space-y-1">
+                {latestCheck.firmMemberNotes.map((n, i) => (
+                  <p key={i} className="text-[11px] text-foreground/85">
+                    {n.note}
+                  </p>
+                ))}
+              </div>
+            </InfoBar>
+          )}
+
+          {/* 所内业务协调 */}
+          {latestCheck.clientOwnershipNotes.length > 0 && (
+            <InfoBar
+              icon={<Info className="h-3.5 w-3.5" />}
+              tone={awaiting?"warn":"info"}
+              text={`所内承办关系（${latestCheck.clientOwnershipNotes.length} 项）`}
+            >
+              <div className="mt-1.5 space-y-1">
+                {awaiting && <button type="button" className="btn btn-secondary btn-sm" onClick={()=>router.refresh()}>刷新协调进度</button>}
+                {latestCheck.clientOwnershipNotes.map((n, i) => (
+                  <p key={i} className="text-[11px] text-foreground/85">{n.note}</p>
+                ))}
+              </div>
+            </InfoBar>
+          )}
+
+          {/* 近亲属 / 利害关系自查固定提醒（纯静态，非阻断） */}
+          <InfoBar
+            icon={<Info className="h-3.5 w-3.5" />}
+            tone="info"
+            text={CONFLICT_SELF_CHECK_NOTICE}
+          />
+
+          {!!latestCheck.withdrawnHitCount && (
+            <p className="text-xs text-muted-foreground">原检索中有 {latestCheck.withdrawnHitCount} 条收案命中已不在原送审轮次。转为正式案件的，送审时按案件重新核对。</p>
+          )}
           {/* 冲突命中列表 */}
           {latestCheck.hits.length === 0 ? (
             <div className="rounded-md border border-[#1A7F45]/30 bg-[#1A7F45]/10 p-3 text-sm">
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 text-[#1A7F45]" />
-                <span className="text-foreground">本次检索未命中，仍须结合实际主体关系核查</span>
+                <span className="text-foreground">当前无有效命中，仍须结合实际主体关系核查</span>
               </div>
             </div>
           ) : (
@@ -273,6 +345,22 @@ export function ConflictSection({
                 <HitCard key={h.id} hit={h} />
               ))}
             </ul>
+          )}
+
+          {/* 冲突放行复核：门禁口径的须复核命中（已结案 / 归档满一年的案件命中除外） */}
+          {latestCheck && (waiverGate ? waiverGate.hits.length > 0 : needsHighRiskNote) && (
+            <ConflictWaiverPanel
+              checkId={latestCheck.id}
+              highRisk
+              waivers={waivers}
+              canWaive={canWaive}
+              selfSign={selfSign}
+              cannotSignReason={cannotSignReason}
+              pendingHits={waiverGate?.pending}
+              satisfied={waiverGate?.satisfied}
+              documents={waiverDocuments}
+              uploadTarget={canUploadWaiver ? { intakeId } : undefined}
+            />
           )}
 
           {/* 结论 */}
@@ -303,7 +391,7 @@ export function ConflictSection({
                   variant="outline"
                   size="sm"
                   onClick={() => handleSetConclusion("DIFFERENT")}
-                  disabled={isPending}
+                  disabled={isPending || awaiting}
                   className="border-[#1A7F45]/40 text-[#1A7F45] hover:bg-[#1A7F45]/10"
                 >
                   可承接
@@ -406,7 +494,7 @@ function HitCard({ hit }: { hit: Hit }) {
           {style.label}
         </span>
         <span className="text-muted-foreground">
-          {hit.matchedField === "idNumber" ? "证件号一致" : hit.matchedRatio === 1 ? "姓名一致" : "姓名相似"}
+          {hit.hitType === "FIRM_MEMBER" ? "本所成员 · 证件级命中" : hit.matchedField === "idNumber" ? "证件号一致" : hit.matchedRatio === 1 ? "姓名一致" : "姓名相似"}
         </span>
         {hit.matchedRatio !== null && hit.matchedRatio < 1 && (
           <span className="font-mono text-[10px] text-muted-foreground">
@@ -420,12 +508,12 @@ function HitCard({ hit }: { hit: Hit }) {
         m.canViewMatter ? (
           <Link
             href={matterHref({ id: m.id, internalCode: m.code })}
-            className="group mt-2 block rounded border border-border bg-background p-2.5 hover:border-primary/40"
+            className="group mt-2 block rounded p-1 -mx-1 transition-colors hover:bg-black/[0.035]"
           >
             {matterContent}
           </Link>
         ) : (
-          <div className="mt-2 rounded border border-border bg-background p-2.5">
+          <div className="mt-2 px-1">
             {matterContent}
           </div>
         )

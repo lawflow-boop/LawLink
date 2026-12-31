@@ -1,3 +1,6 @@
+import {archiveGapCounts,archiveHistory,validateSupplement} from "@/lib/archive/supplement";
+import { appendArchiveUpload, archiveGaps, restoreArchiveSelection } from "@/lib/archive/preparation";
+import { checklistForCategory } from "@/lib/archive/checklists";
 import { describe, expect, it } from "vitest";
 import {
   ARCHIVE_SNAPSHOT_VERSION,
@@ -83,5 +86,97 @@ describe("归档材料快照", () => {
     expect(() => assertArchiveApprovalReady({ snapshot: missing, verificationIds, exceptionApproved: false, note: "同意" })).toThrow("明确核准例外");
     expect(() => assertArchiveApprovalReady({ snapshot: missing, verificationIds, exceptionApproved: true })).toThrow("必须填写审批意见");
     expect(assertArchiveApprovalReady({ snapshot: missing, verificationIds, exceptionApproved: true, note: "法院尚未送达，按例外归档" })).toEqual(verificationIds);
+  });
+});
+
+describe("归档补正", () => {
+  const checklist = checklistForCategory("CIVIL_COMMERCIAL");
+  const prior = snapshot();
+  const file = prior.documents[0];
+
+  it("退回后沿用原卷排序，跳过缺失文件，不沿用封皮和目录",()=>{
+    const second={...file,id:"cm00000000000000000000777",order:1};
+    const changed={...prior,documents:[{...file,order:2},second],
+      checklist:{...prior.checklist,items:[{...prior.checklist.items[0],documentIds:[file.id,second.id]}]}};
+    expect(restoreArchiveSelection(changed,checklist,[file,second])?.order).toEqual([second.id,file.id]);
+    expect(restoreArchiveSelection(changed,checklist,[file])?.order).toEqual([file.id]);
+  });
+
+  it("只恢复原版材料和说明，不沿用人工确认和例外审批", () => {
+    const restored = restoreArchiveSelection(prior, checklist, [file]);
+    expect(restored?.assignments.judgment).toEqual([file.id]);
+    expect(restored).not.toHaveProperty("manualChecks");
+    expect(restored).not.toHaveProperty("forceWithMissing");
+    const missing = restoreArchiveSelection(snapshot("MISSING"), checklist, []);
+    expect(missing?.notes.judgment).toBe("法院尚未送达");
+    expect(missing?.assignments.judgment).toEqual([]);
+  });
+
+  it.each([[], [{ ...file, version: 2 }], [{ ...file, sha256: "changed" }], [{ ...file, isLatest: false }], [{ ...file, id: "same-name" }]])(
+    "不按文件名或旧版本恢复材料 %#", (...rows) => {
+      const restored = restoreArchiveSelection(prior, checklist, rows);
+      expect(restored?.skipped).toBe(1);
+      expect(restored?.assignments.judgment).toEqual([]);
+    }
+  );
+
+  it("旧版快照和不同案类均不套用", () => {
+    expect(restoreArchiveSelection({}, checklist, [file])).toBeNull();
+    expect(restoreArchiveSelection(prior, { ...checklist, kind: "LEGAL_COUNSEL" }, [file])).toBeNull();
+  });
+
+  it("补传只追加当前文件，剔除失效文件，保留手工取消", () => {
+    expect(appendArchiveUpload({ a: [], b: ["keep", "gone"] }, new Set(["removed", "keep", "new"]), "b", "new"))
+      .toEqual({ a: [], b: ["keep", "new"] });
+  });
+
+  it("定位必交缺项、选填不适用理由、人工核验和例外申请，排除系统生成项", () => {
+    const form = {
+      completedAt: "2026-12-26", summary: "完成", assignments: {}, itemStatuses: { risk_disclosure: "NOT_APPLICABLE" as const },
+      itemNotes: {}, manualChecks: {}, forceWithMissing: false
+    };
+    const gaps = archiveGaps(checklist, form).map(g => g.target);
+    expect(gaps).toContain("archive-item-judgment");
+    expect(gaps).toContain("archive-item-risk_disclosure");
+    expect(gaps).toContain("archive-manual-archive_scope");
+    expect(gaps).not.toContain("archive-item-archive_cover");
+    expect(gaps.at(-1)).toBe("archive-exception");
+    expect(archiveGaps(checklist, { ...form, forceWithMissing: true,
+      itemNotes: Object.fromEntries(checklist.items.map(item => [item.id, "说明"])),
+      manualChecks: { archive_scope: true, originals_handled: true, fees_handled: true, catalog_pagination: true }
+    })).toEqual([]);
+  });
+});
+
+describe("补卷按批准历史核对",()=>{
+  const root={id:"root",archiveNo:"2026-民-0001",supplementOfId:null,checklistJson:snapshot("MISSING")};
+  const doc=snapshot().documents[0];
+  const fill={kind:"FILL" as const,target:"judgment",reason:"补收判决"};
+  it("补齐缺项只更新汇总，不改原卷",()=>{
+    const before=archiveHistory([root]);
+    const supplement=validateSupplement(before,fill,[doc]);
+    const history=archiveHistory([root,{id:"next",archiveNo:"补01",supplementOfId:"root",checklistJson:{...snapshot(),supplement}}]);
+    expect(history.summary.gaps).toEqual([]);
+    expect(archiveGapCounts(parseArchiveSnapshot(root.checklistJson),[{...snapshot(),supplement}])).toEqual({atApproval:1,remaining:0});
+    expect(archiveGapCounts(parseArchiveSnapshot(root.checklistJson),[{...snapshot("MISSING"),supplement}])).toEqual({atApproval:1,remaining:1});
+    expect(archiveHistory([root]).summary.gaps).toEqual([["judgment","裁判文书"]]);
+    expect(()=>validateSupplement(history,fill,[{...doc,id:"new",sha256:"new"}])).toThrow("对象无效");
+  });
+  it("拒绝空卷、跨案、错误分类以及重复材料",()=>{
+    const before=archiveHistory([root]);
+    expect(()=>validateSupplement(before,fill,[])).toThrow("选择本次材料");
+    expect(()=>validateSupplement(before,fill,[{...doc,checklistItemIds:["other"]}])).toThrow("关联");
+    expect(()=>validateSupplement(before,{...fill,kind:"CORRECT"},[doc])).toThrow("对象无效");
+    const approved=archiveHistory([{...root,checklistJson:snapshot()}]);
+    expect(()=>validateSupplement(approved,{...fill,kind:"ADD",target:""},[{...doc,id:"new"}])).toThrow("重复");
+    expect(()=>archiveHistory([{...root,supplementOfId:"foreign"}])).toThrow("原卷关联");
+  });
+  it("更正后保留原文件，后续更正指向新版本",()=>{
+    const original={...root,checklistJson:snapshot()};
+    const latest={...doc,id:"cm00000000000000000000003",sha256:"new"};
+    const supplement=validateSupplement(archiveHistory([original]),{kind:"CORRECT",target:doc.id,reason:"补签"},[latest]);
+    const history=archiveHistory([original,{...root,id:"correction",supplementOfId:"root",checklistJson:{...snapshot(),documents:[latest],supplement}}]);
+    expect(history.frozen.has(doc.sha256)).toBe(true);
+    expect(history.summary.targets.map(t=>t[0])).toEqual([latest.id]);
   });
 });

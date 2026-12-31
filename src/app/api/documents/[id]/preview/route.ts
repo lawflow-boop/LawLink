@@ -55,7 +55,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   });
   if (!doc) return NextResponse.json({ error: "材料不存在" }, { status: 404 });
 
-  if (!await canReadDocument(session.user.id, doc)) {
+  if (!await canReadDocument(session.user.id, doc, "preview")) {
     return NextResponse.json({ error: "无权访问" }, { status: 403 });
   }
 

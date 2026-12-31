@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const { db, access } = vi.hoisted(() => ({ db: {
-  intake: { findUniqueOrThrow: vi.fn() }, user: { findMany: vi.fn() }, matter: { findMany: vi.fn() }, auditLog: { findMany: vi.fn() }, document: { findUnique: vi.fn() }
+  intake: { findUniqueOrThrow: vi.fn() }, user: { findMany: vi.fn() }, matter: { findMany: vi.fn() }, auditLog: { findMany: vi.fn() }, document: { findUnique: vi.fn() }, conflictWaiver: { findMany: vi.fn() }, conflictHit: { findMany: vi.fn() }
 }, access: vi.fn() }));
 vi.mock("@/server/intakes/revision-history", () => ({ readIntakeRounds:async()=>[] }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -27,7 +27,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   access.mockResolvedValue({ row: { action: "INTAKE_APPROVE", status: "PENDING", title: "测试立案", history: [] }, task: "approve" });
   db.intake.findUniqueOrThrow.mockResolvedValue(fixture()); db.user.findMany.mockResolvedValue([{ id: "co", name: "共同律师乙" }]);
-  db.auditLog.findMany.mockResolvedValue([{ targetId: "new-check" }]); db.document.findUnique.mockResolvedValue(null);
+  db.auditLog.findMany.mockResolvedValue([{ targetId: "new-check" }]); db.document.findUnique.mockResolvedValue(null); db.conflictWaiver.findMany.mockResolvedValue([]);
+  db.conflictHit.findMany.mockImplementation(({ where }: { where: { checkId: string } }) => Promise.resolve(where.checkId === "new-check" ? [hit] : []));
   db.matter.findMany.mockResolvedValue([{ id: "private-matter-id", internalCode: "TEST-001", title: "历史案件", owner: { name: "经办丙" }, parties: [{ name: "测试乙", role: "CLIENT_PARTY", standing: "PLAINTIFF" }] }]);
 });
 describe("立案审批完整查阅", () => {

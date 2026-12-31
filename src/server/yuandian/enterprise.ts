@@ -13,7 +13,7 @@ import {
 import { audit } from "@/server/audit";
 import { prisma } from "@/lib/prisma";
 import {
-  assertCanAccessMatter,
+  assertCanReadMatter,
   assertCanHandleMatter
 } from "@/lib/permissions";
 import { revalidateMatter } from "@/server/matters/route";
@@ -92,6 +92,7 @@ async function loadPartyWithMatter(partyId: string) {
     select: {
       id: true,
       name: true,
+      formerNames: true,
       role: true,
       matterId: true,
       enterpriseId: true,
@@ -115,11 +116,19 @@ export async function bindPartyToEnterprise(input: {
   enterpriseId: string;
   socialCode: string;
   enterpriseName: string;
+  formerNames?: string[];
 }): Promise<{ ok: true }> {
   const session = await requireSession("matters.write");
   const party = await loadPartyWithMatter(input.partyId);
   // 2026-09-20 口径统一：当事人结构性数据写入走 handle 断言（主办/成员 + 合伙人例外）
   await assertCanHandleMatter(session.user, party.matterId!);
+
+  const mergedFormer = [
+    ...(party.name.trim() && party.name.trim() !== input.enterpriseName.trim() ? [party.name.trim()] : []),
+    ...(party.formerNames ?? []),
+    ...(input.formerNames ?? [])
+  ];
+  const cleanFormer = [...new Set(mergedFormer.map((s) => s.trim()).filter((s) => s.length > 0 && s !== input.enterpriseName.trim()))];
 
   await roleMutation(session.user, "matters.write", async roleDb => roleDb.party.update({
     where: { id: party.id },
@@ -127,6 +136,7 @@ export async function bindPartyToEnterprise(input: {
       enterpriseId: input.enterpriseId,
       enterpriseSocialCode: input.socialCode,
       enterpriseName: input.enterpriseName,
+      formerNames: cleanFormer,
       enterpriseBoundAt: new Date()
     }
   }));
@@ -194,7 +204,7 @@ export async function getEnterpriseSummaryByParty(
 ): Promise<{ summary: EnterpriseSummary | null; configured: boolean }> {
   const session = await requireSession("matters.write");
   const party = await loadPartyWithMatter(partyId);
-  await assertCanAccessMatter(
+  await assertCanReadMatter(
     session.user.id,
     session.user.role,
     party.matterId!

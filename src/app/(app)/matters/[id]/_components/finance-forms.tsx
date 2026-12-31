@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 import { useForm, useWatch } from "react-hook-form";
+import type { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 import { Loader2, Paperclip, FileText, Sparkles } from "lucide-react";
@@ -55,7 +56,7 @@ export function AddBillingSheet({
   matterId: string;
 }) {
   const router=useRouter();
-  useEffect(()=>{if(!open)return;let active=true;void getMatterFinance(matterId).then(fin=>{if(active&&fin.ledgerReady){onOpenChange(false);router.push(`/finance/reconciliation?matterId=${matterId}`);}}).catch(()=>{});return()=>{active=false;};},[open,matterId,onOpenChange,router]);
+  useEffect(()=>{if(!open)return;let active=true;void getMatterFinance(matterId).then(fin=>{if(active&&fin.ledgerReady){onOpenChange(false);router.push(`/finance/reconciliation?matterId=${matterId}&from=matter`);}}).catch(()=>{});return()=>{active=false;};},[open,matterId,onOpenChange,router]);
   const [isPending, startTransition] = useTransition();
   const [contractFile, setContractFile] = useState<File | null>(null);
   const {
@@ -65,7 +66,7 @@ export function AddBillingSheet({
     setValue,
     reset,
     formState: { errors }
-  } = useForm<BillingCreateInput>({
+  } = useForm<z.input<typeof billingCreateSchema>, unknown, BillingCreateInput>({
     resolver: zodResolver(billingCreateSchema),
     defaultValues: {
       matterId,
@@ -250,7 +251,7 @@ export function AddFeeEntrySheet({
     getValues,
     reset,
     formState: { errors }
-  } = useForm<FeeEntryCreateInput>({
+  } = useForm<z.input<typeof feeEntryCreateSchema>, unknown, FeeEntryCreateInput>({
     resolver: zodResolver(feeEntryCreateSchema),
     defaultValues: feeEntryDefaults(matterId)
   });

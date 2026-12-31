@@ -10,6 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { execSync } from "node:child_process";
+import { auditSummary } from "@/lib/audit-summary";
 import { auditActionLabel, auditTargetLabel } from "@/lib/audit-labels";
 
 function scan(pattern: string): string[] {
@@ -21,6 +22,20 @@ function scan(pattern: string): string[] {
 }
 
 describe("审计动作标签", () => {
+  it("事项交接使用承接与退回的业务名称", () => {
+    expect(auditActionLabel("WORK_ITEM_ACCEPT")).toBe("事项 · 承接");
+    expect(auditActionLabel("WORK_ITEM_DECLINE")).toBe("事项 · 退回交接");
+  });
+
+  it("人员变更仅展示白名单字段，未知操作及非账号目标不披露原文", () => {
+    const detail = { after: "SUPER_ADMIN", phone: "私密内容", before: "隐藏字段" };
+    expect(auditSummary("USER_SYSTEM_ROLE_UPDATE", "User", detail)).toBe("授予系统管理资格");
+    expect(auditSummary("USER_SYSTEM_ROLE_UPDATE", "Matter", detail)).toBeNull();
+    expect(auditSummary("USER_LOGIN", "User", detail)).toBeNull();
+    expect(auditSummary("USER_ROLE_UPDATE", "User", detail)).not.toContain("隐藏字段");
+    expect(auditSummary("RESPONSIBILITY_HANDOVER_REQUIRED", "User", { matters: "私密内容", approvals: 2 })).toContain("待审 2");
+    expect(auditSummary("RESPONSIBILITY_HANDOVER_REQUIRED", "User", { matters: "私密内容" })).not.toContain("私密内容");
+  });
   it("全仓每个 action 都能拼出中文，不落到「其他操作」", () => {
     const actions = scan('action: ?"[A-Z_]+"');
     expect(actions.length).toBeGreaterThan(150); // 扫描确实生效

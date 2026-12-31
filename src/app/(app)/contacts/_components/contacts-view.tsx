@@ -80,7 +80,11 @@ export function ContactsView({
   const [search, setSearch] = useState("");
   const router = useRouter();
   const roleUser = { role: currentUserRole, rolePermissions, managerAuthorized };
-  const canReviewContacts = customOrLegacy(roleUser, "contacts.review", currentUserRole === "PRINCIPAL_LAWYER" || managerAuthorized === true);
+  const canReviewContacts = customOrLegacy(roleUser, "contacts.review", managerAuthorized === true);
+  const [book,setBook] = useState<"staff"|"outside">("staff");
+  const [staffSearch,setStaffSearch] = useState("");
+  const staff = colleagues.filter(u => [u.name,u.email,u.phone,u.roleName ?? userRoleLabel[u.role as keyof typeof userRoleLabel]]
+    .some(value=>value?.toLowerCase().includes(staffSearch.trim().toLowerCase())));
   const pendingCount = externalContacts.filter((c) => c.status === "PENDING_REVIEW").length;
 
   const filteredExternal = externalContacts.filter((c) => {
@@ -134,13 +138,20 @@ export function ContactsView({
     <div className="space-y-6">
       <PageHeader className="!mb-0" title="通讯录" sub="本所同事与外部联系人（法院、仲裁机构、公证处、他所律师等）；外部联系人由行政审核后对全所展示。" />
 
-      {/* 同事 */}
-      <div className="space-y-3">
-        <header className="flex items-center justify-between">
-          <h2 className="text-sm font-medium">本所同事 ({colleagues.length})</h2>
-        </header>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {colleagues.map((u) => (
+      <Segmented value={book} onChange={setBook} items={[
+        { key: "staff", label: "本所同事", count: colleagues.length },
+        { key: "outside", label: "外部联系人", count: externalContacts.length }
+      ]} />
+      {book === "staff" && <div className="space-y-3">
+        <div className="oa-line">
+          <label className="mo-toolbar-input">
+            <input aria-label="搜索本所同事" type="search" value={staffSearch} placeholder="查找姓名、岗位、邮箱或电话" onChange={e=>setStaffSearch(e.target.value)} />
+          </label>
+          {canReviewContacts && pendingCount > 0 && <button type="button" className="btn btn-secondary" onClick={()=>setBook("outside")}>待审核 {pendingCount} 项</button>}
+        </div>
+        {!staff.length && <div className="card empty">没有匹配的同事</div>}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {staff.map((u) => (
             <div key={u.id} className="flex items-start gap-3 ll-surface p-3">
               <Avatar className="h-10 w-10 border border-border bg-primary/10">
                 {u.avatar ? <AvatarImage src={u.avatar} alt={u.name} /> : null}
@@ -161,10 +172,10 @@ export function ContactsView({
             </div>
           ))}
         </div>
-      </div>
+      </div>}
 
       {/* 外部联系人 */}
-      <div className="space-y-3">
+      <div hidden={book !== "outside"} className="space-y-3">
         <header className="flex items-center justify-between gap-3">
           <h2 className="flex items-center gap-2 text-sm font-medium">
             外部联系人 ({externalContacts.length})
@@ -210,15 +221,15 @@ export function ContactsView({
           <ul className="space-y-1.5">
             {filteredExternal.map((c) => {
               const canEdit =
-                hasCustomPermission(roleUser, "contacts.manage") && (currentUserRole === "PRINCIPAL_LAWYER" || managerAuthorized === true ||
+                hasCustomPermission(roleUser, "contacts.manage") && (managerAuthorized === true ||
                 scopeFor(roleUser, "contacts.manage") === "ALL" || c.createdBy.id === currentUserId);
               return (
                 <li
                   key={c.id}
-                  className="flex items-start gap-3 ll-surface p-3"
+                  className="flex flex-wrap items-start gap-3 ll-surface p-3 [overflow-wrap:anywhere]"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-[1_1_12rem]">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">{c.name}</span>
                       <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
                         {EXT_CATEGORY_LABEL[c.category]}
@@ -253,7 +264,7 @@ export function ContactsView({
                     )}
                   </div>
                   {(canEdit || (canReviewContacts && c.status === "PENDING_REVIEW")) && (
-                    <div className="flex flex-col items-end gap-1">
+                    <div className="ml-auto flex flex-wrap items-center justify-end gap-1 sm:flex-col sm:items-end">
                       {canReviewContacts && c.status === "PENDING_REVIEW" && (
                         <div className="flex gap-1">
                           <Button
@@ -284,6 +295,8 @@ export function ContactsView({
                             type="button"
                             variant="ghost"
                             size="sm"
+                            aria-label={`编辑外部联系人 ${c.name}`}
+                            title="编辑联系人"
                             onClick={() => {
                               setEditing(c);
                               setDialogOpen(true);
@@ -296,6 +309,8 @@ export function ContactsView({
                             type="button"
                             variant="ghost"
                             size="sm"
+                            aria-label={`归档外部联系人 ${c.name}`}
+                            title="归档联系人"
                             onClick={() => handleArchive(c)}
                             className="h-7 px-2 text-[11px] text-muted-foreground hover:text-destructive"
                           >

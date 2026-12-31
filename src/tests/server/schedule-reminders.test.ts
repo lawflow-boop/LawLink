@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { db, ledgerKeys } = vi.hoisted(() => ({
   db: {
+    matter: { count: vi.fn() },
     $transaction: vi.fn(), $queryRaw: vi.fn(),
     deadline: { findUnique: vi.fn(), findMany: vi.fn() },
     hearing: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -29,6 +30,7 @@ const deadline = () => ({
 });
 
 beforeEach(() => {
+  db.matter.count.mockResolvedValue(1);
   vi.clearAllMocks(); ledgerKeys.clear();
   db.$transaction.mockImplementation(async (fn) => fn(db));
   db.user.count.mockResolvedValue(1);
@@ -59,6 +61,11 @@ describe("统一日程提醒登记（F-1 阶段二）", () => {
       objectType: "DEADLINE", objectId: "d1", kind: "OFFSET", offset: 0, channel: "IN_APP", userId: "lead", status: "PENDING"
     });
     expect(db.notification.createMany).not.toHaveBeenCalled();
+  });
+  it("程序主办账号有效但已失去详情权，转给有权的案件主办", async () => {
+    db.matter.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    await refreshScheduleReminder("Deadline", "d1", now);
+    expect(db.reminderDelivery.createMany.mock.lastCall?.[0].data[0].userId).toBe("owner");
   });
   it("程序主办停用回退案件主办；责任人变化产生新键的登记", async () => {
     await refreshScheduleReminder("Deadline", "d1", now);

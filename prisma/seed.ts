@@ -5,7 +5,7 @@
  *   1. 默认系统超级管理员账号（从 SEED_ADMIN_* 环境变量读取，业务岗位默认为经办律师）
  *   2. 案由库样本：民事 / 刑事 / 行政 各约 30 条最常用案由
  *      （V1 用样本即可工作；完整案由库 Stage 3 通过元典 MCP 抓取）
- *   3. 阶段模板、系统设置、文书模板和用章配置
+ *   3. 系统设置、文书模板、期限规则和用章配置
  *
  * 运行方式：
  *   npx prisma db seed
@@ -31,8 +31,11 @@ type CauseSeed = {
 };
 
 async function seedAdmin() {
-  const email = process.env.SEED_ADMIN_EMAIL ?? "admin@lawlink.local";
-  const password = process.env.SEED_ADMIN_PASSWORD ?? "ChangeMe!2026";
+  const email = (process.env.SEED_ADMIN_EMAIL ?? "admin@lawlink.local").trim().toLowerCase();
+  const password = process.env.SEED_ADMIN_PASSWORD;
+  if (!email || !password?.trim() || (process.env.NODE_ENV === "production" && password === "ChangeMe!2026")) {
+    throw new Error("请设置初始管理员邮箱和独立密码。生产环境不能使用示例密码。");
+  }
   const name = process.env.SEED_ADMIN_NAME ?? "系统管理员";
 
   const passwordHash = await bcrypt.hash(password, 12);
@@ -106,67 +109,6 @@ async function seedCauses(category: MatterCategory, causes: CauseSeed[]) {
   console.log(`✓ 案由 [${category}]：${causes.length} 条已就绪`);
 }
 
-async function seedStageTemplates() {
-  // 第一版只放最常用的一审/二审/侦查/审查起诉默认模板
-  // 编辑入口在 /settings/templates
-  const templates = [
-    {
-      procedureType: "FIRST_INSTANCE" as const,
-      name: "一审标准阶段",
-      steps: [
-        { name: "立案", order: 1, defaultTasks: ["提交起诉状", "缴纳诉讼费"] },
-        { name: "应诉", order: 2, defaultTasks: ["确认收到应诉通知"] },
-        { name: "证据交换", order: 3, defaultTasks: ["提交证据目录", "举证期限内补充证据"] },
-        { name: "开庭", order: 4, defaultTasks: ["庭前会议", "正式开庭"] },
-        { name: "判决", order: 5, defaultTasks: ["收到判决书", "确认是否上诉"] }
-      ]
-    },
-    {
-      procedureType: "SECOND_INSTANCE" as const,
-      name: "二审标准阶段",
-      steps: [
-        { name: "立案", order: 1, defaultTasks: ["提交上诉状"] },
-        { name: "答辩", order: 2, defaultTasks: ["收到对方上诉状", "提交答辩状"] },
-        { name: "开庭/询问", order: 3, defaultTasks: ["开庭或书面审理"] },
-        { name: "判决", order: 4, defaultTasks: ["收到二审判决书"] }
-      ]
-    },
-    {
-      procedureType: "INVESTIGATION" as const,
-      name: "侦查阶段标准流程",
-      steps: [
-        { name: "会见", order: 1, defaultTasks: ["首次会见", "持续会见"] },
-        { name: "强制措施", order: 2, defaultTasks: ["申请取保候审", "羁押必要性审查"] },
-        { name: "侦查终结", order: 3, defaultTasks: ["提出辩护意见"] }
-      ]
-    },
-    {
-      procedureType: "PROSECUTION_REVIEW" as const,
-      name: "审查起诉阶段标准流程",
-      steps: [
-        { name: "阅卷", order: 1, defaultTasks: ["阅卷", "复制证据"] },
-        { name: "辩护意见", order: 2, defaultTasks: ["提交不起诉/罪轻辩护意见"] },
-        { name: "认罪认罚", order: 3, defaultTasks: ["签署具结书（如认罪）"] }
-      ]
-    }
-  ];
-
-  for (const t of templates) {
-    await prisma.stageTemplate.upsert({
-      where: { id: `default-${t.procedureType}` },
-      update: { steps: t.steps as unknown as object, name: t.name },
-      create: {
-        id: `default-${t.procedureType}`,
-        procedureType: t.procedureType,
-        name: t.name,
-        isDefault: true,
-        steps: t.steps as unknown as object
-      }
-    });
-  }
-  console.log(`✓ 阶段模板：${templates.length} 个已就绪`);
-}
-
 async function seedSystemSettings() {
   await prisma.systemSetting.upsert({
     where: { key: "appearance" },
@@ -186,7 +128,6 @@ async function main() {
   await seedCauses(MatterCategory.CIVIL_COMMERCIAL, civilCauses);
   await seedCauses(MatterCategory.CRIMINAL, criminalCauses);
   await seedCauses(MatterCategory.ADMINISTRATIVE, administrativeCauses);
-  await seedStageTemplates();
   await seedSystemSettings();
 
   // v0.8: 文档模板 + 用章配置
@@ -197,6 +138,42 @@ async function main() {
   // v0.49: 法定期限规则库（全部经元典核验）
   const { seedV49DeadlineRules } = await import("./seeds/v49-deadline-rules");
   await seedV49DeadlineRules(prisma);
+
+  // v0.50: 法定期限规则库增补 12 条（北大法宝核验 2026-12-25；只新增，不回写 v49）
+  const { seedV50DeadlineRules } = await import("./seeds/v50-deadline-rules");
+  await seedV50DeadlineRules(prisma);
+
+  // 统一审批引擎默认路由（7 类固定审批默认回落律所主任/超管，幂等不覆盖已有默认规则）
+  const approvalActions = [
+    ["INTAKE_APPROVE", "收案审批默认路由"],
+    ["DOCUMENT_APPROVE", "文书审批默认路由"],
+    ["ARCHIVE_APPROVE", "归档与借阅默认路由"],
+    ["INVOICE_APPROVE", "开票审批默认路由"],
+    ["SEAL_APPROVE", "用章审批默认路由"],
+    ["SEAL_STAMP", "盖章回填默认路由"],
+    ["REIMBURSE_APPROVE", "报销审批默认路由"]
+  ] as const;
+  for (const [action, name] of approvalActions) {
+    const existing = await prisma.approvalRoute.findFirst({
+      where: { action, active: true, isDefault: true },
+      select: { id: true }
+    });
+    if (!existing) {
+      await prisma.approvalRoute.create({
+        data: {
+          action,
+          name,
+          priority: 9999,
+          isDefault: true,
+          useDirectorDefault: true,
+          approverUserIds: [],
+          signMode: "OR",
+          active: true
+        }
+      });
+    }
+  }
+  console.log("✓ 统一审批：7 类默认路由已就绪");
 
   console.log("\n✓ Seed 完成");
 }

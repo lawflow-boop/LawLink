@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
   if (!doc) return NextResponse.json({ error: "材料不存在" }, { status: 404 });
 
   // 令牌 15 分钟窗口内可能被移出案件团队：取件时重跑材料读取权（口径与签发口一致）
-  if (!(await canReadDocument(payload.userId, doc))) {
+  if (!(await canReadDocument(payload.userId, doc, "desktop"))) {
     return NextResponse.json({ error: "无权访问" }, { status: 403 });
   }
 

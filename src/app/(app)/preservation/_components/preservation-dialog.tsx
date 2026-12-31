@@ -6,7 +6,7 @@ import { useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import type { PreservationType, PropertyType } from "@prisma/client";
-import { Dialog, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogHeader, DialogDescription, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -129,9 +129,9 @@ export function PreservationCaseDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent data-oa-drawer="" className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>{isEdit ? "编辑保全" : "新建保全"}</DialogTitle>
+          <DialogTitle>{isEdit ? "编辑保全" : "新建保全"}</DialogTitle><DialogDescription className="sr-only">核对保全案号、负责人和提醒设置。</DialogDescription>
         </DialogHeader>
         <FormDialogBody>
         <div className="space-y-3">
@@ -260,8 +260,8 @@ export function AddTargetDialog({ open, onOpenChange, caseId }: { open: boolean;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
-        <DialogHeader><DialogTitle>添加被保全人</DialogTitle></DialogHeader>
+      <DialogContent data-oa-drawer="" className="max-w-sm">
+        <DialogHeader><DialogTitle>添加被保全人</DialogTitle><DialogDescription className="sr-only">登记本次保全对应的主体。</DialogDescription></DialogHeader>
         <FormDialogBody>
         <Field label="被保全人名称 *"><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="名称" className="h-9 text-xs" /></Field>
         </FormDialogBody>
@@ -325,8 +325,8 @@ export function AddPropertyDialog({ open, onOpenChange, targetId }: { open: bool
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
-        <DialogHeader><DialogTitle>添加保全财产</DialogTitle></DialogHeader>
+      <DialogContent data-oa-drawer="" className="max-w-md">
+        <DialogHeader><DialogTitle>添加保全财产</DialogTitle><DialogDescription className="sr-only">选择被保全人并登记财产信息。</DialogDescription></DialogHeader>
         <FormDialogBody>
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
@@ -376,8 +376,8 @@ export function RenewPropertyDialog({ open, onOpenChange, property }: { open: bo
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
-        <DialogHeader><DialogTitle>续保</DialogTitle></DialogHeader>
+      <DialogContent data-oa-drawer="" className="max-w-sm">
+        <DialogHeader><DialogTitle>续保</DialogTitle><DialogDescription className="sr-only">核对续保日期和新的到期日。</DialogDescription></DialogHeader>
         <FormDialogBody>
         <div className="space-y-3">
           <p className="text-xs text-muted-foreground">当前到期日：{formatDate(property.expiryDate)}</p>

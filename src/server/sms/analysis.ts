@@ -9,9 +9,13 @@
  */
 import { prisma } from "@/lib/prisma";
 import { storage } from "@/lib/storage";
+import { decryptBuffer } from "@/lib/storage/crypto";
 import { aiChat, AiNotConfiguredError } from "@/lib/ai/client";
 import { extractDocumentTextLayer, NoTextLayerError, UnsupportedTextExtraction } from "@/lib/documents/text-extraction";
 import { recognizeText, OcrNotConfiguredError } from "@/server/ocr/provider";
+import { uniqueNoticeMatter, matchProceduresByCaseNumber, canInferProcedure } from "@/lib/sms/procedure-match";
+import { matterAssociationFilter } from "@/lib/permissions";
+import { canReadDocument } from "@/lib/approvals/documents";
 import type { SmsSuggestionKind } from "@prisma/client";
 import { ActionError } from "@/lib/action-error";
 
@@ -21,20 +25,20 @@ interface AnalyzedDoc {
   docType: string;
   suggestedName: string | null;
   fields: { key: string; value: string; page?: number; excerpt?: string }[];
-  events: { kind: "HEARING" | "DEADLINE"; title: string; dateText: string; timeText?: string; note?: string }[];
+  events: { kind: "HEARING" | "DEADLINE"; title: string; dateText: string; timeText?: string; note?: string; page?: number; excerpt?:string; room?:string }[];
   caseNumbers: string[];
   court: string | null;
+  warnings?: string[];
 }
 
 /** 文本 → AI 结构化分析（纯函数化出口便于测试；AI 未配置抛 AiNotConfiguredError） */
-export async function analyzeDocumentText(text: string, hint?: string, userId?: string): Promise<AnalyzedDoc> {
-  const clipped = text.slice(0, MAX_ANALYSIS_TEXT_CHARS);
+async function analyzePart(clipped:string,hint?:string,userId?:string):Promise<AnalyzedDoc>{
   const result = await aiChat({
     messages: [
       {
         role: "system",
         content:
-          "你是法院文书结构化助手。只输出一个 JSON 对象，不要输出任何其他文字。字段：docType（文书类型，如 受理通知书/传票/举证通知书/缴费通知书/判决书/裁定书/送达回证/其他）、suggestedName（规范文件名或 null）、fields（数组，每项 {key,value,page,excerpt}，key 限 caseNumber/courtName/acceptedAt/judgeName/clerkPhone/courtRoom）、events（数组，每项 {kind:HEADING|DEADLINE 修正为 HEARING|DEADLINE,title,dateText,timeText,note}，仅来自文书的明确安排）、caseNumbers（文书中出现的全部案号）、court（法院名称或 null）。dateText 用 YYYY-MM-DD；timeText 用 24 小时制 HH:MM（如 09:30、14:00），无法确定具体时刻则省略该字段，不要输出「9时」「14:30:00」等其他形态。无把握的值不要编造，省略该字段。kind 只能是 HEARING 或 DEADLINE。"
+          "你是法院文书结构化助手。只输出一个 JSON 对象，不要输出任何其他文字。字段：docType（文书类型，如 受理通知书/传票/举证通知书/缴费通知书/判决书/裁定书/送达回证/其他）、suggestedName（规范文件名或 null）、fields（数组，每项 {key,value,page,excerpt}，key 限 caseNumber/courtName/acceptedAt/judgeName/clerkPhone/courtRoom）、events（数组，每项 {kind:HEARING|DEADLINE,title,dateText,timeText,room,page,excerpt,note}，仅来自文书的明确安排）、caseNumbers（文书中出现的全部案号）、court（法院名称或 null）。dateText 用 YYYY-MM-DD；timeText 用 24 小时制 HH:MM（如 09:30、14:00），无法确定具体时刻则省略该字段，不要输出「9时」「14:30:00」等其他形态。无把握的值不要编造，省略该字段。kind 只能是 HEARING 或 DEADLINE。改期、取消及地点变更须在标题中明确标注。excerpt 为原文逐字摘录，page 为本段从 1 开始的页号，须与原文一致。"
       },
       { role: "user", content: `文书文本（\\f 分页，页码按出现顺序递增）：\n${clipped}${hint ? `\n\n上下文提示：${hint}` : ""}` }
     ],
@@ -44,7 +48,56 @@ export async function analyzeDocumentText(text: string, hint?: string, userId?: 
     userId
   });
   const json = extractJson(result.content);
-  return normalizeAnalyzed(json);
+  const parsed=normalizeAnalyzed(json);
+  const flags:string[]=[];
+  if(Array.isArray(json.events)&&json.events.length>parsed.events.length)flags.push("有无法分类、日期缺失或超出上限的事项，请人工复核");
+  if(Array.isArray(json.fields)&&json.fields.length>parsed.fields.length)flags.push("部分字段未提取");
+  if(Array.isArray(json.caseNumbers)&&json.caseNumbers.length>parsed.caseNumbers.length)flags.push("请核对完整案号列表");
+  return {...parsed,warnings:flags};
+}
+
+export async function analyzeDocumentText(text:string,hint?:string,userId?:string):Promise<AnalyzedDoc>{
+  const pages=text.split("\f");
+  const parts:{start:number;end:number;text:string}[]=[];
+  const warnings:string[]=[];
+  for(const [index,page] of pages.entries()){
+    if(!page.trim()){warnings.push(`第 ${index+1} 页无可读文本`);continue;}
+    for(let at=0;at<page.length;at+=MAX_ANALYSIS_TEXT_CHARS){
+      const slice=page.slice(at,at+MAX_ANALYSIS_TEXT_CHARS);
+      const prev=parts.at(-1);
+      if(!at && prev && prev.end===index && prev.text.length+slice.length+1<=MAX_ANALYSIS_TEXT_CHARS){
+        prev.text+="\f"+slice;prev.end=index+1;
+      }else parts.push({start:index+1,end:index+1,text:slice});
+    }
+  }
+  const merged:AnalyzedDoc={docType:"其他",suggestedName:null,court:null,caseNumbers:[],fields:[],events:[]};
+  let success=0;
+  for(const part of parts){
+    const span=part.start===part.end?`第 ${part.start} 页`:`第 ${part.start}–${part.end} 页`;
+    try{
+      const result=await analyzePart(part.text,hint,userId);
+      success++;
+      if(merged.docType==="其他")merged.docType=result.docType;
+      merged.suggestedName??=result.suggestedName;
+      merged.court??=result.court;
+      merged.caseNumbers=[...new Set([...merged.caseNumbers,...result.caseNumbers])];
+      const point=(v:{excerpt?:string;page?:number})=>{
+        const chunk=part.text.split("\f");
+        const hits=chunk.flatMap((s,i)=>v.excerpt&&s.includes(v.excerpt)?[i]:[]);
+        const idx=hits.length===1?hits[0]:v.page&&hits.includes(v.page-1)?v.page-1:undefined;
+        return {page:idx==null?undefined:part.start+idx,excerpt:idx==null?undefined:v.excerpt};
+      };
+      merged.fields.push(...result.fields.map(v=>({...v,...point(v)})));
+      merged.events.push(...result.events.map(v=>({...v,...point(v)})));
+      warnings.push(...(result.warnings??[]).map(w=>span+" "+w));
+    }catch(e){
+      if(e instanceof AiNotConfiguredError || parts.length===1)throw e;
+      warnings.push(span+"分析失败，请重试或人工核对");
+    }
+  }
+  if(!success)throw new ActionError("未能读取任何有效内容，请核对原件");
+  return {...merged,warnings};
+
 }
 
 function extractJson(content: string): Record<string, unknown> {
@@ -84,13 +137,15 @@ function normalizeAnalyzed(raw: Record<string, unknown>): AnalyzedDoc {
       })).filter(f => f.key && f.value).slice(0, MAX_FIELDS)
     : [];
   const events = Array.isArray(raw.events)
-    ? (raw.events as Record<string, unknown>[]).map(e => ({
+    ? (raw.events as Record<string, unknown>[]).filter(e=>e && (e.kind==="HEARING" || e.kind==="DEADLINE")).map(e => ({
         kind: e.kind === "HEARING" ? "HEARING" as const : "DEADLINE" as const,
         title: str(e.title) ?? "法院文书事项",
         dateText: str(e.dateText) ?? "",
         timeText: str(e.timeText) ?? undefined,
+        room:str(e.room)??undefined,
+        page:typeof e.page==="number"?e.page:undefined,excerpt:str(e.excerpt,MAX_NOTE_LEN)??undefined,
         note: str(e.note, MAX_NOTE_LEN) ?? undefined
-      })).filter(e => e.dateText).slice(0, MAX_EVENTS)
+      })).filter(e => e.dateText || (e.kind==="HEARING" && /变更|取消|延期|改期/.test(e.title))).slice(0, MAX_EVENTS)
     : [];
   return {
     docType: str(raw.docType) ?? "其他",
@@ -115,30 +170,41 @@ export async function analyzeInboundFile(fileId: string): Promise<{ state: strin
 
   await prisma.smsInboundFile.update({ where: { id: fileId }, data: { analysisState: "ANALYZING", analysisError: null } });
   try {
-    // 2026-09-20 第五轮审计 P2-3 修复：两类行读不到可分析内容——
-    // ① ALREADY_DOWNLOADED 合并行 storageKey 为空串（readFile("") 读目录报错）；
-    // ② 已入卷文件（storageKey=卷宗密文路径）在启用存储加密的部署读出的是密文，
-    //    会被当文本喂给 AI。前者落 FAILED 说明，后者仅密文部署防御（明文部署可直接读）。
-    if (!file.storageKey) {
-      throw new ActionError("该文件为重复送达合并记录，无独立存储内容，无需分析");
+    // 入卷与阅读分别跟踪。已入卷文件（含重复送达合并行）复核外发资格后按卷宗元数据解密。
+    let buffer: Buffer;
+    let mimeType = file.mimeType;
+    if (file.documentId) {
+      const doc = await prisma.document.findUnique({ where: { id: file.documentId } });
+      if (!doc || doc.deletedAt) throw new ActionError("已入卷材料不存在或已删除，无法阅读");
+      if (!(await canReadDocument(file.sms.receivedById, doc, "sms-analysis"))) throw new ActionError("收件人无权将该已入卷材料外发阅读（须本案经办）");
+      const stored = await storage.readFile(doc.path);
+      if (doc.encrypted) {
+        if (!doc.iv || !doc.authTag) throw new ActionError("已入卷材料加密元数据损坏，无法阅读");
+        buffer = decryptBuffer(stored, doc.iv, doc.authTag);
+      } else {
+        buffer = stored;
+      }
+      mimeType = doc.mimeType ?? mimeType;
+    } else {
+      // ALREADY_DOWNLOADED 合并行 storageKey 为空串且无 documentId 时无独立内容
+      if (!file.storageKey) {
+        throw new ActionError("该文件为重复送达合并记录，无独立存储内容，无需分析");
+      }
+      buffer = await storage.readFile(file.storageKey);
     }
-    if (file.documentId && process.env.STORAGE_ENCRYPTION_KEY) {
-      throw new ActionError("已入卷加密文件不支持从暂存盘重读（内容已在案件卷宗，可人工查看）");
-    }
-    const buffer = await storage.readFile(file.storageKey);
     let text: string;
     let pageCount: number | null = null;
     try {
-      const extracted = await extractDocumentTextLayer(buffer, file.mimeType);
+      const extracted = await extractDocumentTextLayer(buffer, mimeType);
       text = extracted.text;
       pageCount = extracted.pageCount;
     } catch (err) {
       if (err instanceof NoTextLayerError) {
-        const ocr = await recognizeText({ data: buffer, mimeType: file.mimeType, hint: file.displayName ?? file.originalName, userId: file.sms.receivedById });
+        const ocr = await recognizeText({ data: buffer, mimeType, hint: file.displayName ?? file.originalName, userId: file.sms.receivedById });
         text = ocr.text;
       } else if (err instanceof UnsupportedTextExtraction) {
         // 图片等非文档类型直接走 OCR
-        const ocr = await recognizeText({ data: buffer, mimeType: file.mimeType, hint: file.displayName ?? file.originalName, userId: file.sms.receivedById });
+        const ocr = await recognizeText({ data: buffer, mimeType, hint: file.displayName ?? file.originalName, userId: file.sms.receivedById });
         text = ocr.text;
       } else {
         throw err;
@@ -148,14 +214,15 @@ export async function analyzeInboundFile(fileId: string): Promise<{ state: strin
 
     const analyzed = await analyzeDocumentText(text, `来源：法院短信来件（${file.sms.smsType}）`, file.sms.receivedById);
     const pageCountFinal = pageCount ?? countPages(text);
+    if(pageCountFinal>text.split("\f").length)analyzed.warnings?.push("末尾有未提取文本的页面，须核对原件");
 
     await prisma.smsInboundFile.update({
       where: { id: fileId },
-      data: { analysisState: "ANALYZED", analyzedAt: new Date(), docType: analyzed.docType, displayName: file.displayName ?? analyzed.suggestedName ?? undefined, extractedPages: pageCountFinal }
+      data: { analysisState: "ANALYZED", analysisError:analyzed.warnings?.length?analyzed.warnings.join("；").slice(0,980):null, analyzedAt: new Date(), docType: analyzed.docType, displayName: file.displayName ?? analyzed.suggestedName ?? undefined, extractedPages: pageCountFinal }
     });
 
     // 建议落库：DOC_TYPE + FIELD_CHANGE（有匹配案件才有「原值→建议值」可比）+ HEARING/DEADLINE
-    const created = await persistSuggestions(file.smsId, fileId, file.sms.matchedMatterId, analyzed, file.downloadedById);
+    const created = await persistSuggestions(file.smsId, fileId, file.sms.matchedMatterId, analyzed, file.downloadedById, file.sms.receivedById);
     return { state: "ANALYZED", suggestionCount: created };
   } catch (err) {
     const message = err instanceof Error ? err.message : "分析失败";
@@ -175,20 +242,29 @@ async function persistSuggestions(
   fileId: string,
   matchedMatterId: string | null,
   analyzed: AnalyzedDoc,
-  createdById: string
+  createdById: string,
+  receivedById: string
 ): Promise<number> {
   const rows: {
     smsId: string; fileId: string; kind: SmsSuggestionKind; targetType?: string; targetId?: string;
     fieldKey?: string; currentValue?: string; suggestedValue?: string; sourcePage?: number; sourceExcerpt?: string;
-    payload?: object;
-  }[] = [{ smsId, fileId, kind: "DOC_TYPE", suggestedValue: analyzed.docType, payload: { suggestedName: analyzed.suggestedName, caseNumbers: analyzed.caseNumbers, court: analyzed.court } }];
+    payload?: object; status?: "ACCEPTED"; decidedAt?: Date;
+  }[] = [{
+    // 2026-12-23 P2-7：文书分类仅供展示（file.docType 分析时已落），登记即采纳，
+    // 不进待确认队列——此前 UI 隐藏该类建议但后台计入待处理，来件永远到不了「已整理」。
+    smsId, fileId, kind: "DOC_TYPE", suggestedValue: analyzed.docType,
+    payload: { suggestedName: analyzed.suggestedName, caseNumbers: analyzed.caseNumbers, court: analyzed.court },
+    status: "ACCEPTED", decidedAt: new Date()
+  }];
 
   // 案件匹配建议：文书案号与已有归属不一致/未匹配时提出（不自动选首条）
   if (!matchedMatterId && analyzed.caseNumbers.length) {
-    const proc = await prisma.matterProcedure.findFirst({
-      where: { caseNumber: { in: analyzed.caseNumbers }, matter: { deletedAt: null } },
+    const candidates = await prisma.matterProcedure.findMany({
+      distinct: ["matterId"],
+      where: { engagement: "ENGAGED", status:{not:"CONCLUDED"}, caseNumber: { in: analyzed.caseNumbers }, matter: { deletedAt: null, ...matterAssociationFilter(receivedById) } },
       select: { id: true, matterId: true, matter: { select: { internalCode: true, title: true } } }
     });
+    const proc = uniqueNoticeMatter(candidates);
     if (proc) {
       rows.push({ smsId, fileId, kind: "MATTER_MATCH", targetId: proc.matterId, suggestedValue: `${proc.matter.internalCode} · ${proc.matter.title}`, sourceExcerpt: analyzed.caseNumbers.join("、"), payload: { caseNumbers: analyzed.caseNumbers } });
     }
@@ -197,20 +273,12 @@ async function persistSuggestions(
   // 字段修正：与已匹配案件的程序比对（原值→建议值）
   if (matchedMatterId) {
     const procedures = await prisma.matterProcedure.findMany({
-      where: { matterId: matchedMatterId },
+      where: { matterId: matchedMatterId, engagement:"ENGAGED",status:{not:"CONCLUDED"} },
       orderBy: { order: "asc" },
       select: { id: true, caseNumber: true, handlingAgency: true, type: true, procedureParties: { select: { party: { select: { name: true } } } } }
     });
-    // 2026-09-20 P3 修复：字段修正挂到「文书案号所属的程序」（找不到再退第一个），
-    // 不再恒指 procedures[0]——文书案号属第二程序时建议不再错指主程序。
-    const caseMatched = analyzed.caseNumbers.length
-      ? procedures.find(p => {
-          const cn = p.caseNumber;
-          if (!cn) return false;
-          return analyzed.caseNumbers.some(x => cn === x || cn.includes(x) || x.includes(cn));
-        })
-      : undefined;
-    const target = caseMatched ?? procedures[0];
+    const matched=matchProceduresByCaseNumber(procedures,analyzed.caseNumbers);
+    const target=matched.length===1?matched[0]:canInferProcedure(procedures,analyzed.caseNumbers)?procedures[0]:null;
     if (target) {
       for (const f of analyzed.fields) {
         if (f.key === "caseNumber") {
@@ -226,13 +294,14 @@ async function persistSuggestions(
     }
   }
 
-  // 事项建议：开庭/期限（确认后建立；缴费通知建待办不自动记支付——v3 §5.3）
+  // 事项建议：开庭/期限（确认后建立；缴费通知建待办不自动记支付——v3 §5.3）。
+  // 载荷随带文书案号：确认时按案号选程序，多程序歧义由律师指定（P2-8）。
   for (const e of analyzed.events) {
     rows.push({
       smsId, fileId, kind: e.kind === "HEARING" ? "HEARING" : "DEADLINE",
       suggestedValue: `${e.title} ${e.dateText}${e.timeText ? ` ${e.timeText}` : ""}`,
-      sourceExcerpt: e.note,
-      payload: { title: e.title, dateText: e.dateText, timeText: e.timeText, note: e.note }
+      sourceExcerpt:e.excerpt,sourcePage:e.page,
+      payload: { title: e.title, dateText: e.dateText, timeText: e.timeText,room:e.room, note: e.note, caseNumbers: analyzed.caseNumbers }
     });
   }
 
@@ -251,7 +320,9 @@ async function persistSuggestions(
         fieldKey: row.fieldKey ?? null, currentValue: row.currentValue ?? null,
         suggestedValue: row.suggestedValue ?? null,
         sourcePage: row.sourcePage ?? null, sourceExcerpt: row.sourceExcerpt ?? null,
-        payload: (row.payload ?? {}) as object, createdById
+        payload: (row.payload ?? {}) as object, createdById,
+        // DOC_TYPE 展示类建议登记即采纳（系统应用，无决定人）；其余默认 PENDING 待律师确认
+        ...(row.status ? { status: row.status, decidedAt: row.decidedAt ?? new Date() } : {})
       }
     });
     created++;

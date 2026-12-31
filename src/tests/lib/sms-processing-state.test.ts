@@ -3,6 +3,27 @@
 import { describe, expect, it } from "vitest";
 import { deriveProcessingState } from "@/lib/sms/processing-state";
 
+import { dispositionReasons } from "@/lib/sms/disposition";
+
+describe("收件人办理法院短信", () => {
+  const base = {
+    smsType: "OTHER", needsManualAction: false, processingState: "READY_FOR_REVIEW",
+    generatedDeadlineId: null, generatedHearingId: null, inboundFiles: [], suggestions: []
+  };
+  it("部分取件、未核文件和未办建议分别提示，展示类建议除外", () => {
+    expect(dispositionReasons({
+      ...base, processingState: "PARTIAL", inboundFiles: [{ state: "PENDING_REVIEW" }],
+      suggestions: [{ status: "PENDING", kind: "HEARING" }]
+    })).toEqual(["需人工核对取件", "有文件待确认", "有建议待处理"]);
+    expect(dispositionReasons({ ...base, suggestions: [{ status: "PENDING", kind: "DOC_TYPE" }] })).toEqual([]);
+  });
+  it("关联开庭不能代替缴费期限，反之亦然", () => {
+    expect(dispositionReasons({ ...base, smsType: "FEE_NOTICE", generatedHearingId: "h" })).toHaveLength(1);
+    expect(dispositionReasons({ ...base, smsType: "HEARING_NOTICE", generatedDeadlineId: "d" })).toHaveLength(1);
+    expect(dispositionReasons({ ...base, smsType: "FEE_NOTICE", generatedDeadlineId: "d" })).toEqual([]);
+  });
+});
+
 const r = (status: string) => ({ status });
 
 describe("deriveProcessingState（B1 状态机）", () => {

@@ -8,39 +8,43 @@ import { getClientById, getClientFinanceSummary } from "@/server/clients/actions
 import { getClientInsights } from "@/server/clients/insights";
 import { isManager } from "@/lib/permissions";
 import { decryptIdNumber } from "@/lib/clients/id-number-crypto";
-import { clientTypeLabel, cooperationStatusLabel, genderLabel, matterCategoryLabel, matterStatusLabel } from "@/lib/enums";
+import { clientTypeLabel, cooperationStatusLabel, genderLabel, matterStatusLabel } from "@/lib/enums";
 import { matterHref } from "@/lib/matters/route";
-import { avatarTone, matterSpineTone, matterStatusTone } from "@/lib/ui/moan-tones";
-import { FieldGrid, FieldItem, InitialAvatar } from "@/components/patterns/moan";
+import { avatarTone, matterStatusTone } from "@/lib/ui/moan-tones";
+import { Pager, FieldGrid, FieldItem, InitialAvatar } from "@/components/patterns/moan";
 import { TopbarLinkAction } from "@/components/layout/topbar-link-action";
 import { ClientEditButton } from "./_components/client-edit-button";
 import { AddContactButton, MergeBanner } from "./_components/client-detail-parts";
 
 const COOP_BADGE: Record<string, string> = { POTENTIAL: "b-slate", NEGOTIATING: "b-amber", SIGNED: "b-teal", TERMINATED: "b-bronze" };
-const ACTIVE = new Set(["PENDING_ACCEPTANCE", "IN_PROGRESS", "ON_HOLD"]);
 
-const compact = (n: number) => (n >= 1_000_000 ? `¥${(n / 1_000_000).toFixed(2)}M` : n >= 10_000 ? `¥${Math.round(n / 1000)}K` : `¥${Math.round(n).toLocaleString("zh-CN")}`);
+
+const compact = (n: number) => (Math.abs(n) >= 1_000_000 ? `¥${(n / 1_000_000).toFixed(2)}M` : Math.abs(n) >= 10_000 ? `¥${Math.round(n / 1000)}K` : `¥${Math.round(n).toLocaleString("zh-CN")}`);
 const yuan = (n: number) => `¥${Math.round(n).toLocaleString("zh-CN")}`;
 const ymd = (d: Date | string | null | undefined) => (d ? new Date(d).toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" }) : "—");
 const mmdd = (d: string) => new Date(d).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit", timeZone: "Asia/Shanghai" }).replace("/", "-");
 
-export default async function ClientDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ClientDetailPage({ params,searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<{view?:string;page?:string}> }) {
   const { id } = await params;
+  const query = await searchParams;
+  const view = query?.view==="active" || query?.view==="ended" ? query.view : "all";
+  const url = (scope:string,page=1)=>`/clients/${id}?view=${scope}&page=${page}#related`;
   const client = await getClientById(id).catch(() => null);
   if (!client) notFound();
   const session = await requireSession("clients.read");
   const canReadFinance = hasCustomPermission(session.user, "finance.read");
+  const canPrecheck = hasCustomPermission(session.user, "intakes.create");
   const canWrite = hasCustomPermission(session.user, "clients.write");
   const canMerge = canWrite && (isManager(session.user) || session.user.role === "CUSTOM");
   const [finance, insights] = await Promise.all([
     canReadFinance ? getClientFinanceSummary(id) : Promise.resolve(null),
-    getClientInsights(id)
+    getClientInsights(id,view,Number(query?.page))
   ]);
 
   const isIndividual = client.type === "INDIVIDUAL";
-  const activeCount = insights.matters.filter((m) => ACTIVE.has(m.status)).length;
+  const {total,activeCount} = insights;
   const idNumber = decryptIdNumber(client.idNumber);
-  const visibleMatters = insights.matters.slice(0, 6);
+  const visibleMatters = insights.matters;
   // 回款进度分子分母同口径：有应收时按「已核销/应收」（与案件详情 allocated/receivable 一致），
   // 无应收时退回「累计实收/合同总额」——不再把含未核销的实收直接除以应收
   const paidRate = finance
@@ -54,7 +58,7 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
 
   return (
     <div className="mo-client">
-      <TopbarLinkAction label="为此客户新建收案" href={hasCustomPermission(session.user, "intakes.create") ? intakeHref : null} />
+      <TopbarLinkAction label="为此客户新建收案" href={canPrecheck ? intakeHref : null} />
       <Link href="/clients" className="mo-back">
         <ChevronLeft className="h-3.5 w-3.5" />
         返回客户列表
@@ -85,15 +89,15 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
             </div>
           </div>
           <div className="ch-stats">
-            <div className="ch-stat"><div className="n">{insights.matters.length}</div><div className="l">累计案件</div></div>
+            <div className="ch-stat"><div className="n">{total}</div><div className="l">累计案件</div></div>
             <div className="ch-stat"><div className="n" style={{ color: "var(--teal-deep)" }}>{activeCount}</div><div className="l">办理中</div></div>
             <div className="ch-stat"><div className="n">{finance ? compact(finance.received) : "—"}</div><div className="l">累计实收</div></div>
             <div className="ch-stat"><div className="n" style={{ color: finance && finance.pending > 0 ? "var(--amber)" : undefined }}>{finance ? compact(finance.pending) : "—"}</div><div className="l">待回款</div></div>
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, marginTop: 16, flexWrap: "wrap", alignItems: "center" }}>
-          {canWrite ? <ClientEditButton client={{ ...client, idNumber: idNumber || null }} /> : null}
-          <Link href={`/conflicts?name=${encodeURIComponent(client.name)}`} className="btn btn-secondary btn-sm">冲突预检</Link>
+          {canMerge ? <ClientEditButton client={{ ...client, idNumber: idNumber || null }} /> : null}
+          {canPrecheck && <Link href={`/conflicts?name=${encodeURIComponent(client.name)}`} className="btn btn-secondary btn-sm">冲突预检</Link>}
           {canMerge && insights.suspects.length === 0 ? <MergeBanner keepId={client.id} keepName={client.name} suspects={[]} canMerge={canMerge} /> : null}
           <div style={{ flex: 1 }} />
           <span className="t-xs t-faint">资料修改与审计同事务留痕</span>
@@ -102,36 +106,33 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
 
       <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_296px]">
         <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
-          <div className="card" style={{ overflow: "hidden" }}>
-            <div className="panel-head">
-              <div className="panel-title">
-                <Folder className="ic" strokeWidth={1.8} />
-                关联案件 <span className="badge b-white" style={{ marginLeft: 2 }}>{insights.matters.length}</span>
+          <div id="related" className="card scroll-mt-24 overflow-hidden">
+            <div className="panel-head flex-wrap gap-2">
+              <div className="panel-title"><Folder className="ic" strokeWidth={1.8} />关联案件</div>
+              <div className="flex flex-wrap gap-2">
+                {([["all","全部",total],["active","在办",activeCount],["ended","结案与归档",total-activeCount]] as const)
+                  .map(([scope,label,count])=><Link key={scope} href={url(scope)} aria-current={view===scope?"page":undefined}
+                    className={"btn btn-sm "+(view===scope?"btn-primary":"btn-secondary")}>{label} {count}</Link>)}
               </div>
-              <Link href={`/matters?tab=all&search=${encodeURIComponent(client.name)}`} className="t-sm t-mute">按客户筛选案件列表 →</Link>
             </div>
             {visibleMatters.length === 0 ? (
-              <div className="empty mo-empty-compact"><div className="mo-empty-title">暂无可见的关联案件</div><div className="mo-empty-desc">案件正文按各自权限访问；无权查看的案件不在此列出。</div></div>
+              <div className="empty mo-empty-compact"><div className="mo-empty-title">暂无可见的关联案件</div><div className="mo-empty-desc">仅显示可见案件的概要。</div></div>
             ) : (
               visibleMatters.map((m) => (
-                <Link key={m.id} href={matterHref(m)} className="mrow mo-spine no-underline" data-spine={matterSpineTone(m.status)} style={{ color: "inherit" }}>
+                <Link key={m.id} href={matterHref(m)} className="mrow no-underline" style={{ color: "inherit" }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="mr-name truncate">{m.title}</div>
                     <div className="mr-meta truncate">
-                      {[m.procedure ?? matterCategoryLabel[m.category], m.stage, m.ownerName ? `主办 ${m.ownerName}` : null, ACTIVE.has(m.status) ? m.internalCode : `${m.year}`].filter(Boolean).join(" · ")}
+                      {[m.cause, m.lawyers.join("、"), m.firmCaseNo, ...m.caseNumbers].filter(Boolean).join(" · ")}
                     </div>
                   </div>
                   <span className={`badge b-${matterStatusTone(m.status)}`}><span className="bdot" />{matterStatusLabel[m.status]}</span>
-                  <span className="mr-money">{m.contract ? compact(m.contract) : ""}</span>
+                  <span className="mr-money">{m.intakeDate ?? "—"}</span>
                 </Link>
               ))
             )}
-            {insights.matters.length > visibleMatters.length ? (
-              <div className="panel-foot" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span className="t-xs t-mute">还有 {insights.matters.length - visibleMatters.length} 件 · 归档案件正文按归档权限访问</span>
-                <Link href={`/matters?tab=all&search=${encodeURIComponent(client.name)}`} className="t-sm" style={{ color: "var(--teal-deep)", fontWeight: 550 }}>查看全部 →</Link>
-              </div>
-            ) : null}
+            {insights.pages>1 && <Pager page={insights.page} totalPages={insights.pages}
+              summary={`共 ${insights.filtered} 件 · 第 ${insights.page} / ${insights.pages} 页`} hrefFor={p=>url(view,p)} />}
           </div>
 
           <div className="card" style={{ overflow: "hidden" }}>
@@ -177,6 +178,9 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
                 <FieldItem label="客户来源">{client.source || "—"}</FieldItem>
                 <FieldItem label="所属行业">{client.industry || "—"}</FieldItem>
                 {isIndividual ? <FieldItem label="性别">{client.gender ? genderLabel[client.gender] : "—"}</FieldItem> : <FieldItem label="法定代表人">{client.legalRep || "—"}</FieldItem>}
+                {!isIndividual && (client as { formerNames?: string[] }).formerNames?.length ? (
+                  <FieldItem label="企业曾用名" wide>{(client as { formerNames: string[] }).formerNames.join("、")}</FieldItem>
+                ) : null}
                 {isIndividual ? <FieldItem label="民族">{client.ethnicity || "—"}</FieldItem> : null}
                 <FieldItem label="联系电话" mono>{client.phone || "—"}</FieldItem>
                 <FieldItem label="邮箱">{client.email || "—"}</FieldItem>
@@ -191,7 +195,7 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
           <div className="card">
             <div className="panel-head">
               <div className="panel-title" style={{ fontSize: 13 }}><CreditCard className="ic" strokeWidth={1.8} />财务往来</div>
-              <span className="t-xs t-mute">累计</span>
+              <span className="t-xs t-mute">仅计主客户案件</span>
             </div>
             {finance ? (
               <div className="panel-body" style={{ paddingTop: 10 }}>
@@ -209,7 +213,7 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
           <div className="card">
             <div className="panel-head">
               <div className="panel-title" style={{ fontSize: 13 }}><UserRound className="ic" strokeWidth={1.8} />来源渠道</div>
-              <span className="t-xs t-mute">{insights.matters.length} 个案件</span>
+              <span className="t-xs t-mute">{total} 个案件</span>
             </div>
             {insights.source ? (
               <div className="src-bars">

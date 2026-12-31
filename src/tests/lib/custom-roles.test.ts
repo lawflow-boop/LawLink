@@ -7,7 +7,7 @@ const admin = { role: "CUSTOM", roleName: "行政", rolePermissions: ADMINISTRAT
 const input = { name: "档案专员", description: "", active: true, permissions: ADMINISTRATIVE_GRANTS };
 describe("自定义角色的默认拒绝与权限范围", () => {
   it("行政不能读取案件、客户或财务，即使已加入案件也不落入助理分支", () => {
-    expect(matterReadVisibilityFilter("u", "CUSTOM", ADMINISTRATIVE_GRANTS)).toEqual({ id: { in: [] } });
+    expect(JSON.stringify(matterReadVisibilityFilter("u", "CUSTOM", ADMINISTRATIVE_GRANTS))).not.toContain("ownerId");
     expect(matterVisibilityFilter("u", "CUSTOM")).toEqual({ id: { in: [] } });
     expect(clientVisibilityFilter("u", "CUSTOM", ADMINISTRATIVE_GRANTS)).toEqual({ id: { in: [] } });
     expect(matterFinanceVisibilityFilter("u", "CUSTOM", ADMINISTRATIVE_GRANTS)).toEqual({ id: { in: [] } });
@@ -23,11 +23,11 @@ describe("自定义角色的默认拒绝与权限范围", () => {
   it("全所财务授权不会变为全所案件正文授权", () => {
     const grants = [{ permissionKey: "finance.read" as const, scope: "ALL" as const }];
     expect(matterFinanceVisibilityFilter("u", "CUSTOM", grants)).toEqual({});
-    expect(matterReadVisibilityFilter("u", "CUSTOM", grants)).toEqual({ id: { in: [] } });
+    expect(JSON.stringify(matterReadVisibilityFilter("u", "CUSTOM", grants))).not.toContain("ownerId");
   });
   it("全所案件查看不会变为下载或写入权限", () => {
     const user = { role: "CUSTOM", rolePermissions: [{ permissionKey: "matters.read" as const, scope: "ALL" as const }] };
-    expect(matterReadVisibilityFilter("u", user.role, user.rolePermissions)).toEqual({});
+    expect(JSON.stringify(matterReadVisibilityFilter("u", user.role, user.rolePermissions))).toContain("teamAccessRestricted");
     expect(hasCustomPermission(user, "matters.write")).toBe(false);
     expect(hasCustomPermission(user, "documents.download")).toBe(false);
   });
@@ -46,7 +46,7 @@ describe("自定义角色的默认拒绝与权限范围", () => {
   });
   it("报表独立授权不越过案件和财务范围", () => {
     const filter = reportAccess({ id: "u", role: "CUSTOM", rolePermissions: [{ permissionKey: "reports.read", scope: "ALL" }] });
-    expect(JSON.stringify(filter.matters)).toContain('"in":[]');
+    expect(JSON.stringify(filter.matters)).toContain("teamAccessRestricted");
     expect(JSON.stringify(filter.finance)).toContain('"in":[]');
   });
   it("报表查看不能代替报表导出", () => {

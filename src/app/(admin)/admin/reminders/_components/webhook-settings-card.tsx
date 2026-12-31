@@ -68,8 +68,9 @@ export function WebhookSettingsCard({
 
       <div className="mt-3 max-w-[760px] space-y-3">
         <div className="space-y-1.5">
-          <Label className="text-xs">机器人 Webhook 地址</Label>
+          <Label className="text-xs" htmlFor="reminder-webhook-url">机器人 Webhook 地址</Label>
           <Input
+            id="reminder-webhook-url"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=... 或 https://oapi.dingtalk.com/robot/send?access_token=..."

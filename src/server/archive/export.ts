@@ -1,3 +1,7 @@
+import {archiveHistory,supplementLabels} from "@/lib/archive/supplement";
+import {archiveForm} from "./forms";
+import { withDocumentExtension } from "@/lib/storage/file-validator";
+import { matterExportFilter } from "@/lib/permissions";
 /**
  * v0.9.4 归档 ZIP 导出
  *
@@ -184,6 +188,7 @@ export async function buildArchiveManifest(db:Prisma.TransactionClient,archiveId
       id: d.id,
       name: d.name,
       category: d.category,
+      archiveCategory: d.archiveCategory, pages: d.pages,
       workflowStatus: d.workflowStatus,
       version: d.version,
       isLatest: d.isLatest,
@@ -197,8 +202,8 @@ export async function buildArchiveManifest(db:Prisma.TransactionClient,archiveId
   return manifest;
 }
 
-export async function buildArchiveZip(archiveId: string): Promise<ZipResult> {
-  const archive = await prisma.archiveRecord.findUnique({ where: { id: archiveId } });
+export async function buildArchiveZip(archiveId: string, user: Parameters<typeof matterExportFilter>[0]): Promise<ZipResult> {
+  const archive = await prisma.archiveRecord.findFirst({ where: { id: archiveId, matter: matterExportFilter(user) } });
   if (!archive || archive.status !== "APPROVED") throw new ActionError("归档记录不存在或尚未批准");
   const snapshot = parseArchiveSnapshot(archive.checklistJson);
   if (!snapshot) throw new ActionError("该历史归档记录未固定批准材料，不能生成可核验归档包");
@@ -249,6 +254,15 @@ export async function buildArchiveZip(archiveId: string): Promise<ZipResult> {
     .join("\n");
   zip.file(`${root}/README.md`, md);
 
+  if (snapshot.supplement) {
+    const change=snapshot.supplement;
+    zip.file(root+"/补充说明.docx",await archiveForm("补充归档说明",[
+      "补卷编号　"+archive.archiveNo, "补充类型　"+supplementLabels[change.kind],
+      "对应材料或缺项　"+change.targetLabel,"补充原因　"+change.reason,
+      ...docs.filter(doc=>doc.id!==archive.coverDocId&&doc.id!==archive.catalogDocId).map(doc=>doc.order+"　"+doc.name)
+    ],archive.archivedAt));
+  }
+
   // ===== 封皮和目录
   if (archive.coverDocId) {
     const cover = docs.find((d) => d.id === archive.coverDocId);
@@ -274,13 +288,13 @@ export async function buildArchiveZip(archiveId: string): Promise<ZipResult> {
   const seqByCategory: Record<string, number> = {};
   for (const d of docs) {
     if (skipIds.has(d.id)) continue;
-    const dir = CATEGORY_DIR[d.category] ?? "其他";
-    const n = (seqByCategory[dir] ?? 0) + 1;
+    const dir = d.archiveCategory ? safeName(d.archiveCategory) : CATEGORY_DIR[d.category] ?? "其他";
+    const n = d.archiveCategory ? d.order : (seqByCategory[dir] ?? 0) + 1;
     seqByCategory[dir] = n;
     const buf = verified.buffers.get(d.id);
     if (!buf) throw new ActionError(`归档材料“${d.name}”读取失败`);
     const seq = String(n).padStart(3, "0");
-    zip.file(`${root}/材料/${dir}/${seq}_${safeName(d.name)}`, buf);
+    zip.file(`${root}/材料/${dir}/${seq}_${withDocumentExtension(safeName(d.name), d.mimeType)}`, buf);
   }
 
   Object.values(zip.files).forEach(file=>{file.date=new Date(archive.archivedAt);});
@@ -291,4 +305,30 @@ export async function buildArchiveZip(archiveId: string): Promise<ZipResult> {
     checksum: sha256(buffer),
     size: buffer.length
   };
+}
+
+export async function buildCombinedArchiveZip(matterId:string,user:Parameters<typeof matterExportFilter>[0]):Promise<ZipResult> {
+  const records = await prisma.archiveRecord.findMany({
+    where:{matterId,status:"APPROVED",matter:matterExportFilter(user)},orderBy:[{archivedAt:"asc"},{id:"asc"}],
+    select:{id:true,archiveNo:true,supplementOfId:true,archivedAt:true,checklistJson:true}
+  });
+  const {summary}=archiveHistory(records);
+  const zip = new PizZip();
+  const index:string[]=[];
+  for(const [i,record] of records.entries()){
+    const batch=summary.batches[i];
+    index.push([batch.number,batch.label,batch.target,batch.reason].filter(Boolean).join("　"));
+    const result=await buildArchiveZip(record.id,user);
+    const single=new PizZip(result.buffer);
+    for (const file of Object.values(single.files)) {
+      if (!file.dir) zip.file(file.name,file.asNodeBuffer(),{date:file.date});
+    }
+    const snapshot=parseArchiveSnapshot(record.checklistJson)!;
+    for(const doc of snapshot.documents) index.push(`${doc.order}　${doc.name}　${doc.pages ? doc.pages+" 页" : "页数待核"}`);
+  }
+  index.push("原卷尚未补齐的必交项　"+(summary.gaps.map(([,label])=>label).join("、")||"无"));
+  const date=records[records.length-1].archivedAt;
+  zip.file("卷宗总目录.docx",await archiveForm("卷宗总目录",index,date),{date});
+  const buffer=zip.generate({type:"nodebuffer"});
+  return {buffer,size:buffer.length,checksum:sha256(buffer),fileName:safeName(records[0].archiveNo)+"-合卷.zip"};
 }

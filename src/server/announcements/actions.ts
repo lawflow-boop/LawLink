@@ -19,7 +19,7 @@ import { ActionError } from "@/lib/action-error";
 
 function assertCanManage(user: RoleUser) {
   if (!customOrLegacy(user, "announcements.manage", isManager(user))) {
-    throw new ActionError("仅合伙人、获业务管理权或获授权岗位可发布公告");
+    throw new ActionError("仅具备行政职务或获授权岗位可发布公告");
   }
 }
 

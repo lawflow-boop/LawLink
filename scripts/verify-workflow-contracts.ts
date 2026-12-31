@@ -1,3 +1,4 @@
+import {recordMatterReviewTx} from "../src/server/conflicts/matter-review";
 /** 仅独立合成测试库：合同版本、应收同步和支出冲销。 */
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -29,11 +30,16 @@ async function main(){assert.match(database,/^lawlink_workflow_trial_\d{8}_[a-f0
  await bad('无关人员不能改合同',()=>tx(t=>draftAmendmentTx(t,stranger,terms())),/无权/);
  await bad('追加分期合计不符拒绝',()=>tx(t=>draftAmendmentTx(t,owner,terms({installments:[]}))),/差额/);
  const addition=await tx(t=>draftAmendmentTx(t,owner,terms()));assert.equal(sumAmounts((await readFinanceFacts(db,{id:matter.id}))!.billings.map(b=>({amount:b.contractAmount}))),100000);results.push('草稿不覆盖现行总额');
+ await bad('未复核不得生效',()=>tx(t=>activateAmendmentTx(t,owner,addition.id,0)),/主体或代理范围已变化.*冲突复核/);
+ await db.party.create({data:{matterId:matter.id,name:prefix+'委托方',role:'CLIENT_PARTY',partyType:'NATURAL_PERSON'}});
+ await tx(t=>recordMatterReviewTx(t,owner,matter.id));
  const pair=await Promise.allSettled([tx(t=>activateAmendmentTx(t,owner,addition.id,0)),tx(t=>activateAmendmentTx(t,owner,addition.id,0))]);assert.equal(pair.filter(p=>p.status==='fulfilled').length,1);results.push('并发确认只有一次生效');
  let facts=(await readFinanceFacts(db,{id:matter.id}))!;assert.equal(sumAmounts(facts.billings.map(b=>({amount:b.contractAmount}))),120000);assert.equal(facts.summary.receivable,'120000.00');results.push('追加只增差额，原合同保留且总额不重复');
  await bad('旧版本不能继续变更',()=>tx(t=>draftAmendmentTx(t,owner,terms())),/变化|末版/);
  const reduction=await tx(t=>draftAmendmentTx(t,owner,terms({sourceBillingId:addition.id,sourceRevision:1,type:'REPLACEMENT',amount:'90000',installments:[],reductions:[{receivableId:ar.id,revision:0,amount:'30000'}]})));
  await bad('普通律师不能确认费用调减',()=>tx(t=>activateAmendmentTx(t,owner,reduction.id,0)),/独立财务/);
+ await bad('覆盖范围变化后先复核',()=>tx(t=>activateAmendmentTx(t,finance,reduction.id,0)),/主体或代理范围已变化.*冲突复核/);
+ await tx(t=>recordMatterReviewTx(t,owner,matter.id));
  await tx(t=>activateAmendmentTx(t,finance,reduction.id,0));facts=(await readFinanceFacts(db,{id:matter.id}))!;assert.equal(sumAmounts(facts.billings.map(b=>({amount:b.contractAmount}))),90000);assert.equal(facts.summary.receivable,'90000.00');results.push('替代总价只计九万并仅调减三万应收');
  const corrections=await db.$queryRaw<{count:bigint}[]>`SELECT COUNT(*) AS count FROM "FinanceCorrection" WHERE "sourceBillingId"=${reduction.id}`;assert.equal(Number(corrections[0].count),1);
  await bad('不能重复生效或重复调减',()=>tx(t=>activateAmendmentTx(t,finance,reduction.id,0)),/已处理/);

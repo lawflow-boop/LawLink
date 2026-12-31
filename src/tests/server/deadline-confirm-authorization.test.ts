@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from "vitest";
 const { db, canModify, writable, refresh, retire, auditTx } = vi.hoisted(() => ({
-  db: { deadline: { findUnique: vi.fn(), updateMany: vi.fn() }, $transaction: vi.fn() },
+  db: { companionEvidenceLink:{findMany:async()=>[]},notification: { updateMany: vi.fn() }, task: { findMany: async () => [] }, deadline: { findUnique: vi.fn(), updateMany: vi.fn() }, $transaction: vi.fn() },
   canModify: vi.fn(), writable: vi.fn(), refresh: vi.fn(), retire: vi.fn(), auditTx: vi.fn()
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
@@ -44,6 +44,9 @@ it("改期受版本保护，旧提醒失效与变更同事务，提交后才刷�
   await adjustDeadline({ id, dueAt, reason: "送达日期核实" });
   expect(db.deadline.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id, updatedAt }, data: expect.objectContaining({ dueAt, confirmStatus: "ADJUSTED" }) }));
   expect(retire).toHaveBeenCalledWith(db, "Deadline", id);
+  expect(db.notification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: { refType: "DeadlineDraft", refId: id, read: false }
+  }));
   expect(auditTx).toHaveBeenCalledWith(db, expect.objectContaining({ action: "DEADLINE_ADJUST" }));
   expect(refresh).toHaveBeenCalledWith("Deadline", id);
 });

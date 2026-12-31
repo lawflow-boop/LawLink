@@ -1,3 +1,4 @@
+import { matterExportFilter } from "@/lib/permissions";
 import type { RoleGrant } from "@/lib/roles/catalog";
 import { shDayKey, shTime } from "@/lib/ui/sh-time";
 import ExcelJS from "exceljs";
@@ -51,9 +52,8 @@ type ExportUser = {
   role: string;
   rolePermissions?: RoleGrant[];
   /**
-   * 业务管理权按人授予（与岗位解耦）。**导出刻意不随它放大**：
-   * 工作簿含当事人证件号、电话与住址明文，按人授予的管理权只放开只读可见范围，
-   * 导出仍限本人经办 / 参与，合伙人岗位除外（既有口径）。与 MANAGER_GRANTS 注释一致。
+   * 行政职务（按人授予，与岗位解耦）：收案工作簿导出按此放开全所范围；
+   * 案件工作簿导出由 matterExportFilter 按详情可见 ∩ 财务可见（非合伙人仍限本人经办）统一控制。
    */
   managerAuthorized?: boolean | null;
 };
@@ -343,7 +343,11 @@ async function addMattersSheet(
     await prisma.matter.findMany({
       where,
       orderBy: [{ updatedAt: "desc" }],
-      include: matterInclude
+      include: {
+        ...matterInclude,
+        linksFrom: { ...matterInclude.linksFrom, where: { relatedMatter: matterExportFilter(user) } },
+        linksTo: { ...matterInclude.linksTo, where: { matter: matterExportFilter(user) } }
+      }
     }),
     params
   );
@@ -391,7 +395,7 @@ function groupRowsByCategory<T extends { category: MatterCategory }>(
 
 function buildIntakeWhere(params: MattersExportParams, user: ExportUser): Prisma.IntakeWhereInput {
   const parts: Prisma.IntakeWhereInput[] = [
-    intakeVisibilityFilter(user.id, isManager(user.role) ? user.role : "LAWYER"),
+    intakeVisibilityFilter(user.id, user.role, user.rolePermissions, isManager(user)),
     params.tab === "revision"
       ? { status: { in: ["NEEDS_REVISION"] } }
       : { status: { in: ["INTAKE", "PENDING_CONFIRMATION"] } }
@@ -426,10 +430,8 @@ function buildIntakeWhere(params: MattersExportParams, user: ExportUser): Prisma
 
 function buildMatterWhere(params: MattersExportParams, user: ExportUser): Prisma.MatterWhereInput {
   const parts: Prisma.MatterWhereInput[] = [
-    // 导出口径窄于列表可见口径：只允许本人经办 / 参与的案件，管理岗（主任律师）例外。
-    // 财务岗虽可见全所案件的财务字段，但工作簿含当事人证件与联系方式，不得整所导出。
-    // 只认合伙人岗位（字符串形式），不传 user 对象——见 ExportUser.managerAuthorized 注释
-    (isManager(user.role) ? {} : matterAssociationFilter(user.id)),
+    // 导出口径：详情可见（本人经办、合伙人本队非受限、单案只读授权）∩ 财务可见，且非合伙人仍限本人经办
+    matterExportFilter(user),
     { deletedAt: null },
     matterStatusWhere(params)
   ];

@@ -71,10 +71,15 @@ export function IdentityForm({ adminTargetId }: { adminTargetId?: string }) {
   }
 
   const editForm = editing && summary ? (
-    // 不用 <form>：本组件在个人设置中位于基本资料表单内部，嵌套表单非法；回车在外层拦截后直接提交
-    <div className="space-y-3 rounded-lg border bg-background p-4" onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); save(); } }}>
+    // 不用 <form>：本组件在个人设置中位于基本资料表单内部，嵌套表单非法；只拦截文本输入框的回车，保留按钮、下拉框和文件选择的默认操作
+    <div className="space-y-3 rounded-lg border bg-background p-4" onKeyDown={(e) => {
+      if (e.key !== "Enter" || e.defaultPrevented || e.nativeEvent.isComposing) return;
+      if (!(e.target instanceof HTMLInputElement) || !["text", "password"].includes(e.target.type)) return;
+      e.preventDefault();
+      if (!pending && !e.repeat) save();
+    }}>
       <fieldset disabled={pending} className="space-y-3">
-        <div className="space-y-2"><Label>证件类型</Label><Select value={documentType} onValueChange={value => { setDocumentType(value as IdentityDocumentTypeValue); if (value !== "OTHER") setDocumentName(""); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{identityDocumentTypes.map(type => <SelectItem key={type} value={type}>{identityDocumentTypeLabel[type]}</SelectItem>)}</SelectContent></Select></div>
+        <div className="space-y-2"><Label htmlFor={`${prefix}-type`}>证件类型</Label><Select value={documentType} onValueChange={value => { setDocumentType(value as IdentityDocumentTypeValue); if (value !== "OTHER") setDocumentName(""); }}><SelectTrigger id={`${prefix}-type`}><SelectValue /></SelectTrigger><SelectContent>{identityDocumentTypes.map(type => <SelectItem key={type} value={type}>{identityDocumentTypeLabel[type]}</SelectItem>)}</SelectContent></Select></div>
         {documentType === "OTHER" && <div className="space-y-2"><Label htmlFor={`${prefix}-name`}>证件名称</Label><Input id={`${prefix}-name`} required maxLength={60} value={documentName} onChange={e => setDocumentName(e.target.value)} placeholder="请输入证件全称" /></div>}
         <div className="space-y-2"><Label htmlFor={`${prefix}-number`}>证件号码</Label><Input id={`${prefix}-number`} autoComplete="off" spellCheck={false} maxLength={50} required value={number} onChange={e => setNumber(e.target.value)} placeholder={documentType === "PRC_RESIDENT_ID" ? "请输入18位居民身份证号码" : "请输入证件号码"} /></div>
         {adminTargetId && <div className="grid gap-3 sm:grid-cols-2">

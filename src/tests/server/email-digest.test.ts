@@ -13,7 +13,7 @@ import { it, expect, vi, beforeEach } from "vitest";
 
 const { db, sendMail, saveEmail, saveWebhook, claimDueJobs, completeJob, failJob } = vi.hoisted(() => {
   return {
-    db: { notification: { findMany: vi.fn() }, user: { findMany: vi.fn() }, jobQueue: { updateMany: vi.fn() }, reminderDelivery: { findFirst: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() }, systemSetting: { upsert: vi.fn() } },
+    db: { matter: { count: vi.fn() }, notification: { findMany: vi.fn() }, user: { findMany: vi.fn() }, jobQueue: { updateMany: vi.fn() }, reminderDelivery: { findFirst: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() }, systemSetting: { upsert: vi.fn() } },
     sendMail: vi.fn(),
     saveEmail: vi.fn(),
     saveWebhook: vi.fn(),
@@ -22,6 +22,7 @@ const { db, sendMail, saveEmail, saveWebhook, claimDueJobs, completeJob, failJob
     failJob: vi.fn()
   };
 });
+vi.mock("@/lib/roles/service", () => ({ resolveRoleUser: vi.fn(async () => ({ enabled: true, role: "LAWYER" })) }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 vi.mock("@/lib/notifications/email", () => ({
   isEmailConfigured: vi.fn(() => true),
@@ -32,6 +33,7 @@ vi.mock("@/server/settings/webhook-last-result", () => ({ saveWebhookLastResult:
 vi.mock("@/server/cron/queue", () => ({ claimDueJobs, completeJob, failJob, recoverStaleLeases: vi.fn() }));
 vi.mock("@/server/settings/webhook", () => ({ sendWebhookText: vi.fn(async () => ({ ok: true, skipped: true })) }));
 
+import { sendWebhookText } from "@/server/settings/webhook";
 import { processDueJobs } from "@/server/cron/worker";
 import { isEmailConfigured } from "@/lib/notifications/email";
 
@@ -156,4 +158,20 @@ it("发送失败：失败原因写台账并交队列重试，不伪装成功", a
   expect(db.reminderDelivery.createMany).toHaveBeenCalledWith(expect.objectContaining({
     data: [expect.objectContaining({ objectType: "DIGEST", channel: "EMAIL", userId: USER_A, status: "FAILED" })]
   }));
+});
+
+it("重试旧群推送任务时忽略载荷中的原始案情", async () => {
+  claimDueJobs.mockResolvedValue([{ ...digestJob(), type: "webhook-digest", payload: { text: "PRIVATE_案情", stats: {} } }]);
+  await processDueJobs(10);
+  expect(sendWebhookText).toHaveBeenCalledWith("LawLink 有待处理提醒，请登录系统查看。");
+});
+
+it("邮件重试重新核验历史通知的案件权限，撤权后只发匿名提示", async () => {
+  db.notification.findMany.mockResolvedValueOnce([{ userId: USER_A }]).mockResolvedValueOnce([{
+    title: "PRIVATE_开庭", content: "PRIVATE_案情", href: "/matters/LL-2026-CC-0001", refId: "h1", refType: "Hearing"
+  }]);
+  db.user.findMany.mockResolvedValue([{ id: USER_A, name: "律师甲", email: "a@example.com" }]);
+  db.matter.count.mockResolvedValue(0);
+  await processDueJobs(10);
+  expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ lines: ["事项权限已变更"] }));
 });

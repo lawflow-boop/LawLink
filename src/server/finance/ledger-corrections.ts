@@ -1,4 +1,5 @@
 /** 待确认更正、逐项执行及实际分成结算；调用方必须使用 Serializable 事务。 */
+import { reverseExpense } from "@/server/reimbursements/workflow";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -124,6 +125,11 @@ export async function decideCorrectionTx(db: Prisma.TransactionClient, userId: s
   if (data.decision === "CONFIRMED") {
     const request = correctionInput.parse(row.requestPayload.input), plan = await correctionPlan(db, row.matterId, request);
     if (plan.snapshot !== row.requestPayload.snapshot) throw new ActionError("申请后账务已变化，请退回后重新申请");
+    if (request.targetKind === "EXPENSE") {
+      const reimbursement = await db.reimbursement.findUnique({where:{feeEntryId:request.targetId},select:{id:true}});
+      await (await import("@/server/tasks/companion-links")).reviewProof(db,userId,"fee:"+request.targetId,"原支出已冲销");
+      if (reimbursement) await reverseExpense(db,reimbursement.id,userId,request.reason+" · "+request.voucherReference);
+    }
     await applyCorrectionPlan(db,row.id,plan,request.type!=="DISCOUNT" && request.targetKind!=="EXPENSE" ? {id:request.targetId,amount:D(request.amount)} : undefined);
   }
   await db.$executeRaw`UPDATE "FinanceCorrection" SET status=${data.decision}::"FinanceCorrectionStatus",revision=revision+1,"resolutionNote"=${data.note},"confirmedById"=${data.decision === "CONFIRMED" ? userId : null},"confirmedAt"=${data.decision === "CONFIRMED" ? new Date() : null} WHERE id=${row.id}`;

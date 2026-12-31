@@ -1,3 +1,4 @@
+import {recordMatterReviewTx} from "../src/server/conflicts/matter-review";
 /** 新财务登记到确认、分配的独立库验收；不修改当前业务库，不发送外部通知。 */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -38,6 +39,8 @@ async function main() {
   await reject("草稿不得提前形成应收",()=>tx(t=>registerBillingTx(t,owner,bill("100000",undefined,[part("100000")]))),/草稿暂不/);
   const draft=await tx(t=>registerBillingTx(t,owner,bill("100000",undefined,[])));
   assert.equal(await db.receivable.count({where:{billingId:draft.id}}),0);results.push("草稿只生成收费安排");
+  await db.party.create({data:{matterId:matter,name:matter+'委托方',role:'CLIENT_PARTY',partyType:'NATURAL_PERSON'}});
+  await tx(t=>recordMatterReviewTx(t,owner,matter));
   await tx(t=>signBillingTx(t,owner,{id:draft.id,revision:0,signedAt:now,installments:[part("40000","第一期"),{title:"第二期",amount:"60000",dueState:"CONDITIONAL",dueCondition:"交付成果"}]}));
   const ars=await db.receivable.findMany({where:{billingId:draft.id},orderBy:{amount:"asc"}});assert.equal(ars.length,2);results.push("签署一次生成四万及六万两期");
   await reject("重复签署不重复应收",()=>tx(t=>signBillingTx(t,owner,{id:draft.id,revision:0,signedAt:now,installments:[part("100000")]})),/已签署或发生变化/);

@@ -1,4 +1,4 @@
-import { getFinanceFacts, periodReceipts } from "@/server/finance/facts";
+import { getFinanceFacts, periodReceipts, type FinanceFacts } from "@/server/finance/facts";
 /**
  * v0.20: 律所报表数据聚合（纯 read-only，无 use server）
  *
@@ -8,12 +8,14 @@ import { getFinanceFacts, periodReceipts } from "@/server/finance/facts";
  *  - 律师产出：每个律师承办案件数 / 已结案数 / 收款金额
  *  - 客户应收：按客户聚合 应收 - 已收
  *
- * 时间范围：调用方传 [start, end]，按 Matter.createdAt 落入本期为「新收」。
+ * 时间范围：调用方传 [start, end)，按收案日（缺失时取建档日）落入本期为「新收」。
  */
+import { receiptMonths, summarizeBusiness } from "./business";
+import { newMatterWhere } from "./intake-date";
 import type { ReportAccess } from "@/lib/roles/report-scope";
 import { prisma } from "@/lib/prisma";
-import type { MatterCategory } from "@prisma/client";
-import { shParts } from "@/lib/ui/sh-time";
+import { Prisma, type MatterCategory } from "@prisma/client";
+import { shDayKey, shParts } from "@/lib/ui/sh-time";
 import { ActionError } from "@/lib/action-error";
 
 export type ReportPeriod = {
@@ -68,14 +70,15 @@ export function customPeriod(startStr: string, endStr: string): ReportPeriod {
     throw new ActionError("日期格式不合法，需要 yyyy-MM-dd");
   }
   // 2026-09-20 第五轮审计时区修复：自定义区间按上海日界解释（用户选 2026-09-20
-  // 即上海 09-20 00:00 起，不再随服务器时区整体偏移）；非法月日由 Date 解析为 NaN 拦截
+  // 即上海 09-20 00:00 起，不再随服务器时区整体偏移）；日期回读校验拦截月末溢出
   const start = new Date(`${startStr}T00:00:00+08:00`);
   // end 解释为"含当天"，转半开区间需 +1 天
   const end = new Date(`${endStr}T00:00:00+08:00`);
-  end.setUTCDate(end.getUTCDate() + 1);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || shDayKey(start) !== startStr || shDayKey(end) !== endStr) {
     throw new ActionError("日期格式不合法，需要 yyyy-MM-dd");
   }
+  end.setUTCDate(end.getUTCDate() + 1);
   if (end.getTime() <= start.getTime()) {
     throw new ActionError("结束日期必须晚于起始日期");
   }
@@ -95,7 +98,8 @@ export type ReportKpis = {
   inProgress: number;
   closed: number;
   archived: number;
-  archiveRate: number; // 已归档 / 已结案；0 时返回 0
+  archivedOfClosed: number;
+  archiveRate: number;
 };
 
 export type CategoryBreakdown = {
@@ -117,6 +121,7 @@ export type ClientReceivable = {
   receivable: number;
   received: number;
   balance: number;
+  overdue: number;
 };
 
 export type ClientSourceBreakdown = {
@@ -126,6 +131,9 @@ export type ClientSourceBreakdown = {
 };
 
 export type ReportData = {
+  receiptMonths: ReturnType<typeof receiptMonths>;
+  canFinance: boolean;
+  business: Omit<ReturnType<typeof summarizeBusiness>, "clients">;
   financeReady: boolean;
   period: ReportPeriod;
   kpis: ReportKpis;
@@ -135,75 +143,32 @@ export type ReportData = {
   byClientSource: ClientSourceBreakdown[];
 };
 
-export async function getReportData(period: ReportPeriod, access: ReportAccess = { matters: {}, finance: {} }): Promise<ReportData> {
-  // KPI 1: 本期新收（createdAt 落入本期）
-  const newIntake = await prisma.matter.count({
-    where: {
-      createdAt: { gte: period.start, lt: period.end },
-      deletedAt: null, AND: [access.matters]
-    }
-  });
-
-  // KPI 2: 在办（status = IN_PROGRESS，不论何时建的）
-  const inProgress = await prisma.matter.count({
-    where: { status: "IN_PROGRESS", deletedAt: null, AND: [access.matters] }
-  });
-
-  // KPI 3: 本期已结（closedAt 落入本期）
-  const closed = await prisma.matter.count({
-    where: {
-      closedAt: { gte: period.start, lt: period.end },
-      deletedAt: null, AND: [access.matters]
-    }
-  });
-
-  // KPI 4: 本期已归档（archivedAt 落入本期）
-  const archived = await prisma.matter.count({
-    where: {
-      archivedAt: { gte: period.start, lt: period.end },
-      deletedAt: null, AND: [access.matters]
-    }
-  });
-
-  const archiveRate = closed > 0 ? archived / closed : 0;
-
-  // 类别分布（按本期新收的案件分类）
-  const cats = await prisma.matter.groupBy({
-    by: ["category"],
-    where: {
-      createdAt: { gte: period.start, lt: period.end },
-      deletedAt: null, AND: [access.matters]
-    },
-    _count: { _all: true }
-  });
-  const byCategory: CategoryBreakdown[] = cats.map((c) => ({
-    category: c.category,
-    count: c._count._all
-  }));
-
-  // 律师产出（按 owner 聚合，本期新收 + 本期已结 + 本期收款）
-  const lawyerOwnedRaw = await prisma.matter.groupBy({
-    by: ["ownerId"],
-    where: {
-      createdAt: { gte: period.start, lt: period.end },
-      deletedAt: null, AND: [access.matters]
-    },
-    _count: { _all: true }
-  });
-  const lawyerClosedRaw = await prisma.matter.groupBy({
-    by: ["ownerId"],
-    where: {
-      closedAt: { gte: period.start, lt: period.end },
-      deletedAt: null, AND: [access.matters]
-    },
-    _count: { _all: true }
-  });
+export async function getReportData(period: ReportPeriod, access: ReportAccess, snapshot?: FinanceFacts | null): Promise<ReportData> {
+  const range = { gte: period.start, lt: period.end };
+  const fresh = newMatterWhere(period, access.matters);
+  const closedWhere = { closedAt: range, AND: [access.matters], deletedAt: null };
+  const active = { status: "IN_PROGRESS", AND: [access.matters], deletedAt: null } satisfies Prisma.MatterWhereInput;
+  // 案件指标共用同一快照，防止并发结案、归档造成分子分母跨版本。
+  const [archived, archivedOfClosed, cats, lawyerOwnedRaw, lawyerClosedRaw, currentByOwner] = await prisma.$transaction(tx => Promise.all([
+    tx.matter.count({ where: { archivedAt: range, deletedAt: null, AND: [access.matters] } }),
+    tx.matter.count({ where: { ...closedWhere, archivedAt: { not: null }, status: "ARCHIVED" } }),
+    tx.matter.groupBy({ by: ["category"], where: fresh, _count: { _all: true } }),
+    tx.matter.groupBy({ by: ["ownerId"], where: fresh, _count: { _all: true } }),
+    tx.matter.groupBy({ by: ["ownerId"], where: closedWhere, _count: { _all: true } }),
+    tx.matter.groupBy({ by: ["ownerId"], where: active, _count: { _all: true } })
+  ]), { isolationLevel: "RepeatableRead" });
+  const inProgress = currentByOwner.reduce((sum, c) => sum + c._count._all, 0);
+  const byCategory = cats.map(c => ({ category: c.category, count: c._count._all }));
+  const newIntake = byCategory.reduce((sum, c) => sum + c.count, 0);
+  const closed = lawyerClosedRaw.reduce((sum, c) => sum + c._count._all, 0);
+  const archiveRate = closed ? archivedOfClosed / closed : 0;
 
   // 律师本期收款：FeeEntry.type=RECEIVED + occurredAt 在本期 + matter.ownerId
-  const facts=await getFinanceFacts({deletedAt:null,AND:[access.finance]});
-  const feeReceivedRaw = facts ? periodReceipts(facts,period.start,period.end) : await prisma.feeEntry.findMany({
+  const facts = !access.canFinance ? null : snapshot === undefined
+    ? await getFinanceFacts({ deletedAt: null, AND: [access.finance] }) : snapshot;
+  const feeReceivedRaw = facts ? periodReceipts(facts,period.start,period.end) : !access.canFinance ? [] : await prisma.feeEntry.findMany({
     where: {
-      type: "RECEIVED",
+      type: "RECEIVED", moneyKind: "LAWYER_FEE",
       confirmState: "CONFIRMED",
       occurredAt: { gte: period.start, lt: period.end },
       matter: { deletedAt: null, AND: [access.finance] }
@@ -214,22 +179,29 @@ export async function getReportData(period: ReportPeriod, access: ReportAccess =
   for (const f of feeReceivedRaw) {
     const oid = f.matter?.ownerId;
     if (!oid) continue;
-    receivedByOwner.set(oid, (receivedByOwner.get(oid) ?? 0) + Number(f.amount));
+    receivedByOwner.set(oid, new Prisma.Decimal(receivedByOwner.get(oid) ?? 0).plus(f.amount).toNumber());
   }
 
   const userIds = new Set<string>();
   for (const r of lawyerOwnedRaw) userIds.add(r.ownerId);
   for (const r of lawyerClosedRaw) userIds.add(r.ownerId);
   for (const id of receivedByOwner.keys()) userIds.add(id);
+  for (const row of currentByOwner) userIds.add(row.ownerId);
+  for (const r of facts?.receivables ?? []) if (r.moneyKind === "LAWYER_FEE") userIds.add(r.matter.ownerId);
   const users = await prisma.user.findMany({
     where: { id: { in: Array.from(userIds) } },
-    select: { id: true, name: true }
+    select: {
+      id: true, name: true, active: true,
+      teamMemberships: { where: { active: true, team: { active: true } },
+        select: { team: { select: { name: true } } } }
+    }
   });
   const userNameById = new Map(users.map((u) => [u.id, u.name]));
   const ownedByOwner = new Map(lawyerOwnedRaw.map((r) => [r.ownerId, r._count._all]));
   const closedByOwner = new Map(lawyerClosedRaw.map((r) => [r.ownerId, r._count._all]));
 
   const byLawyer: LawyerOutput[] = Array.from(userIds)
+    .filter(uid => ownedByOwner.has(uid) || closedByOwner.has(uid) || receivedByOwner.has(uid))
     .map((uid) => ({
       userId: uid,
       name: userNameById.get(uid) ?? uid,
@@ -240,9 +212,9 @@ export async function getReportData(period: ReportPeriod, access: ReportAccess =
     .sort((a, b) => b.receivedAmount - a.receivedAmount || b.ownedCount - a.ownedCount);
 
   // 客户应收：FeeEntry RECEIVABLE / RECEIVED 按 matter.primaryClient 聚合
-  const fees = await prisma.feeEntry.findMany({
+  const fees = facts || !access.canFinance ? [] : await prisma.feeEntry.findMany({
     where: {
-      type: { in: ["RECEIVABLE", "RECEIVED"] },
+      type: { in: ["RECEIVABLE", "RECEIVED"] }, moneyKind: "LAWYER_FEE",
       confirmState: "CONFIRMED",
       occurredAt: { gte: period.start, lt: period.end },
       matter: { deletedAt: null, AND: [access.finance] }
@@ -263,7 +235,7 @@ export async function getReportData(period: ReportPeriod, access: ReportAccess =
         name: c.name,
         receivable: 0,
         received: 0,
-        balance: 0
+        overdue: 0, balance: 0
       });
     }
     const row = byClient.get(c.id)!;
@@ -271,48 +243,35 @@ export async function getReportData(period: ReportPeriod, access: ReportAccess =
     if (f.type === "RECEIVED") row.received += Number(f.amount);
   }
   for (const row of byClient.values()) row.balance = row.receivable - row.received;
-  if(facts) {
-    byClient.clear();
-    // 当前应收余额与本期新增应收不同；余额必须按有效核销计算。
-    for(const r of facts.receivables.filter(r=>r.moneyKind==='LAWYER_FEE')) {
-      const c=r.matter.primaryClient;if(!c)continue;
-      const row=byClient.get(c.id)??{clientId:c.id,name:c.name,receivable:0,received:0,balance:0};
-      row.receivable+=r.effectiveAmount.toNumber();row.received+=r.settledAmount.toNumber();row.balance+=r.outstanding.toNumber();byClient.set(c.id,row);
-    }
-  }
-  const byClientReceivable = Array.from(byClient.values()).sort(
-    (a, b) => b.balance - a.balance
-  );
+  const { clients: balances, ...business } = summarizeBusiness(facts, period, users, byLawyer, currentByOwner);
+  const byClientReceivable = facts ? balances : Array.from(byClient.values()).sort((a, b) => b.balance - a.balance);
 
-  // v1.x P0-1 第三步：客户来源渠道分布（存量口径）
-  const clientSourceRaw = await prisma.client.groupBy({
-    by: ["source"],
-    where: { deletedAt: null },
-    _count: { _all: true }
+  // 主客户和共同客户均纳入，按客户与案件配对去重。仅统计授权案件关联的客户。
+  const clients = await prisma.client.findMany({
+    where: { deletedAt: null, OR: [{ matters: { some: access.matters } }, { matterLinks: { some: { matter: access.matters } } }] },
+    select: {
+      source: true,
+      matters: { where: access.matters, select: { id: true } },
+      matterLinks: { where: { matter: access.matters }, select: { matterId: true } }
+    }
   });
-  const clientMatterRaw = await prisma.matterClient.groupBy({ by: ["clientId"], _count: { _all: true } });
-  const matterCountByClient = new Map(clientMatterRaw.map(r => [r.clientId, r._count._all]));
-  const allClients = await prisma.client.findMany({ where: { deletedAt: null }, select: { id: true, source: true } });
-  const intakeBySource = new Map<string, number>();
-  for (const c of allClients) {
-    const key = c.source?.trim() || "未记录";
-    intakeBySource.set(key, (intakeBySource.get(key) ?? 0) + (matterCountByClient.get(c.id) ?? 0));
+  const sources = new Map<string, ClientSourceBreakdown>();
+  for (const c of clients) {
+    const source = c.source?.trim() || "未记录";
+    const row = sources.get(source) ?? { source, count: 0, intakeCount: 0 };
+    row.count++;
+    row.intakeCount += new Set([...c.matters.map(m => m.id), ...c.matterLinks.map(m => m.matterId)]).size;
+    sources.set(source, row);
   }
-  const byClientSource: ClientSourceBreakdown[] = clientSourceRaw
-    .map(r => ({
-      source: r.source?.trim() || "未记录",
-      count: r._count._all,
-      intakeCount: intakeBySource.get(r.source?.trim() || "未记录") ?? 0
-    }))
-    .sort((a, b) => b.count - a.count);
+  const byClientSource = [...sources.values()].sort((a, b) => b.count - a.count);
 
   return {
-    financeReady:Boolean(facts),
+    canFinance: access.canFinance,
+    business,
+    financeReady: Boolean(facts),
+    receiptMonths: facts ? receiptMonths(facts, period) : [],
     period,
-    kpis: { newIntake, inProgress, closed, archived, archiveRate },
-    byCategory,
-    byLawyer,
-    byClientReceivable,
-    byClientSource
+    kpis: { newIntake, inProgress, closed, archived, archivedOfClosed, archiveRate },
+    byCategory, byLawyer, byClientReceivable, byClientSource
   };
 }

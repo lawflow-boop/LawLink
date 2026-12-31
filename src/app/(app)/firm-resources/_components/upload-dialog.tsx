@@ -44,14 +44,17 @@ const NONE_VALUE = "__none__";
 type ExistingFile = {
   id: string;
   name: string;
+  category: FirmFileCategory;
   hasNewerVersion: boolean;
 };
 
 export function UploadDialog({
   open,
   onOpenChange,
+  initialCategory = "CONTRACT",
   existingFiles
 }: {
+  initialCategory?: FirmFileCategory;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   existingFiles: ExistingFile[];
@@ -61,7 +64,7 @@ export function UploadDialog({
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [category, setCategory] = useState<FirmFileCategory>("CONTRACT");
+  const [category, setCategory] = useState<FirmFileCategory>(initialCategory);
   const [tags, setTags] = useState("");
   const [supersedesId, setSupersedesId] = useState<string>(NONE_VALUE);
   const [isPending, startTransition] = useTransition();
@@ -70,7 +73,7 @@ export function UploadDialog({
     setFile(null);
     setName("");
     setDescription("");
-    setCategory("CONTRACT");
+    setCategory(initialCategory);
     setTags("");
     setSupersedesId(NONE_VALUE);
     if (fileRef.current) fileRef.current.value = "";
@@ -118,7 +121,7 @@ export function UploadDialog({
 
   // 可被替代的旧版：仅显示同分类且没有更新版本的
   const replaceableFiles = existingFiles.filter(
-    (f) => !f.hasNewerVersion
+    (f) => f.category === category && !f.hasNewerVersion
   );
 
   return (
@@ -165,7 +168,10 @@ export function UploadDialog({
               <Label className="text-[11px]">分类 *</Label>
               <Select
                 value={category}
-                onValueChange={(v) => setCategory(v as FirmFileCategory)}
+                onValueChange={(v) => {
+                  setCategory(v as FirmFileCategory);
+                  setSupersedesId(NONE_VALUE);
+                }}
               >
                 <SelectTrigger className="mt-1 h-9 text-xs">
                   <SelectValue />

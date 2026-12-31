@@ -52,12 +52,14 @@ export async function notifyRoleApprovers(input: ApprovalNotificationInput) {
     return;
   }
   if (input.refType !== "ExternalContact") throw new ActionError("审批事项未配置，无法确定审批人员");
+  const roles = Array.from(new Set(input.roles));
   const users = await prisma.user.findMany({
     where: {
       active: true,
       OR: [
         { managerAuthorized: true },
-        { role: { in: Array.from(new Set(input.roles)) } }
+        { role: "CUSTOM", roleDefinition: { active: true, permissions: { some: { permissionKey: "contacts.review", scope: "ALL" } } } },
+        ...(roles.length ? [{ role: { in: roles } }] : [])
       ]
     },
     select: { id: true }

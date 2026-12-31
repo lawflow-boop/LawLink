@@ -4,6 +4,8 @@
  * （每行「YYYY-MM-DD 名称」，调休上班日行尾加 /调休）。仅超级管理员可保存。
  */
 import { useState, useTransition } from "react";
+import { holidayImport } from "@/lib/calendar/holiday-import";
+import { shDayKey } from "@/lib/ui/sh-time";
 import { CalendarDays, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -17,6 +19,11 @@ export type HolidayRow = { id: string; date: Date; name: string; kind: string };
 export function HolidayCard({ year, rows, canEdit }: { year: number; rows: HolidayRow[]; canEdit: boolean }) {
   const [text, setText] = useState("");
   const [isPending, startTransition] = useTransition();
+
+  const plan = holidayImport(year);
+  const existing = new Map(rows.map(r => [shDayKey(r.date),r.kind]));
+  const missing = plan?.entries.filter(e => !existing.has(e.date)) ?? [];
+  const conflicts = plan?.entries.filter(e => existing.has(e.date) && existing.get(e.date)!==e.kind) ?? [];
 
   function parseLines(raw: string): { entries: { date: string; name: string; kind: "HOLIDAY" | "WORKDAY" }[]; error?: string } {
     const entries: { date: string; name: string; kind: "HOLIDAY" | "WORKDAY" }[] = [];
@@ -34,6 +41,10 @@ export function HolidayCard({ year, rows, canEdit }: { year: number; rows: Holid
     const { entries, error } = parseLines(text);
     if (error) {
       toast.error("格式有误", { description: error });
+      return;
+    }
+    if (entries.some(e => !e.date.startsWith(year+"-"))) {
+      toast.error(`请只录入 ${year} 年的日期`);
       return;
     }
     if (entries.length === 0) {
@@ -61,9 +72,16 @@ export function HolidayCard({ year, rows, canEdit }: { year: number; rows: Holid
         <span className="t-xs t-mute">届满日顺延依据（民诉法第八十五条第三款）</span>
       </div>
       <div className="panel-body" style={{ paddingTop: 8 }}>
+        {plan && <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+          <a href={plan.source} target="_blank" rel="noreferrer" className="underline">核对国务院办公厅年度通知</a>
+          <span>尚缺 {missing.length} 天</span>
+          {conflicts.length>0 && <span className="text-destructive">与通知不一致，请核对 {conflicts.map(e=>e.date).join("、")}</span>}
+          {canEdit && missing.length>0 && <Button size="sm" variant="outline" disabled={isPending || !!text.trim()}
+            onClick={()=>setText(missing.map(e=>e.date+" "+e.name+(e.kind==="WORKDAY"?" /调休":"")).join("\n"))}>填入缺少的日期</Button>}
+        </div>}
         {rows.length === 0 ? (
           <p className="t-xs t-mute" style={{ lineHeight: 1.7, marginBottom: 8 }}>
-            尚未录入 {year} 年安排。未录入时期限届满日保持「请人工核对顺延」提示；每年国务院通知发布后录入一次（几分钟），系统将自动把落在休假日的届满日顺延到下一工作日并在依据栏标注。
+            尚未录入 {year} 年安排。请人工核对节假日和调休。保存后请另行复核既有期限。
           </p>
         ) : (
           <div className="t-xs" style={{ marginBottom: 8, display: "flex", flexWrap: "wrap", gap: 4 }}>
@@ -77,6 +95,7 @@ export function HolidayCard({ year, rows, canEdit }: { year: number; rows: Holid
         {canEdit ? (
           <>
             <Textarea
+              aria-label={`${year} 年批量录入放假与调休安排`}
               value={text}
               onChange={(e) => setText(e.target.value)}
               rows={4}

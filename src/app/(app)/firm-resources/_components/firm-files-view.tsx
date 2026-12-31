@@ -8,6 +8,7 @@ import type { FirmFileCategory } from "@prisma/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { deleteFirmFile } from "@/server/firm-files/actions";
+import { FIRM_DOC_CATEGORIES } from "@/lib/firm-file-filters";
 import { cn, formatDate } from "@/lib/utils";
 import { UploadDialog } from "./upload-dialog";
 import { PreviewDialog } from "./preview-dialog";
@@ -41,8 +42,6 @@ const CATEGORY_META: Record<FirmFileCategory, { label: string; color: string }> 
   OTHER_FIRM: { label: "其他", color: "#6C3FC5" }
 };
 
-/** 律所文书页展示的分类 */
-const FIRM_DOC_CATEGORIES: FirmFileCategory[] = ["CONTRACT", "LETTER", "LICENSE", "OTHER_FIRM"];
 /** 旧分类（兼容已有数据） */
 const LEGACY_CATEGORIES: FirmFileCategory[] = ["POLICY", "GUIDE", "TEMPLATE", "REFERENCE"];
 
@@ -167,13 +166,21 @@ export function FirmFilesView({
 
       {/* 筛选条 */}
       <div className="space-y-3">
-        {!hideCategoryNav && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <Segmented
-            items={[{ key: "ALL", label: "全部", count: files.length }, ...activeCategories.map((c) => ({ key: c as string, label: CATEGORY_META[c].label, count: counts[c] }))]}
-            value={currentCategory ?? "ALL"}
-            onChange={(k) => navigate({ category: k === "ALL" ? undefined : (k as typeof activeCategories[number]) })}
-          />
+          {!hideCategoryNav && (
+            <Segmented
+              items={[
+                { key: "ALL", label: "全部", count: currentCategory ? undefined : files.length },
+                ...activeCategories.map((c) => ({
+                  key: c as string,
+                  label: CATEGORY_META[c].label,
+                  count: currentCategory && currentCategory !== c ? undefined : counts[c]
+                }))
+              ]}
+              value={currentCategory ?? "ALL"}
+              onChange={(k) => navigate({ category: k === "ALL" ? undefined : k })}
+            />
+          )}
           <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
             <input
               type="checkbox"
@@ -186,7 +193,6 @@ export function FirmFilesView({
             包含旧版
           </label>
         </div>
-        )}
 
         <form onSubmit={handleSearch} className="flex items-center gap-1.5">
           <div className="relative flex-1 max-w-md">
@@ -200,6 +206,7 @@ export function FirmFilesView({
             {currentSearch && (
               <button
                 type="button"
+                aria-label="清空搜索"
                 onClick={() => {
                   setSearch("");
                   navigate({ q: undefined });
@@ -229,7 +236,7 @@ export function FirmFilesView({
           </p>
         </div>
       ) : (
-        <ul className="flex flex-col gap-2">
+        <ul className="card oa-library">
           {files.map((f) => {
             const meta = CATEGORY_META[f.category];
             return (
@@ -337,6 +344,8 @@ export function FirmFilesView({
 
       {canUpload && (
         <UploadDialog
+          key={currentCategory ?? "ALL"}
+          initialCategory={currentCategory}
           open={uploadOpen}
           onOpenChange={setUploadOpen}
           existingFiles={files}

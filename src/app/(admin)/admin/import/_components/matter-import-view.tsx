@@ -13,7 +13,7 @@ import {
 } from "@/server/imports/actions";
 import { actionErrorMessage } from "@/lib/action-error";
 
-export function MatterImportView() {
+export function MatterImportView({ previewOnly }: { previewOnly: boolean }) {
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [fileName, setFileName] = useState<string>("");
@@ -73,9 +73,8 @@ export function MatterImportView() {
           <h2 className="text-[14px] font-semibold">案件批量导入</h2>
         </header>
         <p className="mb-4 text-[12px] text-muted-foreground">
-          下载 Excel 模板填写后上传 → 预览校验（有误的行会标红，仅导入无误行）→ 确认导入。
-          每行将创建客户（按名称+证件号查重）、案件（自动编号 + 所内案号 + 主办）、当事人（驱动利益冲突），
-          「办理中」的案件按类型自动生成首程序。
+          下载 Excel 模板，填写后上传。系统会标出有误的行。
+          {previewOnly ? "预览不会创建客户或案件。" : "确认后仅导入校验通过的行，并按案件类型生成首个程序。"}
         </p>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -108,7 +107,7 @@ export function MatterImportView() {
             <h3 className="text-[14px] font-medium">
               预览
               <span className="ml-2 text-[12px] font-normal text-muted-foreground">
-                共 {preview.total} 行 · 可导入{" "}
+                共 {preview.total} 行 · 校验通过{" "}
                 <span className="text-[var(--green)]">{preview.validCount}</span> · 有误{" "}
                 <span className={preview.total - preview.validCount > 0 ? "text-destructive" : ""}>
                   {preview.total - preview.validCount}
@@ -119,10 +118,10 @@ export function MatterImportView() {
               <Button variant="ghost" size="sm" onClick={reset}>
                 取消
               </Button>
-              <Button size="sm" onClick={doImport} disabled={importing || preview.validCount === 0} className="gap-1.5">
+              {!previewOnly && <Button size="sm" onClick={doImport} disabled={importing || preview.validCount === 0} className="gap-1.5">
                 {importing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 确认导入 {preview.validCount} 行
-              </Button>
+              </Button>}
             </div>
           </header>
 
