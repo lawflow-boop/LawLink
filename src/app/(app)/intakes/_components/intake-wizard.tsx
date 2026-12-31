@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 新建收案（墨案 05 效果图：右侧抽屉 + 四步连续表单）。
+ * 新建收案（设计稿 05：右侧抽屉 + 四步连续表单）。
  *
  * 业务逻辑完整沿用原收案登记表单（v0.30–v1.x）：
  * 类别决定表单结构（诉讼仲裁 / 非诉专项 / 顾问）、程序→诉讼地位与机构联动、
@@ -10,6 +10,7 @@
  */
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useForm, useFieldArray, FormProvider, useWatch, type FieldErrors, type FieldPath } from "react-hook-form";
+import type { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -176,7 +177,7 @@ export function IntakeWizard({
   const [aiRecSituation, setAiRecSituation] = useState<{ category: MatterCategory; text: string } | null>(null);
   const [aiManualOpen, setAiManualOpen] = useState(false);
 
-  const methods = useForm<IntakeCreateInput>({
+  const methods = useForm<z.input<typeof intakeCreateSchema>, unknown, IntakeCreateInput>({
     resolver: zodResolver(intakeCreateSchema),
     defaultValues: { ...freshDefaults(), ownerUserId: session?.user?.id ?? "", ...editing?.values }
   });
@@ -424,7 +425,7 @@ export function IntakeWizard({
     startTransition(() => performSubmit(payload));
   }
 
-  function onInvalid(formErrors: FieldErrors<IntakeCreateInput>) {
+  function onInvalid(formErrors: FieldErrors<z.input<typeof intakeCreateSchema>>) {
     const keys = Object.keys(formErrors);
     const stepOf = (k: string) => (k === "parties" || k === "ourStanding" || k.startsWith("client") || k.startsWith("contact") ? 1 : k.startsWith("fee") || k === "contingencyTerms" || k.includes("UserId") || k === "coUserIds" ? 2 : 0);
     if (keys.length) setStep(Math.min(...keys.map(stepOf)));

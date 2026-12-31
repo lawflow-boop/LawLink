@@ -1,6 +1,6 @@
 "use client";
 
-/** 墨案 02 / 08：近 6 个月实收（teal 面积）与应收（灰虚线） */
+/** 设计稿 02 / 08：近 6 个月实收（teal 面积）与应收（灰虚线） */
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from "recharts";
 import { LineChart as LineChartIcon } from "lucide-react";
 

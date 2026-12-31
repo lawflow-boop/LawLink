@@ -23,7 +23,7 @@ import { AddTaskDialog } from "./add-task-dialog";
 import { matterHref } from "@/lib/matters/route";
 import { SH_TZ, civilFromKey, civilKey, shDayKey, shDaysFromToday, shParts, shTime, shTodayCivil } from "@/lib/ui/sh-time";
 
-/* 墨案 09：事件配色——开庭蓝、法定期限红、所内提醒琥珀、任务 teal */
+/* 设计稿 09：事件配色——开庭蓝、法定期限红、所内提醒琥珀、任务 teal */
 const TYPE_META = {
   hearing: { icon: Gavel, label: "开庭", color: "#1E56C8" },
   deadline: { icon: AlertTriangle, label: "期限", color: "#B42318" },

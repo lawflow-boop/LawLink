@@ -303,7 +303,7 @@ const notes = await prisma.notification.findMany({ where: { createdAt: { gte: st
 - **未验证**：多用户并发下的事务行为（Serializable 冲突重试、advisory lock 竞争）——需压测环境。
 - **部分验证**：P1-1(a) 的 compose 非法经叶森实跑 `docker compose config` 确认；(b) 的镜像内容基于 Dockerfile 静态阅读，**未实际构建镜像跑一次备份**，修复前建议实测。
 - **未审**：AI 与元典外发的提示词注入面、OCR 结果可信度边界、短信取件对具体法院平台的兼容性（无真实样本）。
-- **未审**：`src/components/` 的 UI 层一致性（v4 墨案重建属另一条线）。
+- **未审**：`src/components/` 的 UI 层一致性（v4 界面重建属另一条线）。
 
 ---
 

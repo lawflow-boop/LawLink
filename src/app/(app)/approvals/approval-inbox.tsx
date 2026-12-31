@@ -8,7 +8,7 @@ import { AlertTriangle, BookOpenCheck, ChevronRight, Clock3, FileCheck2, FileTex
 import { ACTION_LABELS } from "@/lib/approvals/rules";
 import { actionErrorMessage } from "@/lib/action-error";
 
-/* 墨案 07：审批列表案卷脊——执行环节 teal、待审批琥珀、已批准绿、驳回红、归档金线 */
+/* 设计稿 07：审批列表案卷脊——执行环节 teal、待审批琥珀、已批准绿、驳回红、归档金线 */
 const ACTION_TONE: Record<string, string> = {
   INTAKE_APPROVE: "amber",
   DOCUMENT_APPROVE: "violet",
@@ -128,7 +128,7 @@ export function ApprovalInbox({ data, initialSelection }: { data: Data; initialS
     && detail.archiveReview.verificationIds.every((id) => verified.has(id))
     && (!detail.archiveReview.hasExceptions || (exceptionApproved && !!note.trim())));
 
-  /* 墨案 07：状态徽章（执行环节 teal，批准绿，驳回红仅终态） */
+  /* 设计稿 07：状态徽章（执行环节 teal，批准绿，驳回红仅终态） */
   function rowStatus(r: Data["rows"][number]): { cls: string; text: string; spine: string } {
     if (r.task === "issue") return { cls: "b-teal", text: "待开票", spine: "teal" };
     if (r.task === "stamp") return { cls: "b-teal", text: "待盖章回填", spine: "teal" };

@@ -5,7 +5,7 @@
 @tailwind utilities;
 
 @layer base {
-  /* 原生 select 统一为墨案输入框外观（审查 2026-09-14：管理后台稠密表单保留原生控件，但外观与 Select 一致） */
+  /* 原生 select 统一为标准输入框外观（审查 2026-09-14：管理后台稠密表单保留原生控件，但外观与 Select 一致） */
   select {
     appearance: none;
     -webkit-appearance: none;
@@ -25,7 +25,7 @@
   select:disabled { opacity: 0.55; cursor: not-allowed; }
 
   :root {
-    /* v4 墨案：shadcn 语义变量全部映射为 docs/mockup/v4/design-system.css 色值 */
+    /* v4：shadcn 语义变量全部映射为 docs/mockup/v4/design-system.css 色值 */
     --background: 150 8% 95%;          /* bg-canvas #F2F4F3 */
     --foreground: 211 53% 10%;         /* t-primary #0C1927 */
 
@@ -91,7 +91,7 @@
     /* 抽屉/侧滑面板专用（Ionic 的 iOS 曲线）：位移主导的动效用它更贴手 */
     --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
-    /* 状态色（墨案语义色） */
+    /* 状态色（语义色） */
     --status-green: 146 66% 30%;       /* #1A7F45 */
     --status-green-bg: 135 33% 93%;    /* #E7F3EA */
     --status-orange: 39 86% 32%;       /* amber #96650B */
@@ -134,7 +134,7 @@
 @layer components {
   /* 卡片 */
   .ll-surface {
-    /* = 墨案 .card */
+    /* = .card */
     background: var(--bg-card);
     border: 1px solid var(--bd-hair);
     border-radius: var(--r-lg);
@@ -232,7 +232,7 @@
   }
 
   .ll-panel-head {
-    /* = 墨案 .panel-head */
+    /* = .panel-head */
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -423,7 +423,7 @@
   }
 
   .ll-page-title {
-    /* 墨案 03 效果图 ph-title：22px / 700 / 负字距 */
+    /* 设计稿 03 ph-title：22px / 700 / 负字距 */
     font-size: 22px;
     font-weight: 700;
     letter-spacing: -0.02em;
@@ -468,7 +468,7 @@
   }
 
   .ll-seg-active {
-    /* 墨案 .seg.active：白底浮起，不用 teal（teal 只属于主操作） */
+    /* .seg.active：白底浮起，不用 teal（teal 只属于主操作） */
     background: #fff;
     color: var(--t-primary);
     box-shadow: 0 1px 2px rgba(12,25,39,0.08), 0 0 0 1px var(--bd-subtle);
@@ -566,7 +566,7 @@
 }
 
 /* ============================================================
- * v4「墨案」签名组件（docs/mockup/v4，实施基准见 P1 方案第七节）
+ * v4 签名组件（docs/mockup/v4，实施基准见 P1 方案第七节）
  * 配色纪律：teal 仅品牌/主操作；blue 进行中；green 完成终态；
  * red 仅风险/阻断；bronze 仅归档/结案。
  * ============================================================ */
@@ -596,7 +596,7 @@
 
 
 /* ============================================================
- * 墨案全局排版基线（docs/mockup/v4）：13.5px 高密度、负字距、
+ * 全局排版基线（docs/mockup/v4）：13.5px 高密度、负字距、
  * 数字等宽特性——整站观感的底层变化（外壳已由侧栏/顶栏承载）。
  * ============================================================ */
 body {

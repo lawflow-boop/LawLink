@@ -207,7 +207,7 @@ export default async function MatterDetailPage({ params }: PageProps) {
   const conflictReview=await readMatterReview(prisma,matter.id);
   return (
     <>
-      {/* 墨案 04 页面骨架由 MatterDetailTabs 统一承载：
+      {/* 设计稿 04 页面骨架由 MatterDetailTabs 统一承载：
           上下文头 → 信号条 → 程序链卡 → 三栏工作区（环节导航 / 工作区 / 辅助栏） */}
       <MatterDetailTabs
         responsibilityNode={<WorkResponsibilityPanel data={await getWorkBoard({matterId:matter.id})} matterId={matter.id}/>}

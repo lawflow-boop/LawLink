@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 墨案侧栏（docs/mockup/v4 02–10 页 .sidebar）：
+ * 侧栏（docs/mockup/v4 02–10 页 .sidebar）：
  * 品牌（律所名 + LawLink）/ 工作区·业务·知识·资料 四段导航（带计数）/ 底部用户卡。
  * 计数经 getNavCounts 按当前账号权限异步获取，失败不显示；路由切换后刷新。
  */

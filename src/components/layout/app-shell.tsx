@@ -32,7 +32,7 @@ export function AppShell({
         <div className="md:pl-[228px]">
           <Topbar onMobileMenuToggle={() => setMobileNavOpen(true)} userAvatar={userAvatar ?? null} />
           {banner}
-          {/* 墨案 .content：20px 24px 48px，最宽 1440 */}
+          {/* .content：20px 24px 48px，最宽 1440 */}
           <main className="mx-auto w-full max-w-[1440px] px-4 pb-12 pt-5 sm:px-6">{children}</main>
         </div>
         <ToolsDialog open={toolsOpen} onOpenChange={setToolsOpen} />

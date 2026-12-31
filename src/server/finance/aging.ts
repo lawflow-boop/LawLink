@@ -3,7 +3,7 @@ import { getFinanceFacts } from "./facts";
 import { agingFromFacts } from "./facts-aging";
 
 /**
- * 墨案 08「应收账龄 / 逾期未回款」：基于应收（Receivable）未核销余额，按到期日分档。
+ * 设计稿 08「应收账龄 / 逾期未回款」：基于应收（Receivable）未核销余额，按到期日分档。
  * 只读查询，按财务可见范围过滤；金额口径 = amount - settledAmount。
  */
 import { prisma } from "@/lib/prisma";

@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 
 const TYPE_LABEL: Record<string, string> = { RECEIVABLE: "应收", RECEIVED: "实收", REFUND: "退款/冲正", COST: "支出", COMMISSION: "分成" };
 
-/** 墨案 08「导出流水」：按财务可见范围导出收付流水 CSV；需财务查看 + 报表导出权限，写审计 */
+/** 设计稿 08「导出流水」：按财务可见范围导出收付流水 CSV；需财务查看 + 报表导出权限，写审计 */
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user) return NextResponse.json({ error: "未登录" }, { status: 401 });

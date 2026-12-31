@@ -2,7 +2,7 @@
 
 /**
  * 单选字段：选项 ≤ threshold（默认 5）平铺为 chip，一眼可选；超过则收为下拉，避免一屏被按钮占满。
- * chip 样式沿用所在作用域的 `.chip-set / .chip`（墨案 05 收案抽屉）。
+ * chip 样式沿用所在作用域的 `.chip-set / .chip`（设计稿 05 收案抽屉）。
  */
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";

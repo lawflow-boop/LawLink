@@ -1,6 +1,6 @@
 "use client";
 
-/** 墨案 10 客户详情的交互零件：疑似重复横幅 + 合并向导、添加联系人 */
+/** 设计稿 10 客户详情的交互零件：疑似重复横幅 + 合并向导、添加联系人 */
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";

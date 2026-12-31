@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useForm, useFieldArray, useWatch } from "react-hook-form";
+import type { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 import { Plus, X, Loader2, Trash2, Star, Sparkles, Search } from "lucide-react";
@@ -81,7 +82,7 @@ export function ClientSheet({ open, onOpenChange, editingClient }: Props) {
     setValue,
     reset,
     formState: { errors }
-  } = useForm<ClientCreateInput>({
+  } = useForm<z.input<typeof clientCreateSchema>, unknown, ClientCreateInput>({
     resolver: zodResolver(clientCreateSchema),
     defaultValues: emptyDefaults
   });

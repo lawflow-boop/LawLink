@@ -1,12 +1,12 @@
 # LawLink UI 设计规范
 
-> 当前执行版本：v4.0（墨案设计语言 · 高密度浅色工作台）
+> 当前执行版本：v4.0（界面设计规范 · 高密度浅色工作台）
 > 最后更新：2026-09-13
-> 状态：v4.0 在 v3.4 基础上叠加墨案视觉层，已随改进报告 v5 的 P0–P2 功能批次落地（检查点 016eac5）；v3.4 降为历史规范；下方 v0.2 暗色规范仅作历史记录。
+> 状态：v4.0 在 v3.4 基础上叠加新版视觉层，已随改进报告 v5 的 P0–P2 功能批次落地（检查点 016eac5）；v3.4 降为历史规范；下方 v0.2 暗色规范仅作历史记录。
 
 ---
 
-## v4.0 墨案设计语言（执行版）
+## v4.0 界面设计规范（执行版）
 
 > 效果图定稿：`docs/mockup/v4/`（13 张页面 + `design-system.css` + README）。
 > 实施载体：`src/app/moan.css`（token 与组件类，由 `globals.css` 引入）+ 页面内 Tailwind 类。
@@ -41,10 +41,10 @@ UI 改动后照旧执行：`npm run lint / typecheck / prisma:validate / build`�
 
 ### 五、按效果图全面重建（2026-09-13 起）
 
-016eac5 检查点只把 token 与少数页面移植到墨案，原子组件与多数页面仍是 v3 视觉。自 2026-09-13 起按 `docs/UI-V4-REBUILD-PLAN.md` 全面重建：
+016eac5 检查点只把 token 与少数页面移植到新版界面，原子组件与多数页面仍是 v3 视觉。自 2026-09-13 起按 `docs/UI-V4-REBUILD-PLAN.md` 全面重建：
 
 - **效果图即验收基准**：有效果图的页面以 `output/mockup-v4/*.png` 在 1440 宽并排比对，布局、层级、组件形态须与效果图一致，而非"在旧页面上换色"。
-- **原子层统一墨案**：`src/components/ui/` 的 Button/Badge/Input/Select/Tabs/Table/Card/Dialog/Sheet 等直接使用墨案 token（`moan.css` 变量），不再保留 v3 硬编码色值；shadcn hsl 变量同步映射为墨案色值。
+- **统一原子组件样式**：`src/components/ui/` 的 Button/Badge/Input/Select/Tabs/Table/Card/Dialog/Sheet 等直接使用设计变量（`moan.css` 变量），不再保留 v3 硬编码色值；shadcn hsl 变量同步映射为标准色值。
 - **patterns 统一母版**：页面骨架与签名母版集中在 `src/components/patterns/`（清单见重建方案），页面不得再各自手写同类结构。
 - 效果图未覆盖的页面按 DataIndex（03/08 号）、MatterWorkspace（04 号）、TransactionForm（05 号）、宽幅审阅（07 号）四种范式补全。
 

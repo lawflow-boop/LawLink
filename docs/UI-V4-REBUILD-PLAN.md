@@ -1,4 +1,4 @@
-# LawLink v4「墨案」UI 按效果图全面重建方案
+# LawLink v4 UI 按效果图全面重建方案
 
 > 状态：2026-09-13 叶森批准执行
 > 分支：`ui/v4-rebuild`（起点 22fa4f5 = zcode 在途改动检查点；原始 patch 另存 `backups/zcode-v4-wip-20260913.patch`）
@@ -25,7 +25,7 @@
 
 | 层 | 文件 | 要求 |
 |---|---|---|
-| token | `src/app/moan.css`、`src/app/globals.css` | shadcn hsl 变量映射为墨案色值 |
+| token | `src/app/moan.css`、`src/app/globals.css` | shadcn hsl 变量映射为标准色值 |
 | 原子 | `src/components/ui/*` | button（primary/secondary/ghost/danger/approve，28/34/40）、badge（teal/blue/green/amber/red/violet/slate/bronze/outline）、input/select/textarea、tabs（下划线+分段）、table、card、dialog/sheet、checkbox/switch/tooltip/popover |
 | 模式 | `src/components/patterns/*` | PageHeader、Panel、SegmentedNav、ListToolbar、FilterChip、EmptyState、KpiTile、StatusBadge、Timeline、SourceChip、SpineRow、RiskLadder、ProcedureChain、ReviewSeal |
 | 壳层 | `src/components/layout/*` | 侧栏（律所名 + 工作区/业务/知识/资料分组 + 计数 + 底部用户卡）、顶栏（⌘K 搜索、通知、按页主操作、用户菜单）、管理后台深墨"系统管理模式"横幅 |
@@ -73,10 +73,10 @@
 
 | 批次 | 内容 |
 |---|---|
-| 基础层 | 墨案 token 映射、原子组件、patterns/moan、moan-pages.css（按效果图 `<style>` 作用域化） |
+| 基础层 | 设计变量映射、原子组件、patterns/moan、moan-pages.css（按效果图 `<style>` 作用域化） |
 | 01–12 | 登录、案件详情、审批、冲突检索、收案、案件列表、工作台、财务、日程、客户（详情+列表）、全局搜索、期限规则库 |
 | 阶段四 | 无效果图业务页与管理后台统一页头（PageHeader / AdminPageHeader）；收案详情改工作台布局 |
-| 阶段五 | 390 宽横向溢出修复、分段/页签窄屏滚动、零散非墨案色值 |
+| 阶段五 | 390 宽横向溢出修复、分段/页签窄屏滚动、零散的非标准色值 |
 
 ### 效果图元素的如实处理（不做假功能）
 

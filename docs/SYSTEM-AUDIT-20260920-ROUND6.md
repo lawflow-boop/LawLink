@@ -288,7 +288,7 @@ volumes:
 - **未验证**：多用户并发下的事务行为（Serializable 冲突重试、advisory lock 竞争）——需要压测环境。
 - **未验证**：P1-4 的结论基于 Dockerfile / compose / 脚本的静态阅读，**没有实际构建镜像跑一次备份**。建议修复前先跑一次 `docker compose --profile full up` 实测确认。
 - **未审**：AI 与元典外发的提示词注入面、OCR 结果可信度边界、短信取件对具体法院平台的兼容性（无真实样本）。
-- **未审**：`src/components/` 下的 UI 层一致性（v4 墨案重建的验收属于另一条线）。
+- **未审**：`src/components/` 下的 UI 层一致性（v4 界面重建的验收属于另一条线）。
 
 ---
 

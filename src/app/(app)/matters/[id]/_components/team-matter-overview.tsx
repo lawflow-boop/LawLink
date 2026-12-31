@@ -13,7 +13,7 @@ const shortDate = (value: Date | null) => (value ? formatDate(new Date(value)).s
 const PROC_STATUS_LABEL: Record<string, string> = { NOT_STARTED: "未开始", IN_PROGRESS: "进行中", CONCLUDED: "已结", SUSPENDED: "中止" };
 
 /**
- * 团队只读视图（与案件详情同一套墨案版式：案卷头 + 程序栏 + 主栏/侧栏）。
+ * 团队只读视图（与案件详情同一套版式：案卷头 + 程序栏 + 主栏/侧栏）。
  * 只换外观，可见内容与权限不变：不加载财务与私有附件，业务操作按案件经办权限开放。
  */
 export async function TeamMatterOverview({ matter }: { matter: Matter }) {

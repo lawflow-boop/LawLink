@@ -109,7 +109,7 @@ export function AddProcedureSheet({
     setValue,
     reset,
     formState: { errors }
-  } = useForm<ProcedureCreateInput>({
+  } = useForm<z.input<typeof procedureCreateSchema>, unknown, ProcedureCreateInput>({
     resolver: zodResolver(procedureCreateSchema),
     defaultValues: {
       matterId,
@@ -294,9 +294,7 @@ export function AddProcedureSheet({
                   type="date"
                   {...register("acceptedAt")}
                   onChange={(e) => {
-                    // schema 接收 yyyy-MM-dd 字符串（内部 transform 成 Date），不能塞 Date 对象；
-                    // setValue 按 schema 输出类型（Date）约束，沿用 applyRule 的 cast 写法
-                    setValue("acceptedAt", (e.target.value || undefined) as unknown as Date, { shouldValidate: true });
+                    setValue("acceptedAt", e.target.value || undefined, { shouldValidate: true });
                   }}
                 />
               </Field>
@@ -374,7 +372,7 @@ export function AddDeadlineDialog({
     setValue,
     reset,
     formState: { errors }
-  } = useForm<DeadlineCreateInput>({
+  } = useForm<z.input<typeof deadlineCreateSchema>, unknown, DeadlineCreateInput>({
     resolver: zodResolver(deadlineCreateSchema),
     defaultValues: deadlineDefaults(defaultProcedureId)
   });
@@ -694,7 +692,7 @@ export function AddHearingDialog({
     reset,
     setValue,
     formState: { errors }
-  } = useForm<HearingFormValues>({
+  } = useForm<z.input<typeof hearingFormSchema>, unknown, HearingFormValues>({
     // startsAt 由 datetime-local 字符串 state 承载（+08:00 解析），不经 zod 的本地时区 coerce
     resolver: zodResolver(hearingFormSchema),
     defaultValues: {

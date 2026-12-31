@@ -56,7 +56,7 @@ function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
 }
 
 
-/** 墨案 03 效果图：分段导航计数（与列表同口径的可见性/范围过滤；不含搜索词） */
+/** 设计稿 03：分段导航计数（与列表同口径的可见性/范围过滤；不含搜索词） */
 export async function getMatterTabCounts(input: {
   scope?: string; teamId?: string; ownerId?: string; category?: string;
 } = {}) {
@@ -173,7 +173,7 @@ export async function listMatters(input: Partial<MatterListQuery> = {}) {
               take: 1,
               select: { startsAt: true }
             },
-            // 墨案 03：程序·阶段进度与最近期限（取最近一条未完成期限）
+            // 设计稿 03：程序·阶段进度与最近期限（取最近一条未完成期限）
             stages: {
               orderBy: { order: "asc" },
               select: { id: true, name: true, order: true, completedAt: true, status: true }
@@ -199,7 +199,7 @@ export async function listMatters(input: Partial<MatterListQuery> = {}) {
           take: 1,
           select: { id: true }
         },
-        // 墨案 03 列表「主办 / 协办」列：只取协办姓名用于展示
+        // 设计稿 03 列表「主办 / 协办」列：只取协办姓名用于展示
         members: {
           where: { role: "CO_LEAD" },
           take: 2,

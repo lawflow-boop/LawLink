@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 墨案顶栏（docs/mockup/v4 .topbar）：⌘K 搜索框 / 通知 / 按页主操作 / 用户胶囊。
+ * 顶栏（docs/mockup/v4 .topbar）：⌘K 搜索框 / 通知 / 按页主操作 / 用户胶囊。
  */
 import { useState } from "react";
 import Link from "next/link";

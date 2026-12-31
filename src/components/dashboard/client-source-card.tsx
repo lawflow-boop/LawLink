@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Users } from "lucide-react";
 
-/** 墨案 02：客户来源渠道分布（近 12 个月新建客户，P0-1 第三步） */
+/** 设计稿 02：客户来源渠道分布（近 12 个月新建客户，P0-1 第三步） */
 export function ClientSourceCard({ rows }: { rows: { source: string; count: number }[] }) {
   const total = rows.reduce((s, r) => s + r.count, 0);
   const top = rows.slice(0, 5);

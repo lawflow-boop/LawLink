@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 全局搜索（墨案 11 效果图 palette）。
+ * 全局搜索（设计稿 11 palette）。
  * 范围 chip 带计数、按类型分组、关键词高亮、材料页码 / 来源 chip / OCR 标识、
  * 「跳转案件」、键盘 ↑↓ 选择 · ↵ 打开 · Tab 切换范围；底部注明权限口径与识别失败数。
  * 数据与授权过滤全部在 server/search/actions.ts（候选逐条 canReadDocument）。

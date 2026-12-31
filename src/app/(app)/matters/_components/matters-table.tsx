@@ -37,7 +37,7 @@ export type MatterRow = Omit<Matter, "claimAmount"> & {
 
 type MetaColumn = "hearing" | "firmCaseNo";
 
-// 墨案 03 效果图列结构：案件/案由 · 委托方 · 案号 · 程序 · 主办 · 标的 · 开庭时间 · 状态
+// 设计稿 03列结构：案件/案由 · 委托方 · 案号 · 程序 · 主办 · 标的 · 开庭时间 · 状态
 const MATTER_ROW_GRID =
   "grid gap-x-3 gap-y-2 lg:grid-cols-[minmax(15rem,1.45fr)_9rem_minmax(9rem,1fr)_6.5rem_6rem_6rem_8rem_5.5rem] lg:items-center";
 const MATTER_ROW_GRID_WITH_INTAKE =
@@ -57,7 +57,7 @@ export function CaseListHeader({
 }) {
   const metaHeader = <div>{metaColumn === "firmCaseNo" ? "所内案号" : "开庭时间"}</div>;
 
-  // 与三种行栅格严格同列：默认 8 列（墨案 03 效果图）；收案/归档视图 6 列
+  // 与三种行栅格严格同列：默认 8 列（设计稿 03）；收案/归档视图 6 列
   return (
     <div
       className={cn(
@@ -123,7 +123,7 @@ export function MattersTable({
     );
   }
 
-  // 墨案 03 效果图：默认（办理中/全部）视图用效果图原始 DOM 渲染（table + spine td）
+  // 设计稿 03：默认（办理中/全部）视图用效果图原始 DOM 渲染（table + spine td）
   const isMockupView = !showIntakeDateColumn && !showArchiveDateColumn && metaColumn === "hearing";
   if (isMockupView) {
     return <MockupMattersTable items={items} />;
@@ -178,13 +178,13 @@ export function MattersTable({
   );
 }
 
-// 墨案状态点（moan.css token 值；StatusChip 需拼 alpha，故用 hex 字面值）
+// 状态点（moan.css token 值；StatusChip 需拼 alpha，故用 hex 字面值）
 const MATTER_STATUS_DOT: Record<MatterRow["status"], string> = {
   PENDING_ACCEPTANCE: "#96650B",
   IN_PROGRESS: "#1E56C8",
   ON_HOLD: "#98A3AD",
   CLOSED: "#1A7F45",
-  ARCHIVED: "#8A6B3E" // 墨案：归档=青铜金
+  ARCHIVED: "#8A6B3E" // 界面配色：归档=青铜金
 };
 
 // 通用卡片：供 MattersTable + IntakesTable 共用
@@ -261,7 +261,7 @@ export function CaseListCard({
     </DataCell>
   );
 
-  // 墨案案卷脊：状态色竖条（PENDING=amber / IN_PROGRESS=blue / ON_HOLD=slate / CLOSED=green / ARCHIVED=bronze）
+  // 案卷脊：状态色竖条（PENDING=amber / IN_PROGRESS=blue / ON_HOLD=slate / CLOSED=green / ARCHIVED=bronze）
   const spineColor =
     status.label === "已归档" ? "#8A6B3E" : accent;
 
@@ -399,7 +399,7 @@ export function CaseListCard({
   );
 }
 
-/** 墨案 03 效果图：人名列 = 圆形首字头像 + 姓名（plain 时仅姓名） */
+/** 设计稿 03：人名列 = 圆形首字头像 + 姓名（plain 时仅姓名） */
 function OwnerCell({ name, fallback, plain = false }: { name: string | null; fallback: string; plain?: boolean }) {
   const label = name ?? fallback;
   if (plain && !name) return <span className="text-[12px] text-muted-foreground/55">{fallback}</span>;
@@ -461,7 +461,7 @@ function StatusChip({ label, dot }: { label: string; dot: string }) {
   );
 }
 
-/* ============ 墨案 03 效果图：列表 DOM 原样移植（真 table + 案卷脊 + 阶段进度 + 期限胶囊） ============ */
+/* ============ 设计稿 03：列表 DOM 原样移植（真 table + 案卷脊 + 阶段进度 + 期限胶囊） ============ */
 const MOCKUP_STATUS_BADGE: Record<MatterRow["status"], string> = {
   PENDING_ACCEPTANCE: "b-amber",
   IN_PROGRESS: "b-blue",
@@ -493,7 +493,7 @@ const DEADLINE_SHORT: Record<string, string> = {
   CUSTOM: "期限"
 };
 
-/** 墨案 03 档案架表格：案卷脊挂在首格，整行可点进入案件 */
+/** 设计稿 03 档案架表格：案卷脊挂在首格，整行可点进入案件 */
 export function MockupMattersTable({ items, columns }: { items: MatterRow[]; columns?: MatterColumn[] }) {
   const router = useRouter();
   const show = (c: MatterColumn) => !columns || columns.includes(c);

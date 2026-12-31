@@ -5,7 +5,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  // 墨案 .btn：34px / 8px 圆角 / 550 字重 / 15px 图标；按压 0.985
+  // .btn：34px / 8px 圆角 / 550 字重 / 15px 图标；按压 0.985
   "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] border border-transparent text-[13px] font-[550] tracking-[-0.005em] ring-offset-background transition-[background-color,border-color,color,box-shadow,transform] duration-150 [transition-timing-function:var(--ease-out)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[rgba(0,123,127,0.22)] motion-reduce:transform-none motion-reduce:transition-colors disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-[15px] [&_svg]:shrink-0",
   {
     variants: {

@@ -1,9 +1,9 @@
 /* ============================================================
- * 「墨案」设计系统（docs/mockup/v4/design-system.css 移植）
+ * LawLink 设计系统（docs/mockup/v4/design-system.css 移植）
  * 仅组件类与 token；body/reset 已剥离以兼容 Tailwind 基线与主题切换。
  * ============================================================ */
 /* ============================================================
- * LawLink v4 设计系统 — 「墨案」设计语言
+ * LawLink v4 设计系统
  * Ink navy（案卷墨）+ LawLink Teal（连接）+ Bronze（归档金线）
  *
  * 设计概念：把案件当作"案卷"来呈现——
@@ -594,7 +594,7 @@ svg { display: block; }
 }
 
 /* ============================================================
- * 墨案 patterns（src/components/patterns/moan.tsx）共用类
+ * 跨页组件（src/components/patterns/moan.tsx）共用类
  * 取值来自 03/04/08 效果图页面级样式，抽成跨页母版。
  * ============================================================ */
 .mo-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }

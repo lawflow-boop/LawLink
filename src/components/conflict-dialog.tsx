@@ -77,7 +77,7 @@ type HitResult = {
 type SameNameClient = { clientId: string; name: string };
 type IdMatchedClient = { clientId: string; name: string; idNumber: string };
 
-// 墨案语义色（moan.css token 值；borderColor 需拼 alpha，故用 hex 字面值），与冲突检索页一致
+// 语义色（moan.css token 值；borderColor 需拼 alpha，故用 hex 字面值），与冲突检索页一致
 const severityStyle: Record<ConflictSeverity, { color: string; bg: string; label: string }> = {
   BLOCKING: { color: "#B42318", bg: "#FBECE9", label: "阻塞" },
   HIGH: { color: "#96650B", bg: "#FAF0DB", label: "高" },

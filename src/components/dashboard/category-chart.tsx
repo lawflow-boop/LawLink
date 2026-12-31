@@ -1,4 +1,4 @@
-/** 墨案 02：案件类型分布（环形图 + 图例），纯 SVG */
+/** 设计稿 02：案件类型分布（环形图 + 图例），纯 SVG */
 type CategoryItem = { name: string; value: number; code: string; color: string };
 
 const PALETTE = ["#007B7F", "#1E56C8", "#8A6B3E", "#96650B", "#6C3FC5", "#4A5560", "#1A7F45", "#B4BFB9"];

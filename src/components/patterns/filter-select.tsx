@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 墨案 03 页筛选按钮（.filter-btn）：未选时「标签 ⌄」，选中后 teal 底「标签 值 ×」。
+ * 设计稿 03 页筛选按钮（.filter-btn）：未选时「标签 ⌄」，选中后 teal 底「标签 值 ×」。
  * 值为 undefined/空串表示未筛选；清除按钮与菜单内「全部」等价。
  */
 import { ChevronDown } from "lucide-react";

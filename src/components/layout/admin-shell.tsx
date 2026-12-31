@@ -94,7 +94,7 @@ export function AdminShell({
   const initial = user.name.charAt(0) || "?";
 
   return (
-    // 墨案 12 效果图：管理壳沿用业务侧栏形态 + 顶部深墨「系统管理模式」横幅
+    // 设计稿 12：管理壳沿用业务侧栏形态 + 顶部深墨「系统管理模式」横幅
     <div className="mo-rules min-h-screen bg-[var(--bg-canvas)]">
       <aside className="sidebar fixed left-0 top-0 z-30 hidden w-[228px] md:flex" aria-label="管理后台导航">
         <div className="flex h-full w-full flex-col">

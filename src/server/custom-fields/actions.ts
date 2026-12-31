@@ -28,8 +28,13 @@ const defCreateSchema = z.object({
   required: z.boolean().default(false)
 });
 
-const defUpdateSchema = defCreateSchema.partial().extend({
-  id: z.string().cuid()
+// 部分修改不能重新套用创建时的默认值。
+const defUpdateSchema = z.object({
+  id: z.string().cuid(),
+  label: defCreateSchema.shape.label.optional(),
+  fieldType: typeSchema.optional(),
+  options: defCreateSchema.shape.options.unwrap().optional(),
+  required: z.boolean().optional()
 });
 
 /** 列出某实体的字段定义（admin 视图含禁用项；onlyEnabled=true 用于表单渲染） */

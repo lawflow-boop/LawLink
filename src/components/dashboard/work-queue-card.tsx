@@ -1,6 +1,6 @@
 "use client";
 
-/** 墨案 02「待我处理」：审批 / 任务 / 提醒 分段（提醒=保全到期与法院短信，原工作台告警不丢失） */
+/** 设计稿 02「待我处理」：审批 / 任务 / 提醒 分段（提醒=保全到期与法院短信，原工作台告警不丢失） */
 import { useState } from "react";
 import Link from "next/link";
 import type { ApprovalAction } from "@prisma/client";
