@@ -82,7 +82,7 @@ type IdMatchedClient = { clientId: string; name: string; idNumber: string };
 type ClientOwnershipNote = { clientName: string; matchedField: "name" | "idNumber"; ownerNames: string[]; note: string };
 type FirmMemberNote = { memberName: string; matchedField: "name" | "idNumber"; queryRole: string; note: string };
 
-// 墨案语义色（moan.css token 值；borderColor 需拼 alpha，故用 hex 字面值），与冲突检索页一致
+// 语义色（moan.css token 值；borderColor 需拼 alpha，故用 hex 字面值），与冲突检索页一致
 const severityStyle: Record<ConflictSeverity, { color: string; bg: string; label: string }> = {
   BLOCKING: { color: "#B42318", bg: "#FBECE9", label: "阻塞" },
   HIGH: { color: "#96650B", bg: "#FAF0DB", label: "高" },

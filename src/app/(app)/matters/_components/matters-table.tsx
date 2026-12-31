@@ -65,7 +65,7 @@ export type ClassicMatterRow = {
 
 type MetaColumn = "hearing" | "firmCaseNo";
 
-// 墨案 03 效果图列结构：案件/案由 · 委托方 · 案号 · 程序 · 主办 · 标的 · 开庭时间 · 状态
+// 设计稿 03列结构：案件/案由 · 委托方 · 案号 · 程序 · 主办 · 标的 · 开庭时间 · 状态
 const MATTER_ROW_GRID =
   "grid gap-x-3 gap-y-2 lg:grid-cols-[minmax(15rem,1.45fr)_9rem_minmax(9rem,1fr)_6.5rem_6rem_6rem_8rem_5.5rem] lg:items-center";
 const MATTER_ROW_GRID_WITH_INTAKE =
@@ -475,7 +475,7 @@ function StatusChip({ label, dot }: { label: string; dot: string }) {
   );
 }
 
-/* ============ 墨案 03 效果图：列表 DOM 原版还原 + 两层可见性适配（真 table + 案卷脊 + 阶段进度 + 期限阶梯） ============ */
+/* ============ 设计稿 03：列表 DOM 原版还原 + 两层可见性适配（真 table + 案卷脊 + 阶段进度 + 期限阶梯） ============ */
 const MOCKUP_STATUS_BADGE: Record<MatterStatus, string> = {
   PENDING_ACCEPTANCE: "b-amber",
   IN_PROGRESS: "b-blue",

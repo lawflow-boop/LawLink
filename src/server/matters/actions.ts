@@ -60,7 +60,7 @@ function emptyToNull<T extends Record<string, unknown>>(obj: T): T {
 }
 
 
-/** 墨案 03 效果图：分段导航计数（应用案件和收案各自的搜索及日期条件） */
+/** 设计稿 03：分段导航计数（应用案件和收案各自的搜索及日期条件） */
 export async function getMatterTabCounts(input: {
   scope?: string; teamId?: string; ownerId?: string; category?: string;
   search?: string; intakeDateFrom?: Date; intakeDateTo?: Date;

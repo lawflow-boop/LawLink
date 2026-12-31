@@ -1379,7 +1379,7 @@ model Document {
   isLatest     Boolean          @default(true)
   familyId     String?
 
-  // v1.x P1 批次③: 材料来源（墨案 04 页来源 chip：谁提供的这份材料）
+  // v1.x P1 批次③: 材料来源（设计稿第 04 页来源 chip：谁提供的这份材料）
   sourceOrigin DocumentSourceOrigin?
   // v1.x P0-2: 抽取文本层（全文检索与 AI 长文处理的地基）。
   // 上传/后台抽取时写入；正文与派生内容按对应源文档读取授权过滤。

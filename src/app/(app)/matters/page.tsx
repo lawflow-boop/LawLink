@@ -186,7 +186,7 @@ export default async function MattersPage({ searchParams }: Props) {
     sortDir
   });
 
-  // 两层可见性：仅对当前页内具备详情查看权的案件补齐原版墨案阶段进度、期限阶梯与标的额；
+  // 两层可见性：仅对当前页内具备详情查看权的案件补齐原版阶段进度、期限阶梯与标的额；
   // 无详情权的案件 detail=null，服务端不查询、不下发任何详情层字段。
   const pageIds = matters.items.map((m) => m.id);
   const detailRows = pageIds.length > 0

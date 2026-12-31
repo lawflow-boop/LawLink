@@ -18,7 +18,7 @@ vi.mock("@/components/layout/sidebar", () => ({
 
 import { AppShell } from "@/components/layout/app-shell";
 
-describe("AppShell 墨案 v4 恒定布局壳", () => {
+describe("AppShell v4 恒定布局壳", () => {
   const firm = { name: "LawLink", subtitle: "律师工作台", logoDataUrl: null };
 
   it("案件详情页与普通列表页均保持 228px 恒定侧栏与 1440px 标准容器，不切 v5 皮肤、不坍缩侧栏", () => {

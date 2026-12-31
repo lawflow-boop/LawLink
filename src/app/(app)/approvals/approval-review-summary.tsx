@@ -4,7 +4,7 @@ import { ReviewAlert, ReviewSummaryItem } from "@/components/patterns/review-dia
 
 type Detail = Awaited<ReturnType<typeof getApprovalDetail>>;
 
-/** 墨案 07 摘要条：按事项类型取关键字段 */
+/** 设计稿 07 摘要条：按事项类型取关键字段 */
 export function ApprovalReviewSummary({ detail, action }: { detail: Detail; action: ApprovalAction }) {
   const value = (label: string) => detail.fields.find(field => field.label === label)?.value ?? "未记录";
   const items: [string, string, boolean?][] = action === "INVOICE_APPROVE" ? [

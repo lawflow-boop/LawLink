@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   title: "登录 — LawLink"
 };
 
-/** 墨案 01 效果图：左侧深墨品牌面板 + 右侧表单面板，全屏分栏 */
+/** 设计稿 01：左侧深墨品牌面板 + 右侧表单面板，全屏分栏 */
 export default async function LoginPage() {
   const profile = await getFirmProfile().catch(() => null);
   const firmName = profile?.firmName && profile.firmName !== "LawLink" ? profile.firmName : null;

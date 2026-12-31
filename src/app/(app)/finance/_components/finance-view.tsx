@@ -37,7 +37,7 @@ const feeTypeLabel = {
   COMMISSION: "分成"
 } as const;
 
-/* 墨案 08：流水类型色（绿=实收终态 / 琥珀=应收待回 / 红=冲正更正记录 / 石板=支出 / 紫=分成） */
+/* 设计稿 08：流水类型色（绿=实收终态 / 琥珀=应收待回 / 红=冲正更正记录 / 石板=支出 / 紫=分成） */
 const feeTypeColor: Record<keyof typeof feeTypeLabel, string> = {
   RECEIVABLE: "#96650B",
   RECEIVED: "#1A7F45",
@@ -340,7 +340,7 @@ export function FinanceView({
         {filtered.length === 0 ? (
           <p className="py-12 text-center text-xs text-muted-foreground">没有匹配的记录</p>
         ) : (
-          /* 墨案 08 效果图：收付流水 = 真实表格（表头 + 案卷脊行 + 等宽金额） */
+          /* 设计稿 08：收付流水 = 真实表格（表头 + 案卷脊行 + 等宽金额） */
           <div className="overflow-x-auto">
             <table className="table max-h-[640px]">
               <thead>
@@ -452,7 +452,7 @@ function StatCard({
   value: number;
   icon: React.ReactNode;
   color: string;
-  /** 墨案 08：风险强调卡（红描边 + 浅红渐变底） */
+  /** 设计稿 08：风险强调卡（红描边 + 浅红渐变底） */
   accent?: boolean;
   /** 0-100 进度条（回款率类指标） */
   progress?: number;

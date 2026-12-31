@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 墨案侧栏（docs/mockup/v4 02–10 页 .sidebar）：
+ * 侧栏（docs/mockup/v4 02–10 页 .sidebar）：
  * 品牌（律所名 + LawLink）/ 单列导航（带计数）/ 底部用户卡。
  * 计数经 getNavCounts 按当前账号权限异步获取，失败不显示；路由切换后刷新。
  */
@@ -40,7 +40,7 @@ const PERMISSION_BY_HREF: Record<string, PermissionKey> = {
   "/inbox": "matters.read"
 };
 
-/** 桌面侧边栏（md 以上显示，恒定 228px 墨案 v4 标准侧栏） */
+/** 桌面侧边栏（md 以上显示，恒定 228px v4 标准侧栏） */
 export function Sidebar({ firm, onOpenTools }: { firm: FirmBrand; onOpenTools?: () => void }) {
   return (
     <aside className="sidebar fixed left-0 top-0 z-30 hidden w-[228px] md:flex">

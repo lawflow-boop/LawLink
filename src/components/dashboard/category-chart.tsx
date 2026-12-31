@@ -1,4 +1,4 @@
-/** 墨案 02：案件类型分布（环形图 + 图例），纯 SVG */
+/** 设计稿 02：案件类型分布（环形图 + 图例），纯 SVG */
 import { PieChart } from "lucide-react";
 
 type CategoryItem = { name: string; value: number; code: string; color: string };

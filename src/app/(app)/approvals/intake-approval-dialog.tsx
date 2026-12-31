@@ -29,7 +29,7 @@ type Props = {
 };
 const dateText = (date: Date | string | null) => date ? formatDateTime(date) : "未记录";
 
-/** 墨案 07：收案审批宽幅审阅 */
+/** 设计稿 07：收案审批宽幅审阅 */
 export function IntakeApprovalDialog({ detail, intakeDetail, note, onNoteChange, pending, onDecision, onResubmit }: Props) {
   const [tab, setTab] = useState("overview");
   const [checkedMaterials, setCheckedMaterials] = useState(false);

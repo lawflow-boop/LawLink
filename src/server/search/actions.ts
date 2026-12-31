@@ -25,7 +25,7 @@ export interface SearchResultItem {
   subtitle?: string;
   href: string;
   type: "matter" | "client" | "intake" | "document" | "deadline";
-  /** 墨案 11 页展示字段（仅授权后返回） */
+  /** 设计稿 11 页展示字段（仅授权后返回） */
   snippet?: string;
   pageNo?: number | null;
   sourceOrigin?: DocumentSourceOrigin | null;

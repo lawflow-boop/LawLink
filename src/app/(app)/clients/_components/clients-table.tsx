@@ -5,7 +5,7 @@ import { Building2, User, Briefcase, Pencil, Phone, Mail } from "lucide-react";
 import type { Client, ClientCooperationStatus, ClientType, Contact } from "@prisma/client";
 import { clientTypeLabel, cooperationStatusLabel } from "@/lib/enums";
 
-/** 墨案：合作状态 → 徽章 + 案卷脊（teal=签约 / amber=洽谈 / slate=潜在 / bronze=终止） */
+/** 界面配色：合作状态 → 徽章 + 案卷脊（teal=签约 / amber=洽谈 / slate=潜在 / bronze=终止） */
 const COOP_META: Record<ClientCooperationStatus, { badge: string }> = {
   POTENTIAL: { badge: "b-slate" },
   NEGOTIATING: { badge: "b-amber" },

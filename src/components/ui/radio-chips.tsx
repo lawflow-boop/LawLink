@@ -57,7 +57,7 @@ export function RadioChips<T extends string>({
             title={item.description}
             className={cn(
               "inline-flex shrink-0 items-center gap-1.5 rounded-full border transition-[background-color,border-color,color,box-shadow,transform] [transition-duration:var(--motion-press)] [transition-timing-function:var(--ease-out)] active:scale-[0.98] motion-reduce:transform-none",
-              // 墨案 05 页选择胶囊：未选白底细边，选中 teal-soft + 墨点
+              // 设计稿 05 页选择胶囊：未选白底细边，选中 teal-soft + 墨点
               size === "sm" ? "h-[26px] px-2.5 text-[11.5px]" : "h-[32px] px-3.5 text-[13px]",
               active
                 ? "border-[var(--teal-line)] bg-[var(--teal-soft)] font-[600] text-[var(--teal-deep)]"

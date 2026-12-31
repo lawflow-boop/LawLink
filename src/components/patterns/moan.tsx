@@ -1,5 +1,5 @@
 /**
- * 墨案跨页面模式（docs/mockup/v4/design-system.css 的 React 形态）。
+ * 跨页面模式（docs/mockup/v4/design-system.css 的 React 形态）。
  * 只承载视觉结构，不含业务判断；色调由 `@/lib/ui/moan-tones` 映射后传入。
  */
 import * as React from "react";
